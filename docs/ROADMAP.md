@@ -1,0 +1,30 @@
+# Yo'l xaritasi
+
+## ✅ 1-bosqich: emulyatorda ishlaydigan asos
+- [x] Android Common Kernel (android16-6.12), QEMU x86_64 uchun yig'ish
+- [x] O'zimizning init (PID 1): xizmatlar, qayta ishga tushirish, o'chirish
+- [x] 2D renderer, shrift, sensorli kiritish
+- [x] Bosh ekran, animatsiyali oyna almashish, holat paneli
+- [x] Ilovalar: Soat, Kalkulyator, Monitor, Sozlamalar, Haqida
+- [x] Avtomatik test vositalari (snapshot, QEMU skrinshot va bosish)
+
+## 2-bosqich: haqiqiy tizim qatlamlari
+- [ ] DRM/KMS backend (vsync, page flip) — fbdev o'rniga
+- [ ] Doimiy xotira: `/data` diskda (ext4/f2fs), sozlamalarni saqlash
+- [ ] Ilovalarni alohida jarayonlarga ajratish va IPC (binder yoki o'zimizning protokol)
+- [ ] Ekran klaviaturasi (o'zbekcha lotin/kirill)
+- [ ] Bildirishnomalar va tezkor sozlamalar paneli (yuqoridan pastga surish)
+- [ ] Bir nechta barmoq (multi-touch), surish (scroll) va inertsiya
+
+## 3-bosqich: tarmoq va ilovalar
+- [ ] Tarmoq: virtio-net, DHCP, DNS; keyin Wi-Fi
+- [ ] Ilovalar formati va o'rnatuvchi (paket menejeri)
+- [ ] Ilova SDK: ilovalarni qanday tilda yozish (C / Rust / skript tili)
+- [ ] Brauzer yoki WebView (masalan, WebKit asosida)
+
+## 4-bosqich: haqiqiy telefon
+- [ ] arm64 yig'ish (`qemu-system-aarch64` bilan sinov)
+- [ ] Maqsad qurilma tanlash (Pixel yoki postmarketOS qo'llab-quvvatlaydigan qurilma)
+- [ ] Qurilma kernel'i va drayverlar; yopiq drayverlar uchun libhybris
+- [ ] Modem (qo'ng'iroq/SMS), kamera, batareya, sensorlar
+- [ ] Imzolangan yangilanishlar (A/B partition, OTA)
