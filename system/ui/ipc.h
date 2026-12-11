@@ -30,6 +30,9 @@ enum {
     MSG_NOTIFY,         /* bildirishnoma: text = ilova nomi, text2 = matn */
     MSG_SET_PREF,       /* sozlama: text = kalit, a = qiymat */
     MSG_SYSTEM,         /* a = SYS_REQ_REBOOT / SYS_REQ_POWEROFF (PERM_SYSTEM kerak) */
+    MSG_SET_PERM,       /* text = ilova id, a = ruxsat (PERM_*), b = 0/1 (PERM_SYSTEM kerak) */
+    MSG_UNINSTALL,      /* text = ilova id (PERM_SYSTEM kerak) */
+    MSG_INSTALL,        /* text2 = paket fayli ilovaning o'z papkasida (PERM_INSTALL kerak) */
 };
 
 typedef struct {
@@ -38,7 +41,7 @@ typedef struct {
     int32_t rx, ry, rw, rh;   /* ilova sohasi */
     int32_t dark, anim;
     event_t ev;
-    char text[32];
+    char text[64];
     char text2[96];
 } ipc_msg_t;
 

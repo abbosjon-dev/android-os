@@ -20,7 +20,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -31,12 +33,20 @@
 #include "ipc.h"
 #include "keyboard.h"
 #include "notify.h"
+#include "perms.h"
+#include "pkgdb.h"
 #include "prefs.h"
 #include "sysinfo.h"
 #include "ui.h"
 
-#define apps  nur_apps
-#define NAPPS nur_app_count
+/* Bosh ekrandagi ilovalar: ichki ilovalar + /data/pkg dan o'rnatilganlar. */
+#define MAX_APPS 48
+static const app_t *apps[MAX_APPS];
+static int napps;
+#define NAPPS napps
+static pkg_app_t installed[PKGDB_MAX];
+static int ninstalled;
+static long long pkg_stamp = -1;
 
 static int W, H;
 static surface_t *frame, *wallpaper, *layer;
@@ -122,6 +132,7 @@ static void draw_home(surface_t *s) {
     grid_t g = home_grid();
     for (int i = 0; i < NAPPS; i++) {
         rect_t r = icon_rect(&g, i);
+        if (r.y + g.cell_h > H - gesture_h()) break; /* TODO: ikkinchi sahifa */
         int pressed = !current && ui_pressed(r);
         if (pressed) r = rect_inset(r, DP(6));
         ui_app_icon(s, apps[i], r);
@@ -136,6 +147,7 @@ static void draw_home(surface_t *s) {
 #define APPHOST "/system/bin/apphost"
 
 typedef struct {
+    const app_t *app;          /* qaysi ilova (bo'sh joy — NULL) */
     pid_t pid;
     int sock;
     uint32_t *shm;
@@ -148,16 +160,35 @@ typedef struct {
 static remote_t remotes[32];
 static int use_remote;          /* 1 — ilovalar alohida jarayonlarda */
 
-static int app_index(const app_t *a) {
-    for (int i = 0; i < NAPPS; i++)
-        if (apps[i] == a) return i;
-    return -1;
-}
+#define NREMOTES ((int)(sizeof(remotes) / sizeof(remotes[0])))
 
 static remote_t *remote_of(const app_t *a) {
     if (!use_remote || !a) return NULL;
-    int i = app_index(a);
-    return i >= 0 ? &remotes[i] : NULL;
+    for (int i = 0; i < NREMOTES; i++)
+        if (remotes[i].app == a) return &remotes[i];
+    for (int i = 0; i < NREMOTES; i++)
+        if (!remotes[i].app && remotes[i].pid <= 0) {
+            remotes[i].app = a;
+            remotes[i].has_frame = 0;
+            return &remotes[i];
+        }
+    return NULL;
+}
+
+/* Ilovaning uid'i: o'rnatilganlarda manifestdan, ichkilarda tartib raqamidan. */
+static int app_uid(const app_t *a) {
+    if (a->uid) return a->uid;
+    for (int i = 0; i < nur_app_count; i++)
+        if (nur_apps[i] == a) return sandbox_uid(i);
+    return -1;
+}
+
+/* Ilova haqiqatda oladigan ruxsatlar: so'ralgan + foydalanuvchi ruxsat bergan. */
+static unsigned effective_perms(const app_t *a) {
+    unsigned p = a->perms;
+    if (a->exec) p &= PERM_USER_MASK; /* paketlarga tizim ruxsatlari berilmaydi */
+    if ((p & PERM_INTERNET) && perm_get(a->id, PERM_INTERNET) != 1) p &= ~(unsigned)PERM_INTERNET;
+    return p;
 }
 
 static void remote_send(remote_t *r, ipc_msg_t *m) {
@@ -193,8 +224,9 @@ static int remote_start(const app_t *a, remote_t *r) {
         dup2(s2, IPC_SOCK_FD);
         dup2(m2, IPC_SHM_FD);
         /* Cheklovlar: alohida uid, shaxsiy papka, ruxsatlar, seccomp (sandbox.c) */
-        if (sandbox_enter(a->id, app_index(a), a->perms) < 0) _exit(126);
-        execl(APPHOST, a->id, a->id, (char *)NULL);
+        if (sandbox_enter(a->id, app_uid(a), effective_perms(a)) < 0) _exit(126);
+        if (a->exec) execl(a->exec, a->id, (char *)NULL);
+        else execl(APPHOST, a->id, a->id, (char *)NULL);
         _exit(127);
     }
     close(sv[1]);
@@ -215,10 +247,82 @@ static int remote_start(const app_t *a, remote_t *r) {
 static void remote_stop(remote_t *r) {
     if (r->sock > 0) close(r->sock);
     if (r->shm) munmap(r->shm, (size_t)W * H * 4);
+    r->app = NULL;
     r->pid = 0;
     r->sock = -1;
     r->shm = NULL;
     r->has_frame = 0;
+}
+
+/* ---------- Paket menejeri (pkg) ishlari ---------- */
+#define PKG_BIN "/system/bin/pkg"
+
+typedef struct { pid_t pid; int fd; char out[512]; int len; } pkg_job_t;
+static pkg_job_t pkg_jobs[4];
+
+static void run_pkg(const char *cmd, const char *arg) {
+    pkg_job_t *j = NULL;
+    for (int i = 0; i < 4; i++)
+        if (pkg_jobs[i].pid <= 0) { j = &pkg_jobs[i]; break; }
+    int pfd[2];
+    if (!j || pipe2(pfd, O_CLOEXEC) < 0) { notify_post("Ilovalar", "Hozir bajarib boʻlmaydi, keyinroq urinib koʻring"); return; }
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(pfd[1], 1);
+        execl(PKG_BIN, "pkg", cmd, arg, (char *)NULL);
+        printf("pkg topilmadi\n");
+        _exit(127);
+    }
+    close(pfd[1]);
+    if (pid < 0) { close(pfd[0]); return; }
+    fcntl(pfd[0], F_SETFL, O_NONBLOCK);
+    j->pid = pid;
+    j->fd = pfd[0];
+    j->len = 0;
+    fprintf(stderr, "shell: pkg %s %s (pid %d)\n", cmd, arg, pid);
+}
+
+static void pkg_job_read(pkg_job_t *j) {
+    ssize_t n;
+    while (j->fd >= 0 && (n = read(j->fd, j->out + j->len, sizeof(j->out) - 1 - (size_t)j->len)) > 0) j->len += (int)n;
+    j->out[j->len] = 0;
+}
+
+/* pkg tugadi: natijaning oxirgi qatorini bildirishnoma qilib ko'rsatamiz. */
+static int pkg_job_done(pid_t pid) {
+    for (int i = 0; i < 4; i++) {
+        pkg_job_t *j = &pkg_jobs[i];
+        if (j->pid != pid) continue;
+        pkg_job_read(j);
+        close(j->fd);
+        j->fd = -1;
+        j->pid = 0;
+        while (j->len > 0 && (j->out[j->len - 1] == '\n' || j->out[j->len - 1] == ' ')) j->out[--j->len] = 0;
+        char *last = strrchr(j->out, '\n');
+        notify_post("Ilovalar", last ? last + 1 : (j->out[0] ? j->out : "Tayyor"));
+        pkg_stamp = -1; /* ro'yxatni qayta o'qish */
+        return 1;
+    }
+    return 0;
+}
+
+static void remote_kill(remote_t *r) {
+    if (r->pid > 0) kill(r->pid, SIGKILL);
+}
+
+/* Ilovaning ruxsati o'zgardi — jarayonni qayta ishga tushirish kerak (yangi cheklovlar bilan). */
+static void restart_app(const char *id) {
+    for (int i = 0; i < NREMOTES; i++)
+        if (remotes[i].app && remotes[i].pid > 0 && !strcmp(remotes[i].app->id, id)) remote_kill(&remotes[i]);
+}
+
+/* Ilova o'z papkasidagi faylni yuborganini tekshiradi (boshqa joydagi faylni o'rnattirib bo'lmaydi). */
+static int path_in_app_dir(const app_t *a, const char *path) {
+    char dir[512], real[PATH_MAX];
+    sandbox_app_dir(a->id, dir, sizeof(dir));
+    if (!realpath(path, real)) return 0;
+    size_t n = strlen(dir);
+    return strncmp(real, dir, n) == 0 && real[n] == '/';
 }
 
 /* Ilovadan kelgan xabarlarni o'qiydi. Ekran yangilanishi kerak bo'lsa 1. */
@@ -263,9 +367,56 @@ static int remote_read(const app_t *a, remote_t *r) {
                 ui_request_poweroff();
             }
             break;
+        case MSG_SET_PERM:
+        case MSG_UNINSTALL:
+            m.text[sizeof(m.text) - 1] = 0;
+            if (!(a->perms & PERM_SYSTEM) || a->exec) {
+                notify_post(a->title, "Bu amal uchun ruxsat yoʻq");
+            } else if (m.type == MSG_SET_PERM) {
+                perm_set(m.text, (unsigned)m.a, m.b);
+                restart_app(m.text);
+            } else {
+                run_pkg("remove", m.text);
+            }
+            changed = 1;
+            break;
+        case MSG_INSTALL:
+            m.text2[sizeof(m.text2) - 1] = 0;
+            if (!(a->perms & PERM_INSTALL) || a->exec) notify_post(a->title, "Bu amal uchun ruxsat yoʻq");
+            else if (!path_in_app_dir(a, m.text2)) notify_post(a->title, "Paket fayli notoʻgʻri joyda");
+            else run_pkg("install", m.text2);
+            changed = 1;
+            break;
         }
     }
     return changed;
+}
+
+/* ---------- Ilovalar ro'yxati ---------- */
+static void go_home(void);
+
+/* Ichki ilovalar + o'rnatilganlar. /data/pkg o'zgargan bo'lsa qayta o'qiydi; o'zgarsa 1. */
+static int apps_refresh(void) {
+    long long st = use_remote ? pkgdb_stamp() : 0;
+    if (st == pkg_stamp && napps) return 0;
+    pkg_stamp = st;
+    /* O'rnatilgan ilovalarning jarayonlari eski fayldan ishlayotgan bo'lishi mumkin — to'xtatamiz. */
+    for (int i = 0; i < NREMOTES; i++) {
+        remote_t *r = &remotes[i];
+        if (!r->app || !r->app->exec) continue;
+        if (current == r->app) { current = NULL; closing = NULL; anim_start = -1; }
+        if (r->pid > 0) {
+            kill(r->pid, SIGKILL);
+            waitpid(r->pid, NULL, 0);
+        }
+        remote_stop(r);
+    }
+    if (current && current->exec) { current = NULL; closing = NULL; }
+    napps = 0;
+    for (int i = 0; i < nur_app_count && napps < MAX_APPS; i++) apps[napps++] = nur_apps[i];
+    ninstalled = use_remote ? pkgdb_load(installed, PKGDB_MAX) : 0;
+    for (int i = 0; i < ninstalled && napps < MAX_APPS; i++) apps[napps++] = &installed[i].app;
+    return 1;
 }
 
 /* ---------- Ilova qatlami ---------- */
@@ -338,7 +489,71 @@ static float ease_out(float t) { return 1.0f - (1.0f - t) * (1.0f - t) * (1.0f -
 
 static int animating(void) { return anim_start >= 0; }
 
+/* ---------- Ruxsat so'rovi ---------- */
+static const app_t *perm_ask;     /* ruxsat so'ralayotgan ilova (oyna ochiq) */
+
+typedef struct { rect_t card, icon, deny, allow; } perm_layout_t;
+
+static perm_layout_t perm_layout(void) {
+    perm_layout_t l;
+    int h = DP(560);
+    l.card = rect_make(DP(28), (H - h) / 2, W - DP(56), h);
+    l.icon = rect_make((W - DP(112)) / 2, l.card.y + DP(44), DP(112), DP(112));
+    int bw = (l.card.w - DP(48) - DP(16)) / 2, by = l.card.y + l.card.h - DP(24) - DP(88);
+    l.deny = rect_make(l.card.x + DP(24), by, bw, DP(88));
+    l.allow = rect_make(l.deny.x + bw + DP(16), by, bw, DP(88));
+    return l;
+}
+
+static void draw_perm_dialog(surface_t *s) {
+    if (!perm_ask) return;
+    gfx_reset_clip(s);
+    gfx_fill_rect(s, rect_make(0, 0, W, H), RGBA(0, 0, 0, 140));
+    perm_layout_t l = perm_layout();
+    gfx_shadow(s, l.card, DP(40), DP(40), RGBA(0, 0, 0, 90));
+    gfx_fill_rrect(s, l.card, DP(40), theme.surface);
+    ui_app_icon(s, perm_ask, l.icon);
+    char buf[128];
+    snprintf(buf, sizeof(buf), "«%s»", perm_ask->title);
+    text_draw_in(s, FONT_SEMIBOLD, DP(36), rect_make(l.card.x, l.icon.y + l.icon.h + DP(24), l.card.w, DP(50)),
+                 ALIGN_CENTER, theme.text, buf);
+    text_draw_in(s, FONT_MEDIUM, DP(28), rect_make(l.card.x, l.icon.y + l.icon.h + DP(78), l.card.w, DP(42)),
+                 ALIGN_CENTER, theme.text, "internetdan foydalanishga ruxsat soʻrayapti");
+    text_wrap(s, FONT_REGULAR, DP(24), rect_make(l.card.x + DP(40), l.icon.y + l.icon.h + DP(140), l.card.w - DP(80), DP(120)),
+              DP(34), theme.text2,
+              "Ruxsat bersangiz, ilova internetdan maʼlumot olishi va yuborishi mumkin. "
+              "Buni keyin Sozlamalar → Ilovalar va ruxsatlar boʻlimida oʻzgartirasiz.",
+              3, NULL, NULL);
+    ui_button(s, l.deny, "Rad etish", theme.surface2, theme.text, DP(27));
+    ui_button(s, l.allow, "Ruxsat berish", theme.accent, RGB(255, 255, 255), DP(27));
+}
+
+static void open_app(const app_t *a);
+
+/* Oyna ochiq bo'lsa, hodisani o'zi oladi (1). */
+static int perm_handle(const event_t *ev) {
+    if (!perm_ask) return 0;
+    if (ev->type == EV_KEY_PRESS && (ev->key == KEY_ESC || ev->key == KEY_BACK)) {
+        perm_ask = NULL; /* qaror qilinmadi — keyingi safar yana so'raladi */
+        return 1;
+    }
+    perm_layout_t l = perm_layout();
+    int allow = ui_tapped(ev, l.allow), deny = ui_tapped(ev, l.deny);
+    if (allow || deny) {
+        const app_t *a = perm_ask;
+        perm_ask = NULL;
+        perm_set(a->id, PERM_INTERNET, allow);
+        fprintf(stderr, "shell: %s — internet ruxsati %s\n", a->id, allow ? "berildi" : "rad etildi");
+        open_app(a);
+    }
+    return 1;
+}
+
 static void open_app(const app_t *a) {
+    if ((a->perms & PERM_INTERNET) && perm_get(a->id, PERM_INTERNET) < 0) {
+        perm_ask = a; /* avval foydalanuvchidan so'raymiz */
+        return;
+    }
     remote_t *r = remote_of(a);
     if (r) {
         if (r->pid <= 0 && remote_start(a, r) < 0) {
@@ -537,6 +752,7 @@ static int render(void) {
             }
         }
     }
+    draw_perm_dialog(frame);
     panel_step();
     draw_panel(frame);
     busy |= draw_banner(frame);
@@ -563,17 +779,20 @@ static int reap_children(void) {
     int changed = 0, status;
     pid_t pid;
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
-        for (int i = 0; i < NAPPS; i++) {
+        if (pkg_job_done(pid)) { changed = 1; continue; }
+        for (int i = 0; i < NREMOTES; i++) {
             if (remotes[i].pid != pid) continue;
+            const app_t *a = remotes[i].app;
             int crashed = !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-            fprintf(stderr, "shell: %s ilovasi to'xtadi (holat %d)\n", apps[i]->id, status);
+            int killed = WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL; /* shell o'zi to'xtatgan */
+            fprintf(stderr, "shell: %s ilovasi to'xtadi (holat %d)\n", a ? a->id : "?", status);
             remote_stop(&remotes[i]);
-            if (crashed) {
+            if (crashed && !killed && a) {
                 char msg[96];
-                snprintf(msg, sizeof(msg), "%s kutilmaganda toʻxtadi", apps[i]->title);
+                snprintf(msg, sizeof(msg), "%s kutilmaganda toʻxtadi", a->title);
                 notify_post("Tizim", msg);
             }
-            if (current == apps[i]) {
+            if (a && current == a) {
                 current = NULL;
                 closing = NULL;
                 anim_start = -1;
@@ -599,6 +818,7 @@ static void handle(const event_t *ev) {
         else go_home();
         return;
     }
+    if (perm_handle(ev)) return;
     if (ev->type <= EV_POINTER_UP && panel_handle(ev)) return;
 
     if (!current) {
@@ -665,6 +885,7 @@ static void setup(int w, int h, const char *fonts) {
     layer = surface_create(W, H);
     build_wallpaper();
     sys_cpu_usage();
+    apps_refresh();
 }
 
 static void tap(int x, int y) {
@@ -735,6 +956,8 @@ int main(int argc, char **argv) {
     }
     setup(display_width(d), display_height(d), fonts);
     use_remote = !getenv("NUR_INPROC") && access(APPHOST, X_OK) == 0;
+    pkg_stamp = -1;
+    apps_refresh();
     fprintf(stderr, "shell: ilovalar %s\n", use_remote ? "alohida jarayonlarda" : "shell ichida");
     signal(SIGPIPE, SIG_IGN);
     int n = input_open(W, H);
@@ -751,12 +974,15 @@ int main(int argc, char **argv) {
         if (current && !remote_of(current) && !animating() && current->tick && current->tick()) dirty = 1;
         if (use_remote) {
             if (reap_children()) dirty = 1;
-            for (int i = 0; i < NAPPS; i++) {
+            if (apps_refresh()) dirty = 1;
+            for (int i = 0; i < NREMOTES; i++) {
                 remote_t *r = &remotes[i];
                 if (r->pid <= 0) continue;
                 if (r->sent_dark != theme.dark || r->sent_anim != ui_animations()) remote_configure(r);
-                if (remote_read(apps[i], r)) dirty = 1;
+                if (remote_read(r->app, r)) dirty = 1;
             }
+            for (int i = 0; i < 4; i++)
+                if (pkg_jobs[i].pid > 0) pkg_job_read(&pkg_jobs[i]);
         }
         if (dirty) {
             busy = render();
@@ -775,7 +1001,7 @@ int main(int argc, char **argv) {
         int nf = input_fds(fds, INPUT_MAX_DEVICES);
         for (int i = 0; i < nf; i++) { pfd[i].fd = fds[i]; pfd[i].events = POLLIN; pfd[i].revents = 0; }
         int ninput = nf;
-        for (int i = 0; use_remote && i < NAPPS; i++)
+        for (int i = 0; use_remote && i < NREMOTES; i++)
             if (remotes[i].pid > 0) { pfd[nf].fd = remotes[i].sock; pfd[nf].events = POLLIN; pfd[nf].revents = 0; nf++; }
         int r = poll(pfd, (nfds_t)nf, timeout);
         if (r < 0 && errno != EINTR) break;

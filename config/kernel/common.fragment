@@ -1,0 +1,59 @@
+# Nur OS — barcha arxitekturalar uchun umumiy kernel sozlamalari.
+# Arxitekturaga xos fragment (qemu-<arch>.fragment) bilan birga defconfig ustiga qo'shiladi.
+
+# --- Ishga tushish: initramfs va /dev ---
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_GZIP=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_TMPFS=y
+
+# --- Virtio qurilmalari (QEMU) ---
+CONFIG_VIRTIO=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_INPUT=y
+CONFIG_VIRTIO_CONSOLE=y
+CONFIG_HW_RANDOM_VIRTIO=y
+
+# --- Disk: /data uchun (virtio-blk + ext4) va tarmoq ---
+CONFIG_BLK_DEV=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_EXT4_FS=y
+CONFIG_VIRTIO_NET=y
+CONFIG_PACKET=y
+
+# --- Grafika: DRM/KMS (fbdev emulyatsiyasi — zaxira) ---
+CONFIG_DRM=y
+CONFIG_DRM_VIRTIO_GPU=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_FB=y
+# Kernel konsoli ekranga chizmasin — ekran to'liq bizning UI'niki.
+CONFIG_FRAMEBUFFER_CONSOLE=n
+CONFIG_LOGO=n
+
+# --- Kiritish: sensorli ekran / sichqoncha / klaviatura ---
+CONFIG_INPUT_EVDEV=y
+CONFIG_INPUT_TOUCHSCREEN=y
+
+# --- Ilovalar sandbox'i: seccomp va tarmoq nom fazosi ---
+CONFIG_SECCOMP=y
+CONFIG_SECCOMP_FILTER=y
+CONFIG_NAMESPACES=y
+CONFIG_NET_NS=y
+
+# --- Soat ---
+CONFIG_RTC_CLASS=y
+
+# --- Android kernel imkoniyatlari (kelajakdagi IPC uchun) ---
+CONFIG_ANDROID_BINDER_IPC=y
+CONFIG_ANDROID_BINDERFS=y
+CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"
+
+# --- Bizga kerak emas: tezroq yig'ish ---
+CONFIG_SOUND=n
+CONFIG_WLAN=n
+CONFIG_WIRELESS=n
+CONFIG_CFG80211=n
+CONFIG_DEBUG_INFO_NONE=y
+CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=n
+CONFIG_DEBUG_INFO_BTF=n

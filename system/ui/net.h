@@ -3,6 +3,7 @@
 #define NUR_NET_H
 
 #include <pthread.h>
+#include <stddef.h>
 
 typedef struct {
     int up;               /* IP manzil olingan */
@@ -32,6 +33,14 @@ int http_get(const char *url, char *body, int body_len, int timeout_ms, char *er
 int http_get_ex(const char *url, char *body, int body_len, int timeout_ms, char *err, int err_len,
                 http_info_t *info);
 
+/* Javobni xotiraga o'qiydi (binar xavfsiz, ko'pi bilan max_len bayt).
+ * *out — malloc qilingan (NUL bilan tugaydi), chaqiruvchi free() qiladi. */
+int http_fetch(const char *url, unsigned char **out, size_t *out_len, size_t max_len, int timeout_ms,
+               char *err, int err_len, http_info_t *info);
+/* Faylni yuklab olish (atomik: avval .part, keyin rename). 200 — muvaffaqiyat. */
+int http_download(const char *url, const char *path, size_t max_len, int timeout_ms, char *err, int err_len,
+                  http_info_t *info, size_t *size_out);
+
 /* Yuklangan ildiz sertifikatlar soni (0 — HTTPS ishlamaydi). */
 int tls_ca_count(void);
 
@@ -42,12 +51,16 @@ typedef struct {
     int status;
     long elapsed_ms;
     char url[256];
-    char body[4096];
+    char path[256];       /* yuklab olish rejimi: fayl yo'li */
+    char body[32768];
     char err[96];
+    size_t size;
     http_info_t info;
 } fetch_t;
 
 void fetch_start(fetch_t *f, const char *url);
+/* Faylni fon oqimida yuklab olish (status == 200 — tayyor). */
+void fetch_download(fetch_t *f, const char *url, const char *path);
 /* Yangi natija tayyor bo'lsa 1 qaytaradi (bir marta). */
 int fetch_poll(fetch_t *f);
 

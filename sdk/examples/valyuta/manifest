@@ -1,0 +1,10 @@
+# Nur OS ilova manifesti (arch=... ni nurpkg build qo'shadi)
+id=uz.nur.valyuta
+name=Valyuta
+version=1.0
+version_code=1
+permissions=internet
+color1=#34c38f
+color2=#0f8a64
+icon_text=$
+description=Markaziy bankning bugungi valyuta kurslari

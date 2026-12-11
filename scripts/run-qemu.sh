@@ -6,15 +6,17 @@
 #
 # Qo'shimcha QEMU argumentlarini QEMU_EXTRA orqali berish mumkin.
 # Ekran o'lchami: WIDTH va HEIGHT (standart 720x1440, telefon kabi).
+# Arxitektura: NUR_ARCH=arm64 — ARM64 ("virt" mashinasi) emulyatsiyasi.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-KERNEL="$ROOT/out/kernel/bzImage"
-INITRD="$ROOT/out/initramfs.cpio.gz"
+source "$ROOT/scripts/arch.sh"
+KERNEL="$KERNEL_IMAGE"
+INITRD="$NUR_OUT/initramfs.cpio.gz"
 WIDTH="${WIDTH:-720}"
 HEIGHT="${HEIGHT:-1440}"
 MEM="${MEM:-1024}"
-DATA_IMG="${DATA_IMG:-$ROOT/out/data.img}"
+DATA_IMG="${DATA_IMG:-$NUR_OUT/data.img}"
 
 # Foydalanuvchi ma'lumotlari uchun disk (/data). Bir marta yaratiladi va saqlanib qoladi.
 # Tozalash uchun: make reset-data
@@ -29,20 +31,32 @@ if [ "${1:-}" = "--headless" ]; then
   DISPLAY_ARGS=(-display none)
 fi
 
-ACCEL=(-accel tcg)
-if [ -w /dev/kvm ]; then ACCEL=(-accel kvm -cpu host); fi
+case "$NUR_ARCH" in
+  x86_64)
+    QEMU=qemu-system-x86_64
+    MACHINE=(-vga none)
+    CONSOLE=ttyS0
+    ACCEL=(-accel tcg)
+    if [ -w /dev/kvm ] && [ "$(uname -m)" = x86_64 ]; then ACCEL=(-accel kvm -cpu host); fi
+    ;;
+  arm64)
+    QEMU=qemu-system-aarch64
+    MACHINE=(-machine virt)
+    CONSOLE=ttyAMA0
+    ACCEL=(-accel tcg -cpu max)
+    if [ -w /dev/kvm ] && [ "$(uname -m)" = aarch64 ]; then ACCEL=(-accel kvm -cpu host); fi
+    ;;
+esac
 
-exec qemu-system-x86_64 \
-  "${ACCEL[@]}" -m "$MEM" -smp 2 \
+exec "$QEMU" \
+  "${ACCEL[@]}" "${MACHINE[@]}" -m "$MEM" -smp 2 \
   -kernel "$KERNEL" -initrd "$INITRD" \
-  -append "console=ttyS0 quiet loglevel=3" \
-  -vga none \
-  -drive file="$DATA_IMG",if=virtio,format=raw \
+  -append "console=$CONSOLE quiet loglevel=3" \
+  -drive file="$DATA_IMG",if=none,id=data,format=raw -device virtio-blk-pci,drive=data \
   -device virtio-gpu-pci,xres="$WIDTH",yres="$HEIGHT" \
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
   -device virtio-tablet-pci \
   -device virtio-keyboard-pci \
   -serial "${QEMU_SERIAL:-mon:stdio}" \
-  -no-reboot \
   "${DISPLAY_ARGS[@]}" \
   ${QEMU_EXTRA:-}

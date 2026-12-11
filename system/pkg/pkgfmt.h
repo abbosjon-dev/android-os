@@ -1,0 +1,73 @@
+/* Nur OS — ilova paketi formati (.nurpkg).
+ *
+ *   "NURPKG01"                       8 bayt, sehrli so'z
+ *   u32 manifest_len, manifest       matn: "kalit=qiymat" qatorlari
+ *   u32 app_len, app                 ilovaning bajariladigan fayli (statik ELF)
+ *   u32 sig_len, sig                 ECDSA P-256 imzosi (DER) — yuqoridagi hamma baytlarning SHA-256'i ustidan
+ *   u32 pub_len, pub                 muallifning ochiq kaliti (SubjectPublicKeyInfo, DER)
+ *
+ * Sonlar little-endian. Imzo paket butunligini va muallifni tasdiqlaydi: ilovani yangilashda
+ * yangi versiya xuddi shu kalit bilan imzolangan bo'lishi shart (Android'dagi kabi).
+ *
+ * Manifest:
+ *   id=uz.nur.valyuta          (kichik lotin harflari, raqamlar, '.', '_'; kamida bitta nuqta)
+ *   name=Valyuta
+ *   version=1.0
+ *   version_code=1
+ *   arch=x86_64 | arm64
+ *   permissions=internet       (ixtiyoriy; vergul bilan)
+ *   color1=#2fbf71  color2=#128a5a  icon_text=$
+ *   description=...            (ixtiyoriy)
+ */
+#ifndef NUR_PKGFMT_H
+#define NUR_PKGFMT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define PKG_MAGIC "NURPKG01"
+#define PKG_MAX_SIZE (64u << 20)
+
+typedef struct {
+    char id[64];
+    char name[48];
+    char version[24];
+    int version_code;
+    char arch[16];
+    unsigned perms;
+    uint32_t c1, c2;
+    char icon_text[16];
+    char description[160];
+} manifest_t;
+
+typedef struct {
+    unsigned char *data;  /* butun fayl */
+    size_t len;
+    const char *manifest;
+    size_t manifest_len;
+    const unsigned char *app, *sig, *pub;
+    size_t app_len, sig_len, pub_len;
+    size_t signed_len;    /* imzolangan qism uzunligi */
+} pkgfile_t;
+
+/* Joriy tizim arxitekturasi nomi ("x86_64" yoki "arm64"). */
+const char *pkg_host_arch(void);
+
+int manifest_parse(const char *text, size_t len, manifest_t *m, char *err, int err_len);
+/* Manifestni fayl sifatida yozish uchun matnga aylantiradi. */
+int manifest_format(const manifest_t *m, char *buf, int len);
+
+int pkg_read(const char *path, pkgfile_t *p, char *err, int err_len);
+int pkg_verify(const pkgfile_t *p, char *err, int err_len);
+void pkg_free(pkgfile_t *p);
+
+/* Ochiq kalitning qisqa barmoq izi (SHA-256 ning boshlanishi, hex). */
+void pkg_fingerprint(const unsigned char *pub, size_t pub_len, char *out, int out_len);
+
+/* Paket yasash (kompyuterda, nurpkg vositasi): key_pem — maxfiy kalit fayli. */
+int pkg_write(const char *path, const char *manifest, size_t manifest_len, const unsigned char *app, size_t app_len,
+              const char *key_pem, char *err, int err_len);
+/* Yangi ECDSA P-256 kalit juftligi (PEM). */
+int pkg_keygen(const char *key_pem, char *err, int err_len);
+
+#endif

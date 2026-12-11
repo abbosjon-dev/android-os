@@ -36,9 +36,25 @@ typedef struct {
 static service_t services[] = {
     { "netd",    { "/system/bin/netd", NULL },  "/dev/console", 1, 0, 0, 0 },
     { "shell",   { "/system/bin/shell", NULL }, "/dev/console", 0, 0, 0, 0 },
-    { "console", { "/bin/sh", NULL },           "/dev/ttyS0",   1, 0, 0, 0 },
+    { "console", { "/bin/sh", NULL },           NULL,           1, 0, 0, 0 }, /* tty — console_tty() */
 };
 #define NSERVICES ((int)(sizeof(services) / sizeof(services[0])))
+
+/* Seriya konsol qurilmasi: x86'da ttyS0, arm64 (virt) da ttyAMA0.
+ * Kernel uni /sys/class/tty/console/active da ko'rsatadi (oxirgi so'z). */
+static char console_dev[64] = "/dev/ttyS0";
+static void console_tty(void) {
+    FILE *f = fopen("/sys/class/tty/console/active", "r");
+    char buf[128];
+    if (!f) return;
+    if (fgets(buf, sizeof(buf), f)) {
+        buf[strcspn(buf, "\n")] = 0;
+        char *last = strrchr(buf, ' ');
+        last = last ? last + 1 : buf;
+        if (*last && strncmp(last, "tty0", 4) != 0) snprintf(console_dev, sizeof(console_dev), "/dev/%.50s", last);
+    }
+    fclose(f);
+}
 
 static volatile sig_atomic_t pending_action; /* 0, 'r' (reboot), 'p' (poweroff) */
 
@@ -179,6 +195,9 @@ int main(void) {
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
 
+    console_tty();
+    for (int i = 0; i < NSERVICES; i++)
+        if (!services[i].tty) services[i].tty = console_dev;
     for (int i = 0; i < NSERVICES; i++) start(&services[i]);
 
     for (;;) {

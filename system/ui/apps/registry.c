@@ -6,6 +6,7 @@
 const app_t *const nur_apps[] = {
     &app_clock, &app_calculator, &app_notes, &app_weather,
     &app_network, &app_monitor, &app_settings, &app_about,
+    &app_store, /* yangi ilovalar oxiriga qo'shiladi: tartib raqami = uid */
 };
 const int nur_app_count = (int)(sizeof(nur_apps) / sizeof(nur_apps[0]));
 

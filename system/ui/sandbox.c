@@ -108,9 +108,10 @@ static void chown_tree(const char *dir, uid_t uid) {
     closedir(d);
 }
 
-int sandbox_enter(const char *app_id, int app_index, unsigned perms) {
+int sandbox_enter(const char *app_id, int app_uid, unsigned perms) {
     if (geteuid() != 0) return 0; /* kompyuterda (root emas) — cheklovsiz */
-    uid_t uid = (uid_t)sandbox_uid(app_index);
+    if (app_uid < SANDBOX_UID_BASE) return -1;
+    uid_t uid = (uid_t)app_uid;
 
     /* 1. Shaxsiy papka */
     char dir[512], parent[512];

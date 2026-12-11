@@ -1,59 +1,14 @@
-# Nur OS — QEMU (x86_64) uchun kernel sozlamalari.
-# Android Common Kernel'ning x86_64_defconfig'i ustiga qo'shiladi.
+# Nur OS — QEMU x86_64 uchun qo'shimcha sozlamalar (x86_64_defconfig + common.fragment ustiga).
 
-# --- Ishga tushish: initramfs va /dev ---
-CONFIG_BLK_DEV_INITRD=y
-CONFIG_RD_GZIP=y
-CONFIG_DEVTMPFS=y
-CONFIG_DEVTMPFS_MOUNT=y
-CONFIG_TMPFS=y
-
-# --- Virtio qurilmalari (QEMU) ---
-CONFIG_VIRTIO=y
-CONFIG_VIRTIO_PCI=y
-CONFIG_VIRTIO_INPUT=y
-CONFIG_VIRTIO_CONSOLE=y
-CONFIG_HW_RANDOM_VIRTIO=y
-
-# --- Disk: /data uchun (virtio-blk + ext4) ---
-CONFIG_BLK_DEV=y
-CONFIG_VIRTIO_BLK=y
-CONFIG_EXT4_FS=y
-
-# --- Grafika: DRM + fbdev emulyatsiyasi (UI /dev/fb0 orqali chizadi) ---
-CONFIG_DRM=y
-CONFIG_DRM_VIRTIO_GPU=y
 CONFIG_DRM_BOCHS=y
-CONFIG_DRM_FBDEV_EMULATION=y
-CONFIG_FB=y
-# Kernel konsoli ekranga chizmasin — ekran to'liq bizning UI'niki.
-CONFIG_FRAMEBUFFER_CONSOLE=n
-CONFIG_LOGO=n
-
-# --- Kiritish: sensorli ekran / sichqoncha / klaviatura ---
-CONFIG_INPUT_EVDEV=y
-CONFIG_INPUT_TOUCHSCREEN=y
 
 # --- Seriya konsoli (debug) ---
 CONFIG_SERIAL_8250=y
 CONFIG_SERIAL_8250_CONSOLE=y
 
 # --- Soat ---
-CONFIG_RTC_CLASS=y
 CONFIG_RTC_DRV_CMOS=y
 
-# --- Android kernel imkoniyatlari (kelajakdagi IPC uchun) ---
-CONFIG_ANDROID_BINDER_IPC=y
-CONFIG_ANDROID_BINDERFS=y
-CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"
-
-# --- Bizga kerak emas: tezroq yig'ish ---
-CONFIG_SOUND=n
-CONFIG_WLAN=n
-CONFIG_WIRELESS=n
-CONFIG_CFG80211=n
+# --- Kerak emas ---
 CONFIG_DRM_I915=n
 CONFIG_DRM_XE=n
-CONFIG_DEBUG_INFO_NONE=y
-CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT=n
-CONFIG_DEBUG_INFO_BTF=n

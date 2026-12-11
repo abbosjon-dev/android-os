@@ -8,7 +8,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="$ROOT/out"
+source "$ROOT/scripts/arch.sh"
+OUT="$NUR_OUT"
 FS="$OUT/rootfs"
 
 rm -rf "$FS"
@@ -18,6 +19,7 @@ install -m 0755 "$OUT/target/init"  "$FS/init"
 install -m 0755 "$OUT/target/shell" "$FS/system/bin/shell"
 install -m 0755 "$OUT/target/apphost" "$FS/system/bin/apphost"
 install -m 0755 "$OUT/target/netd" "$FS/system/bin/netd"
+install -m 0755 "$OUT/target/pkg" "$FS/system/bin/pkg"
 install -m 0644 "$ROOT"/assets/fonts/*.otf "$FS/system/fonts/"
 install -m 0644 "$ROOT/assets/fonts/OFL.txt" "$FS/system/fonts/"
 
@@ -32,15 +34,22 @@ fi
 
 cat > "$FS/system/etc/os-release" <<EOF
 NAME="Nur OS"
-VERSION="0.4"
+VERSION="0.5"
 ID=nur
 EOF
 
+# Do'kon uchun ilovalar ombori. Standart: QEMU'dan kompyuterdagi `make serve-repo`.
+echo "${STORE_URL:-http://10.0.2.2:8765}" > "$FS/system/etc/store_url"
+
 # Debug konsol: busybox (statik) bo'lsa qo'shiladi.
-BUSYBOX="${BUSYBOX:-$(command -v busybox || true)}"
-if [ -n "$BUSYBOX" ] && file -L "$BUSYBOX" | grep -q "statically linked"; then
+if [ "$NUR_ARCH" = x86_64 ]; then
+  BUSYBOX="${BUSYBOX:-$(command -v busybox || true)}"
+else
+  BUSYBOX="${BUSYBOX:-$("$ROOT/scripts/fetch-busybox.sh")}"
+fi
+if [ -n "$BUSYBOX" ] && [ -f "$BUSYBOX" ] && file -L "$BUSYBOX" | grep -q "statically linked"; then
   install -m 0755 "$BUSYBOX" "$FS/bin/busybox"
-  for app in sh ls cat ps top free df mount dmesg uname poweroff reboot kill killall pidof grep ip ifconfig route ping vi sleep echo; do
+  for app in sh ls cat ps top free df mount dmesg uname poweroff reboot kill killall pidof grep ip ifconfig route ping vi sleep echo wget tail head; do
     ln -sf busybox "$FS/bin/$app"
   done
 else
@@ -49,4 +58,4 @@ fi
 
 # Ruxsatlarni root:root qilib arxivlash
 (cd "$FS" && find . -print0 | sort -z | cpio --null -o -H newc --owner 0:0 --quiet) | gzip -9 > "$OUT/initramfs.cpio.gz"
-echo ">> Tayyor: out/initramfs.cpio.gz ($(du -h "$OUT/initramfs.cpio.gz" | cut -f1))"
+echo ">> Tayyor: ${OUT#$ROOT/}/initramfs.cpio.gz ($(du -h "$OUT/initramfs.cpio.gz" | cut -f1))"

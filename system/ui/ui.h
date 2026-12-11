@@ -8,7 +8,7 @@
 #include "sandbox.h"
 
 #define OS_NAME     "Nur OS"
-#define OS_VERSION  "0.4"
+#define OS_VERSION  "0.5"
 
 /* ---- O'lcham: dizayn 720 piksel kenglik uchun chizilgan ---- */
 extern float ui_scale;
@@ -76,14 +76,20 @@ typedef struct app {
     void (*event)(const event_t *ev, rect_t r);
     int (*tick)(void);                     /* 1 qaytarsa — qayta chizish kerak */
     int (*wants_keyboard)(void);           /* ekran klaviaturasi kerakmi (ixtiyoriy) */
-    unsigned perms;                        /* ruxsatlar: PERM_INTERNET, PERM_SYSTEM (sandbox.h) */
+    unsigned perms;                        /* so'raladigan ruxsatlar: PERM_* (sandbox.h) */
+    /* O'rnatilgan (paketdan) ilovalar uchun — ichki ilovalarda NULL/0: */
+    const char *icon_text;                 /* ikonka o'rniga harf/belgi (icon NULL bo'lsa) */
+    const char *exec;                      /* bajariladigan fayl (/data/pkg/<id>/app) */
+    const char *version;
+    int uid;                               /* 0 — ichki ilova (uid = 10000 + tartib raqami) */
 } app_t;
 
 void ui_app_icon(surface_t *s, const app_t *a, rect_t r);
 /* Tizim logotipi (yorug'lik — "nur"). */
 void draw_logo(surface_t *s, float cx, float cy, float size);
 
-extern const app_t app_settings, app_clock, app_calculator, app_monitor, app_about, app_notes, app_weather, app_network;
+extern const app_t app_settings, app_clock, app_calculator, app_monitor, app_about, app_notes, app_weather, app_network,
+    app_store;
 
 /* Tizimga buyruq. shell'da — init'ga signal; ilova jarayonida — shell'ga so'rov
  * (ui_system_hook orqali; shell ilovaning PERM_SYSTEM ruxsatini tekshiradi). */
@@ -91,6 +97,12 @@ enum { SYS_REQ_REBOOT = 1, SYS_REQ_POWEROFF = 2 };
 void ui_request_reboot(void);
 void ui_request_poweroff(void);
 extern void (*ui_system_hook)(int what);
+
+/* Boshqa tizim so'rovlari (ilova jarayonida shell'ga yuboriladi, shell ruxsatni tekshiradi). */
+void ui_request_perm(const char *app_id, unsigned perm, int granted);   /* Sozlamalar */
+void ui_request_uninstall(const char *app_id);                          /* Sozlamalar */
+void ui_request_install(const char *pkg_path);                          /* Do'kon */
+extern void (*ui_sysreq_hook)(int type, const char *text, int a, int b);
 
 /* Kun va oy nomlari (o'zbekcha). */
 extern const char *const uz_weekdays[7];

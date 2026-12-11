@@ -8,7 +8,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "ipc.h"
 #include "net.h"
+#include "perms.h"
 #include "prefs.h"
 #include "sysinfo.h"
 
@@ -226,9 +228,26 @@ void ui_app_icon(surface_t *s, const app_t *a, rect_t r) {
     gfx_shadow(s, rect_make(r.x, r.y + DP(6), r.w, r.h), r.w / 4, DP(18), RGBA(0, 0, 0, 70));
     gfx_rrect_vgradient(s, r, r.w * 28 / 100, a->c1, a->c2);
     if (a->icon) a->icon(s, r);
+    else if (a->icon_text && *a->icon_text)
+        text_draw_in(s, FONT_SEMIBOLD, r.h * 46 / 100, rect_make(r.x, r.y - r.h / 40, r.w, r.h), ALIGN_CENTER,
+                     RGB(255, 255, 255), a->icon_text);
 }
 
 void (*ui_system_hook)(int what);
+void (*ui_sysreq_hook)(int type, const char *text, int a, int b);
+
+void ui_request_perm(const char *app_id, unsigned perm, int granted) {
+    if (ui_sysreq_hook) ui_sysreq_hook(MSG_SET_PERM, app_id, (int)perm, granted);
+    else perm_set(app_id, perm, granted); /* shell ichida (test rejimi) */
+}
+
+void ui_request_uninstall(const char *app_id) {
+    if (ui_sysreq_hook) ui_sysreq_hook(MSG_UNINSTALL, app_id, 0, 0);
+}
+
+void ui_request_install(const char *pkg_path) {
+    if (ui_sysreq_hook) ui_sysreq_hook(MSG_INSTALL, pkg_path, 0, 0);
+}
 
 void ui_request_reboot(void) {
     if (ui_system_hook) { ui_system_hook(SYS_REQ_REBOOT); return; }

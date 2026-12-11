@@ -1,0 +1,276 @@
+/* Nur OS — ilova paketi formati (.nurpkg): o'qish, tekshirish, yozish. */
+#define _GNU_SOURCE
+#include "pkgfmt.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/ecp.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/pk.h>
+#include <mbedtls/sha256.h>
+#include <psa/crypto.h>
+
+#define ERR(...) (snprintf(err, (size_t)err_len, __VA_ARGS__), -1)
+
+const char *pkg_host_arch(void) {
+#if defined(__x86_64__)
+    return "x86_64";
+#elif defined(__aarch64__)
+    return "arm64";
+#else
+    return "unknown";
+#endif
+}
+
+/* ---------- Manifest ---------- */
+
+static int valid_id(const char *id) {
+    size_t n = strlen(id);
+    if (n < 3 || n > 63 || !strchr(id, '.')) return 0;
+    if (!islower((unsigned char)id[0])) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)id[i];
+        if (!(islower(c) || isdigit(c) || c == '.' || c == '_')) return 0;
+        if (c == '.' && (i == n - 1 || id[i + 1] == '.')) return 0;
+    }
+    return 1;
+}
+
+static int parse_color(const char *v, uint32_t *out) {
+    unsigned r, g, b;
+    if (sscanf(v, "#%02x%02x%02x", &r, &g, &b) != 3) return -1;
+    *out = 0xFF000000u | (r << 16) | (g << 8) | b;
+    return 0;
+}
+
+/* perms.c bilan bir xil nomlar (pkg vositasi UI kutubxonasisiz ham ishlashi uchun shu yerda). */
+static int parse_perms(const char *v, unsigned *out) {
+    *out = 0;
+    char buf[128];
+    snprintf(buf, sizeof(buf), "%s", v);
+    for (char *save = NULL, *t = strtok_r(buf, ", \t", &save); t; t = strtok_r(NULL, ", \t", &save)) {
+        if (!strcmp(t, "internet")) *out |= 1u << 0;
+        else return -1; /* "system", "install" — faqat ichki ilovalar uchun */
+    }
+    return 0;
+}
+
+int manifest_parse(const char *text, size_t len, manifest_t *m, char *err, int err_len) {
+    memset(m, 0, sizeof(*m));
+    m->c1 = 0xFF5A8CFF;
+    m->c2 = 0xFF3A5CD0;
+    m->version_code = -1;
+    if (len > 8192) return ERR("manifest juda katta");
+    char *buf = strndup(text, len);
+    if (!buf) return ERR("xotira yetmadi");
+    int rc = 0;
+    for (char *save = NULL, *line = strtok_r(buf, "\n", &save); line && !rc; line = strtok_r(NULL, "\n", &save)) {
+        line[strcspn(line, "\r")] = 0;
+        if (!*line || *line == '#') continue;
+        char *eq = strchr(line, '=');
+        if (!eq) { rc = ERR("manifest: noto'g'ri qator: %.40s", line); break; }
+        *eq = 0;
+        const char *k = line, *v = eq + 1;
+        if (!strcmp(k, "id")) snprintf(m->id, sizeof(m->id), "%s", v);
+        else if (!strcmp(k, "name")) snprintf(m->name, sizeof(m->name), "%s", v);
+        else if (!strcmp(k, "version")) snprintf(m->version, sizeof(m->version), "%s", v);
+        else if (!strcmp(k, "version_code")) m->version_code = atoi(v);
+        else if (!strcmp(k, "arch")) snprintf(m->arch, sizeof(m->arch), "%s", v);
+        else if (!strcmp(k, "icon_text")) snprintf(m->icon_text, sizeof(m->icon_text), "%s", v);
+        else if (!strcmp(k, "description")) snprintf(m->description, sizeof(m->description), "%s", v);
+        else if (!strcmp(k, "permissions")) {
+            if (parse_perms(v, &m->perms) < 0) rc = ERR("ruxsat qabul qilinmaydi: %.40s", v);
+        } else if (!strcmp(k, "color1") || !strcmp(k, "color2")) {
+            if (parse_color(v, k[5] == '1' ? &m->c1 : &m->c2) < 0) rc = ERR("rang noto'g'ri: %s", v);
+        }
+        /* noma'lum kalitlar — kelajakdagi versiyalar uchun e'tiborsiz qoldiriladi */
+    }
+    free(buf);
+    if (rc) return rc;
+    if (!valid_id(m->id)) return ERR("ilova id noto'g'ri: \"%s\" (masalan: uz.muallif.ilova)", m->id);
+    if (!m->name[0]) return ERR("manifest: name yo'q");
+    if (!m->version[0] || m->version_code < 0) return ERR("manifest: version / version_code yo'q");
+    if (!m->arch[0]) return ERR("manifest: arch yo'q");
+    return 0;
+}
+
+int manifest_format(const manifest_t *m, char *buf, int len) {
+    char perms[64] = "";
+    if (m->perms & 1u) snprintf(perms, sizeof(perms), "internet");
+    return snprintf(buf, (size_t)len,
+                    "id=%s\nname=%s\nversion=%s\nversion_code=%d\narch=%s\npermissions=%s\n"
+                    "color1=#%06x\ncolor2=#%06x\nicon_text=%s\ndescription=%s\n",
+                    m->id, m->name, m->version, m->version_code, m->arch, perms, m->c1 & 0xFFFFFF,
+                    m->c2 & 0xFFFFFF, m->icon_text, m->description);
+}
+
+/* ---------- Fayl ---------- */
+
+static uint32_t rd32(const unsigned char *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void wr32(unsigned char *p, uint32_t v) {
+    p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); p[2] = (unsigned char)(v >> 16); p[3] = (unsigned char)(v >> 24);
+}
+
+void pkg_free(pkgfile_t *p) {
+    free(p->data);
+    memset(p, 0, sizeof(*p));
+}
+
+int pkg_read(const char *path, pkgfile_t *p, char *err, int err_len) {
+    memset(p, 0, sizeof(*p));
+    FILE *f = fopen(path, "rb");
+    if (!f) return ERR("faylni ochib bo'lmadi: %s", strerror(errno));
+    struct stat st;
+    if (fstat(fileno(f), &st) < 0 || st.st_size < 24 || (size_t)st.st_size > PKG_MAX_SIZE) {
+        fclose(f);
+        return ERR("paket hajmi noto'g'ri");
+    }
+    p->len = (size_t)st.st_size;
+    p->data = malloc(p->len + 1);
+    if (!p->data || fread(p->data, 1, p->len, f) != p->len) {
+        fclose(f);
+        pkg_free(p);
+        return ERR("faylni o'qib bo'lmadi");
+    }
+    fclose(f);
+    p->data[p->len] = 0;
+    if (memcmp(p->data, PKG_MAGIC, 8) != 0) { pkg_free(p); return ERR("bu Nur OS paketi emas"); }
+    size_t off = 8;
+    const unsigned char *parts[4];
+    size_t lens[4];
+    for (int i = 0; i < 4; i++) {
+        if (off + 4 > p->len) { pkg_free(p); return ERR("paket buzilgan (qisqa)"); }
+        size_t n = rd32(p->data + off);
+        off += 4;
+        if (n > p->len - off) { pkg_free(p); return ERR("paket buzilgan (o'lcham)"); }
+        parts[i] = p->data + off;
+        lens[i] = n;
+        off += n;
+        if (i == 1) p->signed_len = off;
+    }
+    if (off != p->len) { pkg_free(p); return ERR("paket buzilgan (ortiqcha ma'lumot)"); }
+    p->manifest = (const char *)parts[0];
+    p->manifest_len = lens[0];
+    p->app = parts[1];
+    p->app_len = lens[1];
+    p->sig = parts[2];
+    p->sig_len = lens[2];
+    p->pub = parts[3];
+    p->pub_len = lens[3];
+    if (!p->app_len) { pkg_free(p); return ERR("paketda ilova fayli yo'q"); }
+    return 0;
+}
+
+int pkg_verify(const pkgfile_t *p, char *err, int err_len) {
+    psa_crypto_init();
+    unsigned char hash[32];
+    if (mbedtls_sha256(p->data, p->signed_len, hash, 0) != 0) return ERR("SHA-256 xatosi");
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    int rc = mbedtls_pk_parse_public_key(&pk, p->pub, p->pub_len);
+    if (rc == 0 && !mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECDSA)) rc = -1;
+    if (rc != 0) { mbedtls_pk_free(&pk); return ERR("muallif kaliti noto'g'ri"); }
+    rc = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, sizeof(hash), p->sig, p->sig_len);
+    mbedtls_pk_free(&pk);
+    if (rc != 0) return ERR("imzo noto'g'ri: paket o'zgartirilgan yoki buzilgan");
+    return 0;
+}
+
+void pkg_fingerprint(const unsigned char *pub, size_t pub_len, char *out, int out_len) {
+    unsigned char h[32];
+    mbedtls_sha256(pub, pub_len, h, 0);
+    int o = 0;
+    for (int i = 0; i < 8 && o + 3 < out_len; i++) o += snprintf(out + o, (size_t)(out_len - o), "%s%02x", i ? ":" : "", h[i]);
+}
+
+/* ---------- Yasash va imzolash ---------- */
+
+typedef struct {
+    mbedtls_entropy_context entropy;
+    mbedtls_ctr_drbg_context drbg;
+} rng_t;
+
+static int rng_init(rng_t *r) {
+    psa_crypto_init();
+    mbedtls_entropy_init(&r->entropy);
+    mbedtls_ctr_drbg_init(&r->drbg);
+    return mbedtls_ctr_drbg_seed(&r->drbg, mbedtls_entropy_func, &r->entropy, (const unsigned char *)"nurpkg", 6);
+}
+
+static void rng_free(rng_t *r) {
+    mbedtls_ctr_drbg_free(&r->drbg);
+    mbedtls_entropy_free(&r->entropy);
+}
+
+int pkg_keygen(const char *key_pem, char *err, int err_len) {
+    rng_t r;
+    if (rng_init(&r) != 0) return ERR("tasodifiy sonlar generatori ishlamadi");
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    int rc = mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
+    if (!rc) rc = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(pk), mbedtls_ctr_drbg_random, &r.drbg);
+    unsigned char pem[1024];
+    if (!rc) rc = mbedtls_pk_write_key_pem(&pk, pem, sizeof(pem));
+    mbedtls_pk_free(&pk);
+    rng_free(&r);
+    if (rc) return ERR("kalit yaratilmadi (-0x%04x)", (unsigned)-rc);
+    FILE *f = fopen(key_pem, "wx");
+    if (!f) return ERR("%s: %s", key_pem, strerror(errno));
+    fchmod(fileno(f), 0600);
+    fputs((char *)pem, f);
+    return fclose(f) == 0 ? 0 : ERR("kalitni yozib bo'lmadi");
+}
+
+int pkg_write(const char *path, const char *manifest, size_t manifest_len, const unsigned char *app, size_t app_len,
+              const char *key_pem, char *err, int err_len) {
+    manifest_t m;
+    if (manifest_parse(manifest, manifest_len, &m, err, err_len) < 0) return -1;
+    rng_t r;
+    if (rng_init(&r) != 0) return ERR("tasodifiy sonlar generatori ishlamadi");
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    int rc = mbedtls_pk_parse_keyfile(&pk, key_pem, NULL, mbedtls_ctr_drbg_random, &r.drbg);
+    if (rc || !mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECDSA)) {
+        mbedtls_pk_free(&pk);
+        rng_free(&r);
+        return ERR("kalitni o'qib bo'lmadi: %s", key_pem);
+    }
+    size_t body_len = 8 + 4 + manifest_len + 4 + app_len;
+    unsigned char *buf = malloc(body_len + 4 + MBEDTLS_PK_SIGNATURE_MAX_SIZE + 4 + 256);
+    if (!buf) { mbedtls_pk_free(&pk); rng_free(&r); return ERR("xotira yetmadi"); }
+    size_t off = 0;
+    memcpy(buf, PKG_MAGIC, 8); off += 8;
+    wr32(buf + off, (uint32_t)manifest_len); off += 4;
+    memcpy(buf + off, manifest, manifest_len); off += manifest_len;
+    wr32(buf + off, (uint32_t)app_len); off += 4;
+    memcpy(buf + off, app, app_len); off += app_len;
+
+    unsigned char hash[32], sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE], der[256];
+    size_t sig_len = 0;
+    mbedtls_sha256(buf, off, hash, 0);
+    rc = mbedtls_pk_sign(&pk, MBEDTLS_MD_SHA256, hash, sizeof(hash), sig, sizeof(sig), &sig_len,
+                         mbedtls_ctr_drbg_random, &r.drbg);
+    int der_len = rc ? -1 : mbedtls_pk_write_pubkey_der(&pk, der, sizeof(der));
+    mbedtls_pk_free(&pk);
+    rng_free(&r);
+    if (rc || der_len <= 0) { free(buf); return ERR("imzolab bo'lmadi"); }
+    wr32(buf + off, (uint32_t)sig_len); off += 4;
+    memcpy(buf + off, sig, sig_len); off += sig_len;
+    wr32(buf + off, (uint32_t)der_len); off += 4;
+    memcpy(buf + off, der + sizeof(der) - (size_t)der_len, (size_t)der_len); off += (size_t)der_len;
+
+    FILE *f = fopen(path, "wb");
+    int ok = f && fwrite(buf, 1, off, f) == off;
+    if (f && fclose(f) != 0) ok = 0;
+    free(buf);
+    return ok ? 0 : ERR("%s: yozib bo'lmadi", path);
+}

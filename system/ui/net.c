@@ -177,25 +177,28 @@ static int header_has(const char *headers, const char *name, const char *value) 
     return header_value(headers, name, v, sizeof(v)) && strcasestr(v, value) != NULL;
 }
 
-/* "Transfer-Encoding: chunked" tanasini oddiy matnga aylantiradi. */
-static void dechunk(const char *in, char *out, int out_len) {
-    int o = 0;
-    for (;;) {
-        char *end;
-        long n = strtol(in, &end, 16);
-        if (end == in || n <= 0) break;
-        const char *data = strstr(end, "\r\n");
-        if (!data) break;
-        data += 2;
-        if ((long)strlen(data) < n) n = (long)strlen(data);
-        if (o + n >= out_len) n = out_len - 1 - o;
-        memcpy(out + o, data, (size_t)n);
-        o += (int)n;
-        in = data + n;
-        if (strncmp(in, "\r\n", 2) == 0) in += 2;
-        if (o >= out_len - 1) break;
+/* "Transfer-Encoding: chunked" tanasini joyida (binar xavfsiz) oddiy ma'lumotga aylantiradi. */
+static size_t dechunk(unsigned char *buf, size_t len) {
+    size_t in = 0, out = 0;
+    while (in < len) {
+        size_t n = 0;
+        int digits = 0;
+        while (in < len && isxdigit(buf[in]) && digits < 8) {
+            unsigned char c = buf[in++];
+            n = n * 16 + (size_t)(isdigit(c) ? c - '0' : (tolower(c) - 'a' + 10));
+            digits++;
+        }
+        if (!digits) break;
+        while (in < len && buf[in] != '\n') in++; /* kengaytmalar va CRLF */
+        in++;
+        if (n == 0 || in >= len) break;
+        if (n > len - in) n = len - in;
+        memmove(buf + out, buf + in, n);
+        out += n;
+        in += n;
+        if (in + 1 < len && buf[in] == '\r' && buf[in + 1] == '\n') in += 2;
     }
-    out[o] = 0;
+    return out;
 }
 
 /* ---------------- Ulanish: oddiy TCP yoki TLS ---------------- */
@@ -380,8 +383,8 @@ static int header_value(const char *headers, const char *name, char *out, int ou
     return 0;
 }
 
-static int http_once(const char *url, char *body, int body_len, int timeout_ms, char *err, int err_len,
-                     char *location, int loc_len, http_info_t *info) {
+static int http_once(const char *url, unsigned char **out, size_t *out_len, size_t max_len, int timeout_ms,
+                     char *err, int err_len, char *location, int loc_len, http_info_t *info) {
     char host[128], path[384] = "/";
     int tls, port;
     if (strncmp(url, "https://", 8) == 0) { tls = 1; port = 443; url += 8; }
@@ -418,42 +421,58 @@ static int http_once(const char *url, char *body, int body_len, int timeout_ms, 
         snprintf(err, (size_t)err_len, "so'rov yuborilmadi");
         return -4;
     }
-    const int cap = 256 * 1024;
-    char *resp = malloc((size_t)cap);
-    int total = 0;
-    while (resp && total < cap - 1) {
-        int n = conn_read(&c, resp + total, cap - 1 - total);
+    /* Javobni to'liq o'qiymiz (sarlavhalar + tana), hajmi max_len + 16 KB gacha. */
+    size_t cap = 65536, total = 0, limit = max_len + 16384;
+    unsigned char *resp = malloc(cap + 1);
+    int too_big = 0;
+    while (resp) {
+        if (total == cap) {
+            if (cap >= limit) { too_big = 1; break; }
+            size_t ncap = cap * 2 > limit ? limit : cap * 2;
+            unsigned char *nr = realloc(resp, ncap + 1);
+            if (!nr) { too_big = 1; break; }
+            resp = nr;
+            cap = ncap;
+        }
+        int n = conn_read(&c, (char *)resp + total, (int)(cap - total > 1 << 20 ? 1 << 20 : cap - total));
         if (n <= 0) break;
-        total += n;
+        total += (size_t)n;
     }
     conn_close(&c);
     if (!resp || total == 0) { free(resp); snprintf(err, (size_t)err_len, "javob kelmadi"); return -5; }
+    if (too_big) { free(resp); snprintf(err, (size_t)err_len, "javob juda katta"); return -10; }
     resp[total] = 0;
     int status = 0;
-    sscanf(resp, "HTTP/%*d.%*d %d", &status);
-    char *b = strstr(resp, "\r\n\r\n");
-    if (b) {
-        *b = 0;
-        if (location) header_value(resp, "location", location, loc_len);
-        if (header_has(resp, "transfer-encoding", "chunked")) dechunk(b + 4, body, body_len);
-        else snprintf(body, (size_t)body_len, "%s", b + 4);
-    }
-    free(resp);
-    if (status == 0) { snprintf(err, (size_t)err_len, "noto'g'ri javob"); return -6; }
+    sscanf((char *)resp, "HTTP/%*d.%*d %d", &status);
+    unsigned char *b = memmem(resp, total, "\r\n\r\n", 4);
+    if (status == 0 || !b) { free(resp); snprintf(err, (size_t)err_len, "noto'g'ri javob"); return -6; }
+    *b = 0;
+    if (location) header_value((char *)resp, "location", location, loc_len);
+    size_t hdr = (size_t)(b + 4 - resp), blen = total - hdr;
+    int chunked = header_has((char *)resp, "transfer-encoding", "chunked");
+    memmove(resp, resp + hdr, blen);
+    if (chunked) blen = dechunk(resp, blen);
+    if (blen > max_len) { free(resp); snprintf(err, (size_t)err_len, "javob juda katta"); return -10; }
+    resp[blen] = 0;
+    *out = resp;
+    *out_len = blen;
     err[0] = 0;
     return status;
 }
 
-int http_get_ex(const char *url, char *body, int body_len, int timeout_ms, char *err, int err_len,
-                http_info_t *info) {
+int http_fetch(const char *url, unsigned char **out, size_t *out_len, size_t max_len, int timeout_ms,
+               char *err, int err_len, http_info_t *info) {
     char cur[384], loc[384];
     snprintf(cur, sizeof(cur), "%s", url);
-    body[0] = 0;
+    *out = NULL;
+    *out_len = 0;
     if (info) memset(info, 0, sizeof(*info));
     for (int hop = 0; hop < 4; hop++) {
         loc[0] = 0;
         if (info) info->secure = 0;
-        int st = http_once(cur, body, body_len, timeout_ms, err, err_len, loc, sizeof(loc), info);
+        free(*out);
+        *out = NULL;
+        int st = http_once(cur, out, out_len, max_len, timeout_ms, err, err_len, loc, sizeof(loc), info);
         if (st < 0 || st < 300 || st >= 400 || st == 304 || !loc[0]) return st;
         /* Yo'naltirish (redirect): nisbiy yo'l bo'lsa, xostni saqlaymiz. */
         if (loc[0] == '/') {
@@ -468,30 +487,82 @@ int http_get_ex(const char *url, char *body, int body_len, int timeout_ms, char 
         }
         if (info) snprintf(info->final_url, sizeof(info->final_url), "%s", cur);
     }
+    free(*out);
+    *out = NULL;
     snprintf(err, (size_t)err_len, "juda ko'p yo'naltirish");
     return -9;
+}
+
+int http_get_ex(const char *url, char *body, int body_len, int timeout_ms, char *err, int err_len,
+                http_info_t *info) {
+    unsigned char *data;
+    size_t len;
+    body[0] = 0;
+    int st = http_fetch(url, &data, &len, 4u << 20, timeout_ms, err, err_len, info);
+    if (data) {
+        snprintf(body, (size_t)body_len, "%s", (char *)data);
+        free(data);
+    }
+    return st;
 }
 
 int http_get(const char *url, char *body, int body_len, int timeout_ms, char *err, int err_len) {
     return http_get_ex(url, body, body_len, timeout_ms, err, err_len, NULL);
 }
 
+int http_download(const char *url, const char *path, size_t max_len, int timeout_ms, char *err, int err_len,
+                  http_info_t *info, size_t *size_out) {
+    unsigned char *data;
+    size_t len;
+    int st = http_fetch(url, &data, &len, max_len, timeout_ms, err, err_len, info);
+    if (st != 200) {
+        if (st > 0) snprintf(err, (size_t)err_len, "server javobi: HTTP %d", st);
+        free(data);
+        return st < 0 ? st : -st;
+    }
+    char tmp[600];
+    snprintf(tmp, sizeof(tmp), "%s.part", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    size_t off = 0;
+    while (fd >= 0 && off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) break;
+        off += (size_t)n;
+    }
+    free(data);
+    if (fd < 0 || off != len || fsync(fd) < 0 || close(fd) < 0 || rename(tmp, path) < 0) {
+        if (fd >= 0) close(fd);
+        unlink(tmp);
+        snprintf(err, (size_t)err_len, "faylni yozib bo'lmadi");
+        return -11;
+    }
+    if (size_out) *size_out = len;
+    return 200;
+}
+
 /* ---------------- Fon so'rovi ---------------- */
 
 static void *fetch_thread(void *arg) {
     fetch_t *f = arg;
-    char url[256], body[4096], err[96];
+    static __thread char body[sizeof(f->body)];
+    char url[256], path[256], err[96];
     pthread_mutex_lock(&f->lock);
     snprintf(url, sizeof(url), "%s", f->url);
+    snprintf(path, sizeof(path), "%s", f->path);
     pthread_mutex_unlock(&f->lock);
     long t0 = now_ms();
     http_info_t info;
-    int st = http_get_ex(url, body, sizeof(body), 10000, err, sizeof(err), &info);
+    size_t size = 0;
+    int st;
+    body[0] = 0;
+    if (path[0]) st = http_download(url, path, 64u << 20, 60000, err, sizeof(err), &info, &size);
+    else st = http_get_ex(url, body, sizeof(body), 10000, err, sizeof(err), &info);
     pthread_mutex_lock(&f->lock);
     f->info = info;
     f->status = st;
+    f->size = size;
     f->elapsed_ms = now_ms() - t0;
-    snprintf(f->body, sizeof(f->body), "%s", body);
+    memcpy(f->body, body, sizeof(f->body));
     snprintf(f->err, sizeof(f->err), "%s", err);
     f->busy = 0;
     f->done = 1;
@@ -499,18 +570,22 @@ static void *fetch_thread(void *arg) {
     return NULL;
 }
 
-void fetch_start(fetch_t *f, const char *url) {
+static void fetch_begin(fetch_t *f, const char *url, const char *path) {
     /* fetch_t statik (nol bilan) e'lon qilinadi; glibc'da nol mutex = PTHREAD_MUTEX_INITIALIZER. */
     pthread_mutex_lock(&f->lock);
     if (f->busy) { pthread_mutex_unlock(&f->lock); return; }
     f->busy = 1;
     f->done = 0;
     snprintf(f->url, sizeof(f->url), "%s", url);
+    snprintf(f->path, sizeof(f->path), "%s", path ? path : "");
     pthread_mutex_unlock(&f->lock);
     pthread_t t;
     if (pthread_create(&t, NULL, fetch_thread, f) == 0) pthread_detach(t);
     else { f->busy = 0; f->done = 1; f->status = -7; snprintf(f->err, sizeof(f->err), "oqim yaratilmadi"); }
 }
+
+void fetch_start(fetch_t *f, const char *url) { fetch_begin(f, url, NULL); }
+void fetch_download(fetch_t *f, const char *url, const char *path) { fetch_begin(f, url, path); }
 
 int fetch_poll(fetch_t *f) {
     pthread_mutex_lock(&f->lock);

@@ -1,51 +1,14 @@
-/* Nur OS — ilova jarayoni ("apphost").
+/* Nur OS — ichki ilovalar jarayoni ("apphost").
  *
  *   apphost <id>
  *
- * Bitta ilovani alohida jarayonda ishga tushiradi: shell bilan fd 3 orqali
- * gaplashadi va fd 4 dagi umumiy buferga chizadi (protokol: ipc.h).
+ * Tizimga kiritilgan ilovani (system/ui/apps/) alohida jarayonda ishga tushiradi.
  * Ilova yiqilsa — faqat shu jarayon to'xtaydi, tizim ishlashda davom etadi.
  */
-#include <errno.h>
-#include <poll.h>
-#include <signal.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/mman.h>
-#include <sys/prctl.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include "apps.h"
-#include "ipc.h"
-#include "notify.h"
-#include "prefs.h"
-#include "ui.h"
-
-static int sock = IPC_SOCK_FD;
-
-static void send_msg(ipc_msg_t *m) {
-    while (send(sock, m, sizeof(*m), MSG_NOSIGNAL) < 0 && errno == EINTR) {}
-}
-
-static void pref_hook(const char *key, int value) {
-    ipc_msg_t m = { .type = MSG_SET_PREF, .a = value };
-    snprintf(m.text, sizeof(m.text), "%s", key);
-    send_msg(&m);
-}
-
-static void system_hook(int what) {
-    ipc_msg_t m = { .type = MSG_SYSTEM, .a = what };
-    send_msg(&m);
-}
-
-static void notify_hook(const char *app, const char *text) {
-    ipc_msg_t m = { .type = MSG_NOTIFY };
-    snprintf(m.text, sizeof(m.text), "%s", app);
-    snprintf(m.text2, sizeof(m.text2), "%s", text);
-    send_msg(&m);
-}
+#include "runtime.h"
 
 int main(int argc, char **argv) {
     if (argc < 2) {
@@ -57,76 +20,5 @@ int main(int argc, char **argv) {
         fprintf(stderr, "apphost: noma'lum ilova: %s\n", argv[1]);
         return 2;
     }
-    prctl(PR_SET_NAME, app->id);
-    prctl(PR_SET_PDEATHSIG, SIGTERM); /* shell o'lsa — biz ham to'xtaymiz */
-
-    const char *fonts = getenv("NUR_FONTS") ? getenv("NUR_FONTS") : "/system/fonts";
-    font_init(fonts);
-    prefs_load();
-    ui_pref_hook = pref_hook;
-    notify_hook_fn = notify_hook;
-    ui_system_hook = system_hook;
-
-    surface_t surf = { 0 };
-    rect_t content = { 0 };
-    int configured = 0, can_draw = 1, dirty = 0;
-
-    for (;;) {
-        if (configured && can_draw && !dirty && app->tick && app->tick()) dirty = 1;
-        if (configured && can_draw && dirty) {
-            gfx_reset_clip(&surf);
-            gfx_set_clip(&surf, content);
-            app->draw(&surf, content);
-            ipc_msg_t m = { .type = MSG_COMMIT, .a = app->wants_keyboard ? app->wants_keyboard() : 0 };
-            send_msg(&m);
-            can_draw = 0;
-            dirty = 0;
-        }
-        int timeout = (app->tick && can_draw) ? 33 : -1;
-        struct pollfd p = { .fd = sock, .events = POLLIN };
-        int r = poll(&p, 1, timeout);
-        if (r < 0 && errno != EINTR) break;
-        if (r <= 0) continue;
-        if (p.revents & (POLLHUP | POLLERR)) break;
-
-        ipc_msg_t m;
-        ssize_t n = recv(sock, &m, sizeof(m), 0);
-        if (n == 0) break; /* shell yopildi */
-        if (n != (ssize_t)sizeof(m)) continue;
-        switch (m.type) {
-        case MSG_CONFIGURE: {
-            if (!surf.px) {
-                void *mem = mmap(NULL, (size_t)m.a * m.b * 4, PROT_READ | PROT_WRITE, MAP_SHARED, IPC_SHM_FD, 0);
-                if (mem == MAP_FAILED) { perror("apphost: mmap"); return 1; }
-                surf.px = mem;
-                surf.w = surf.stride = m.a;
-                surf.h = m.b;
-            }
-            ui_scale = m.a / 720.0f;
-            content = rect_make(m.rx, m.ry, m.rw, m.rh);
-            theme_set(m.dark);
-            prefs_set_local("dark_mode", m.dark);
-            prefs_set_local("animations", m.anim);
-            configured = 1;
-            dirty = 1;
-            break;
-        }
-        case MSG_OPEN:
-            if (app->open) app->open();
-            dirty = 1;
-            break;
-        case MSG_CLOSE:
-            if (app->close) app->close();
-            break;
-        case MSG_EVENT:
-            if (m.ev.type != EV_TEXT && m.ev.type != EV_KEY_PRESS && m.ev.type != EV_KEY_RELEASE) ptr_update(&m.ev);
-            app->event(&m.ev, content);
-            dirty = 1;
-            break;
-        case MSG_FRAME_DONE:
-            can_draw = 1;
-            break;
-        }
-    }
-    return 0;
+    return nur_app_run(app);
 }

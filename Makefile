@@ -1,83 +1,169 @@
 # Nur OS — asosiy build fayli.
 #
-#   make            — hammasini yig'ish (kernel + rootfs)
-#   make run        — QEMU oynasida ishga tushirish
-#   make screenshot — ekransiz ishga tushirib, out/screenshot.png olish
-#   make snapshots  — UI'ni kompyuterda (QEMU'siz) render qilib, out/snapshots/ ga yozish
-#   make reset-data — foydalanuvchi ma'lumotlari diskini (out/data.img) tozalash
+#   make                  — hammasini yig'ish (kernel + mbedTLS + rootfs), x86_64
+#   make ARCH=arm64       — xuddi shu, ARM64 uchun (natijalar out/arm64/ ichida)
+#   make run              — QEMU oynasida ishga tushirish (ARCH=arm64 ham ishlaydi)
+#   make screenshot       — ekransiz ishga tushirib, rasm olish
+#   make snapshots        — UI'ni kompyuterda (QEMU'siz) render qilib, out/snapshots/ ga yozish
+#   make sdk              — ilova yozish uchun SDK (sarlavhalar + libnur.a)
+#   make repo             — namuna ilovalar paketlari va do'kon indeksi (out/repo/<arch>/)
+#   make serve-repo       — omborni QEMU uchun http://10.0.2.2:8765 da ochish
+#   make reset-data       — foydalanuvchi ma'lumotlari diskini tozalash
 
-CC      ?= gcc
+ARCH    ?= x86_64
+CC_HOST ?= gcc
 CFLAGS  ?= -O2 -g0
 CFLAGS  += -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Ithird_party/stb
-OUT     := out
-
-# mbedTLS (HTTPS uchun) — scripts/build-mbedtls.sh yuklab oladi va yig'adi
 MBEDTLS_VER := 3.6.5
-MBEDTLS     := work/mbedtls-$(MBEDTLS_VER)
-MBEDTLS_A   := $(MBEDTLS)/library/libmbedtls.a $(MBEDTLS)/library/libmbedx509.a $(MBEDTLS)/library/libmbedcrypto.a
-CFLAGS      += -I$(MBEDTLS)/include
+MBEDTLS_H   := work/mbedtls-$(MBEDTLS_VER)
 
-# Umumiy UI kutubxonasi (shell ham, ilova jarayonlari ham ishlatadi)
-UI_LIB  := $(filter-out system/ui/main.c system/ui/apphost.c,$(wildcard system/ui/*.c)) $(wildcard system/ui/apps/*.c)
-UI_HDR  := $(wildcard system/ui/*.h)
-LIBS    := $(MBEDTLS_A) -lm -lpthread
+ifeq ($(ARCH),x86_64)
+  OUT       := out
+  CROSS     ?=
+  KIMG      := $(OUT)/kernel/bzImage
+  MBEDTLS_T := $(MBEDTLS_H)
+else ifeq ($(ARCH),arm64)
+  OUT       := out/arm64
+  CROSS     ?= aarch64-linux-gnu-
+  KIMG      := $(OUT)/kernel/Image
+  MBEDTLS_T := work/arm64/mbedtls-$(MBEDTLS_VER)
+else
+  $(error ARCH=$(ARCH) qo'llab-quvvatlanmaydi (x86_64 yoki arm64))
+endif
 
-.PHONY: all kernel rootfs run run-serial screenshot snapshots host clean distclean reset-data
+TCC    := $(CROSS)gcc
+TAR    := $(CROSS)ar
+TSTRIP := $(CROSS)strip
+MBED_LIBS = $(1)/library/libmbedtls.a $(1)/library/libmbedx509.a $(1)/library/libmbedcrypto.a
+MBEDTLS_TA := $(call MBED_LIBS,$(MBEDTLS_T))
+MBEDTLS_HA := $(call MBED_LIBS,$(MBEDTLS_H))
+TCFLAGS := $(CFLAGS) -I$(MBEDTLS_T)/include
+LIBS    := -lm -lpthread
+
+# Kutubxona (SDK): grafika, matn, kiritish, tarmoq, IPC ish sikli, sandbox, paket formati
+CORE_SRC := $(filter-out system/ui/main.c system/ui/apphost.c,$(wildcard system/ui/*.c)) system/pkg/pkgfmt.c
+APPS_SRC := $(wildcard system/ui/apps/*.c)
+HDRS     := $(wildcard system/ui/*.h system/pkg/*.h)
+obj       = $(patsubst %.c,$(OUT)/obj/%.o,$(1))
+LIBNUR   := $(OUT)/sdk/lib/libnur.a
+
+.SECONDARY:
+.PHONY: all kernel mbedtls rootfs run run-serial screenshot snapshots host sdk repo serve-repo clean distclean reset-data
 
 all: kernel rootfs
 
 # --- Kernel (Android Common Kernel) ---
-kernel: $(OUT)/kernel/bzImage
-$(OUT)/kernel/bzImage: config/kernel/qemu-x86_64.fragment scripts/build-kernel.sh
-	scripts/build-kernel.sh
+kernel: $(KIMG)
+$(KIMG): config/kernel/common.fragment config/kernel/qemu-$(ARCH).fragment scripts/build-kernel.sh
+	NUR_ARCH=$(ARCH) scripts/build-kernel.sh
 
-# --- mbedTLS ---
-$(MBEDTLS_A) &:
-	MBEDTLS_VER=$(MBEDTLS_VER) scripts/build-mbedtls.sh
+# --- mbedTLS (HTTPS va paket imzolari) ---
+mbedtls: $(MBEDTLS_TA)
+$(MBEDTLS_TA) &:
+	NUR_ARCH=$(ARCH) MBEDTLS_VER=$(MBEDTLS_VER) scripts/build-mbedtls.sh
+ifneq ($(MBEDTLS_T),$(MBEDTLS_H))
+$(MBEDTLS_HA) &:
+	NUR_ARCH=x86_64 MBEDTLS_VER=$(MBEDTLS_VER) scripts/build-mbedtls.sh
+endif
+
+# --- Obyekt fayllar va libnur.a ---
+$(OUT)/obj/%.o: %.c $(HDRS) | $(MBEDTLS_TA)
+	@mkdir -p $(dir $@)
+	$(TCC) $(TCFLAGS) -c -o $@ $<
+
+$(LIBNUR): $(call obj,$(CORE_SRC))
+	@mkdir -p $(dir $@)
+	rm -f $@
+	$(TAR) rcs $@ $^
 
 # --- Tizim dasturlari (statik, qurilma uchun) ---
+define static_bin
+	@mkdir -p $(dir $@)
+	$(TCC) $(TCFLAGS) -static -o $@ $^ $(MBEDTLS_TA) $(LIBS)
+	$(TSTRIP) $@
+endef
+
 $(OUT)/target/init: system/init/init.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -static -o $@ $<
-	strip $@
-
-$(OUT)/target/shell: system/ui/main.c $(UI_LIB) $(UI_HDR) $(MBEDTLS_A)
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -static -o $@ system/ui/main.c $(UI_LIB) $(LIBS)
-	strip $@
-
-$(OUT)/target/apphost: system/ui/apphost.c $(UI_LIB) $(UI_HDR) $(MBEDTLS_A)
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -static -o $@ system/ui/apphost.c $(UI_LIB) $(LIBS)
-	strip $@
+	$(TCC) $(TCFLAGS) -static -o $@ $<
+	$(TSTRIP) $@
 
 $(OUT)/target/netd: system/netd/netd.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -static -o $@ $<
-	strip $@
+	$(TCC) $(TCFLAGS) -static -o $@ $<
+	$(TSTRIP) $@
+
+$(OUT)/target/shell: $(call obj,system/ui/main.c $(APPS_SRC)) $(LIBNUR)
+	$(static_bin)
+
+$(OUT)/target/apphost: $(call obj,system/ui/apphost.c $(APPS_SRC)) $(LIBNUR)
+	$(static_bin)
+
+$(OUT)/target/pkg: $(call obj,system/pkg/pkg.c) $(LIBNUR)
+	$(static_bin)
+
+TARGETS := $(addprefix $(OUT)/target/,init shell apphost netd pkg)
 
 # --- initramfs ---
 rootfs: $(OUT)/initramfs.cpio.gz
-$(OUT)/initramfs.cpio.gz: $(OUT)/target/init $(OUT)/target/shell $(OUT)/target/apphost $(OUT)/target/netd scripts/mkrootfs.sh $(wildcard assets/fonts/*)
-	scripts/mkrootfs.sh
+$(OUT)/initramfs.cpio.gz: $(TARGETS) scripts/mkrootfs.sh $(wildcard assets/fonts/*)
+	NUR_ARCH=$(ARCH) scripts/mkrootfs.sh
+
+# --- SDK: boshqa ilovalar shu bilan yoziladi (sdk/README.md) ---
+SDK_HDRS := $(addprefix system/ui/,ui.h gfx.h font.h input.h net.h prefs.h notify.h keyboard.h sandbox.h runtime.h sysinfo.h)
+sdk: $(LIBNUR) $(MBEDTLS_TA)
+	@mkdir -p $(OUT)/sdk/include/nur $(OUT)/sdk/lib
+	cp $(SDK_HDRS) $(OUT)/sdk/include/nur/
+	cp $(MBEDTLS_TA) $(OUT)/sdk/lib/
+	@echo ">> SDK: $(OUT)/sdk  (include/nur, lib/libnur.a)"
+
+# --- Namuna ilovalar va ombor (do'kon) ---
+EXAMPLES := $(notdir $(wildcard sdk/examples/*))
+REPO     := out/repo/$(ARCH)
+KEY      := out/keys/developer.pem
+NURPKG   := out/host/nurpkg
+
+$(OUT)/apps/%: sdk/examples/%/app.c $(LIBNUR) $(HDRS)
+	@mkdir -p $(dir $@)
+	$(TCC) $(TCFLAGS) -Isystem/ui -static -o $@ $(filter %.c,$^) $(LIBNUR) $(MBEDTLS_TA) $(LIBS)
+	$(TSTRIP) $@
+
+$(NURPKG): tools/nurpkg.c system/pkg/pkgfmt.c system/pkg/pkgfmt.h | $(MBEDTLS_HA)
+	@mkdir -p $(dir $@)
+	$(CC_HOST) $(CFLAGS) -I$(MBEDTLS_H)/include -o $@ tools/nurpkg.c system/pkg/pkgfmt.c $(MBEDTLS_HA)
+
+$(KEY): | $(NURPKG)
+	@mkdir -p $(dir $@)
+	$(NURPKG) keygen $@
+
+$(REPO)/%.nurpkg: $(OUT)/apps/% sdk/examples/%/manifest $(KEY) $(NURPKG)
+	@mkdir -p $(dir $@)
+	$(NURPKG) build sdk/examples/$*/manifest $< $(KEY) $@ $(ARCH)
+
+repo: $(addprefix $(REPO)/,$(addsuffix .nurpkg,$(EXAMPLES)))
+	$(NURPKG) index $(REPO)
+
+serve-repo: repo
+	@echo ">> Ombor: http://localhost:8765 (QEMU ichidan: http://10.0.2.2:8765)"
+	python3 -m http.server 8765 --bind 127.0.0.1 --directory out/repo
 
 # --- Ishga tushirish ---
 run: all
-	scripts/run-qemu.sh
+	NUR_ARCH=$(ARCH) scripts/run-qemu.sh
 
 run-serial: all
-	scripts/run-qemu.sh --headless
+	NUR_ARCH=$(ARCH) scripts/run-qemu.sh --headless
 
 screenshot: all
-	python3 tools/qemu_shot.py --out $(OUT)/screenshot.png
+	NUR_ARCH=$(ARCH) python3 tools/qemu_shot.py --out $(OUT)/screenshot.png
 
-# --- Kompyuterda UI tekshiruvi (ekransiz) ---
-host: $(OUT)/host/shell
-$(OUT)/host/shell: system/ui/main.c $(UI_LIB) $(UI_HDR) $(MBEDTLS_A)
+# --- Kompyuterda UI tekshiruvi (ekransiz, ASan bilan) ---
+host: out/host/shell
+out/host/shell: system/ui/main.c $(CORE_SRC) $(APPS_SRC) $(HDRS) | $(MBEDTLS_HA)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ system/ui/main.c $(UI_LIB) $(LIBS)
+	$(CC_HOST) $(CFLAGS) -I$(MBEDTLS_H)/include -fsanitize=address,undefined -o $@ system/ui/main.c $(CORE_SRC) $(APPS_SRC) $(MBEDTLS_HA) $(LIBS)
 
-snapshots: $(OUT)/host/shell
+snapshots: out/host/shell
 	tools/snapshots.sh
 
 # /data diskini o'chirib, toza holatdan boshlash
@@ -85,7 +171,7 @@ reset-data:
 	rm -f $(OUT)/data.img
 
 clean:
-	rm -rf $(OUT)/target $(OUT)/host $(OUT)/rootfs $(OUT)/initramfs.cpio.gz $(OUT)/snapshots
+	rm -rf $(OUT)/target $(OUT)/obj $(OUT)/sdk $(OUT)/apps out/host $(OUT)/rootfs $(OUT)/initramfs.cpio.gz out/snapshots out/repo
 
 distclean:
-	rm -rf $(OUT) work
+	rm -rf out work

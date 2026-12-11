@@ -2,20 +2,19 @@
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│  apphost <ilova> · apphost <ilova> · ... (har biri alohida│  system/ui/apphost.c
-│  jarayon: Soat · Ob-havo · Tarmoq · Eslatmalar ...)      │  system/ui/apps/
+│  apphost <ichki ilova> · /data/pkg/<id>/app (o'rnatilgan)│  system/ui/apphost.c, runtime.c
+│  har biri alohida jarayon, o'z uid'i, seccomp, netns     │  system/ui/apps/, sdk/examples/
 ├────────────── socketpair + memfd (ipc.h) ────────────────┤
 │  shell — grafik qobiq va kompozitor                      │  system/ui/main.c
-│   bosh ekran · panel · animatsiya · jarayonlar nazorati  │
+│   bosh ekran · panel · ruxsat dialogi · jarayonlar       │
 │   gfx · font · input · display (DRM/KMS)                 │
 ├──────────────────────────────────────────────────────────┤
-│  init (PID 1)            netd (DHCP)                     │  system/init/ · system/netd/
+│  init (PID 1)     netd (DHCP)     pkg (o'rnatuvchi)      │  system/init/ · system/netd/ · system/pkg/
 ╞══════════════════════════════════════════════════════════╡  ← kernel chegarasi
-│  Android Common Kernel 6.12                              │  config/kernel/
+│  Android Common Kernel 6.12 (x86_64 · arm64)             │  config/kernel/
 │   DRM/KMS (virtio-gpu) · evdev · virtio-net · ext4       │
 └──────────────────────────────────────────────────────────┘
 ```
-
 ## Yuklanish jarayoni
 
 1. QEMU (keyinchalik telefon bootloader'i) kernel va `initramfs.cpio.gz` ni xotiraga yuklaydi.
@@ -69,7 +68,7 @@ klaviatura balandligicha qisqartiradi.
 
 ## Ilovalar va jarayonlar
 
-Ilova `app_t` tuzilmasi orqali yoziladi: `open`, `close`, `draw`, `event`, `tick`, `wants_keyboard`.
+Ilova `app_t` tuzilmasi orqali yoziladi va `nur_app_run(&app)` (`runtime.c`) bilan ishga tushadi: `open`, `close`, `draw`, `event`, `tick`, `wants_keyboard`.
 Qobiq har bir ilova uchun `apphost <id>` jarayonini ishga tushiradi va unga ikkita fayl deskriptor beradi:
 
 | fd | Nima |
@@ -89,6 +88,9 @@ Xabarlar (`system/ui/ipc.h`):
 | ilova → qobiq | `NOTIFY` | bildirishnoma yuborish |
 | ilova → qobiq | `SET_PREF` | sozlamani saqlash (faqat qobiq `/data/system` ga yozadi) |
 | ilova → qobiq | `SYSTEM` | qayta yuklash / o'chirish so'rovi (`PERM_SYSTEM` kerak) |
+| ilova → qobiq | `SET_PERM` | ilova ruxsatini berish/olib qo'yish (faqat Sozlamalar: `PERM_SYSTEM`) |
+| ilova → qobiq | `UNINSTALL` | o'rnatilgan ilovani o'chirish (faqat Sozlamalar) |
+| ilova → qobiq | `INSTALL` | paketni o'rnatish (faqat Do'kon: `PERM_INSTALL`, fayl o'z papkasida bo'lishi shart) |
 
 Fondagi ilovalarga `FRAME_DONE` yuborilmaydi, shuning uchun ular protsessorni behuda ishlatmaydi.
 Ilova jarayoni qulasa, qobiq buni `waitpid` orqali sezadi, ilovani yopadi va bildirishnoma ko'rsatadi.
@@ -124,3 +126,47 @@ shell ilovani `fork()` qilgandan keyin, `exec`dan oldin `sandbox_enter()` chaqir
 Ilova tizim amalini (qayta yuklash, o'chirish) to'g'ridan-to'g'ri bajara olmaydi: u `MSG_SYSTEM`
 so'rovini yuboradi va shell ilovada `PERM_SYSTEM` ruxsati borligini tekshiradi. Sozlamalar faqat
 shell orqali yoziladi (`MSG_SET_PREF`). Ruxsatlar ro'yxati: Sozlamalar → Ilovalar va ruxsatlar.
+
+### Ruxsat so'rash
+
+`Internet` ruxsatini so'raydigan ilova birinchi marta ochilganda shell dialog ko'rsatadi
+("Ruxsat berish" / "Rad etish"). Javob `/data/system/permissions.conf` ga yoziladi
+(`<id> internet 0|1`). Rad etilgan yoki hali javob berilmagan ruxsat ilovaga berilmaydi.
+Sozlamalar → Ilovalar va ruxsatlar → ilova sahifasida ruxsatni o'chirib qo'yish mumkin.
+Shunda shell ilova jarayonini to'xtatadi va u keyingi ochilishda tarmoqsiz ishga tushadi.
+
+## Paketlar va Do'kon
+
+**Format** (`system/pkg/pkgfmt.c`): `NURPKG01` + manifest + ilova (statik ELF) + imzo + ochiq kalit.
+Imzo ECDSA P-256 / SHA-256. Paketni kompyuterda `tools/nurpkg.c` yasaydi.
+
+**O'rnatuvchi** `/system/bin/pkg` (root sifatida, faqat shell ishga tushiradi):
+
+1. Imzoni, arxitekturani (manifest va ELF `e_machine`) tekshiradi.
+2. Yangilanishda: kalit avvalgisi bilan bir xilmi (`cert.der`), `version_code` kamaymaganmi.
+3. `/data/pkg/.tmp-<id>` ga yozadi, `fsync` qiladi va `rename` bilan almashtiradi
+   (yarim o'rnatilgan holat qolmaydi).
+4. Yangi ilovaga 10100 dan boshlab bo'sh uid beradi (yangilanishda uid saqlanadi).
+
+O'chirish `/data/pkg/<id>`, `/data/app/<id>` va ruxsatlarni o'chiradi. Ichki ilovalarni o'chirib bo'lmaydi.
+
+**shell** `/data/pkg` o'zgarganini sezadi va bosh ekrandagi ilovalar ro'yxatini yangilaydi.
+O'rnatilgan ilovaga faqat foydalanuvchi bera oladigan ruxsatlar (Internet) beriladi.
+
+**Do'kon** (`apps/store.c`) ombordan `<url>/<arch>/index.txt` ni oladi, paketni o'z papkasiga
+(`/data/app/store/`) yuklab oladi va shell'ga `MSG_INSTALL` yuboradi. Do'kon paketga ishonishi
+shart emas: hamma tekshiruvni `pkg` bajaradi.
+
+## Arxitekturalar
+
+| | x86_64 | arm64 |
+|---|---|---|
+| Kernel | `x86_64_defconfig` → `bzImage` | `defconfig` + `virt.config` → `Image` |
+| Fragmentlar | `common` + `qemu-x86_64` (8250, CMOS RTC) | `common` + `qemu-arm64` (PL011, PL031, virtio-mmio) |
+| QEMU | `qemu-system-x86_64` (KVM) | `qemu-system-aarch64 -machine virt -cpu max` |
+| Konsol | `ttyS0` | `ttyAMA0` (init `/sys/class/tty/console/active` dan aniqlaydi) |
+| Natija | `out/` | `out/arm64/` |
+
+Arxitektura `ARCH=arm64` (make) yoki `NUR_ARCH=arm64` (skriptlar) bilan tanlanadi (`scripts/arch.sh`).
+Foydalanuvchi qismi `aarch64-linux-gnu-gcc` bilan statik yig'iladi; seccomp filtri joriy
+arxitekturaning audit qiymatini tekshiradi.

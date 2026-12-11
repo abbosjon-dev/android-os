@@ -4,14 +4,19 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/statvfs.h>
+#include <time.h>
 
 #include "../apps.h"
+#include "../perms.h"
+#include "../pkgdb.h"
 #include "../prefs.h"
 #include "../sysinfo.h"
 #include "../ui.h"
 
 static int confirm; /* 0 — yo'q, 1 — qayta yuklash, 2 — o'chirish */
-static int page;    /* 0 — asosiy, 1 — ilovalar va ruxsatlar */
+static pkg_app_t inst[PKGDB_MAX];
+static int ninst;
+static int page;    /* 0 — asosiy, 1 — ilovalar va ruxsatlar, 2 — bitta ilova */
 
 static void icon(surface_t *s, rect_t r) {
     float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, R = r.w * 0.27f;
@@ -25,7 +30,7 @@ static void icon(surface_t *s, rect_t r) {
     gfx_fill_circle(s, cx, cy, R * 0.45f, RGB(92, 100, 120));
 }
 
-static void open_app(void) { confirm = 0; page = 0; }
+static void open_app(void) { confirm = 0; page = 0; ninst = pkgdb_load(inst, PKGDB_MAX); }
 
 #define INFO_ROWS 7
 typedef struct { const char *label; char value[128]; } row_t;
@@ -84,46 +89,194 @@ static void toggle_row(surface_t *s, rect_t r, const char *label, int on, int di
 }
 
 /* ---------- Ilovalar va ruxsatlar ---------- */
-static rect_t back_button(rect_t c) { return rect_make(c.x + DP(12), c.y + DP(8), DP(280), DP(80)); }
+static scroll_t apps_scroll;
+static char detail_id[64];      /* page 2: tanlangan ilova */
+static int confirm_remove;
+static int refresh_frames;      /* shell javobini kutish (ruxsat/o'chirish) */
 
-static void perms_text(unsigned perms, char *buf, int len) {
+typedef struct { const app_t *app; int uid; int installed; } entry_t;
+
+static int entries(entry_t *e, int max) {
+    int n = 0;
+    for (int i = 0; i < nur_app_count && n < max; i++) e[n++] = (entry_t){ nur_apps[i], sandbox_uid(i), 0 };
+    for (int i = 0; i < ninst && n < max; i++) e[n++] = (entry_t){ &inst[i].app, inst[i].app.uid, 1 };
+    return n;
+}
+
+static int find_entry(entry_t *out) {
+    entry_t e[64];
+    int n = entries(e, 64);
+    for (int i = 0; i < n; i++)
+        if (!strcmp(e[i].app->id, detail_id)) { *out = e[i]; return 1; }
+    return 0;
+}
+
+static rect_t back_button(rect_t c) { return rect_make(c.x + DP(12), c.y + DP(8), DP(300), DP(80)); }
+
+static void perms_text(const app_t *a, char *buf, int len) {
     buf[0] = 0;
-    if (perms & PERM_INTERNET) snprintf(buf + strlen(buf), (size_t)(len - (int)strlen(buf)), "Internet");
-    if (perms & PERM_SYSTEM)
-        snprintf(buf + strlen(buf), (size_t)(len - (int)strlen(buf)), "%sQayta yuklash, oʻchirish", buf[0] ? ", " : "");
+    if (a->perms & PERM_INTERNET) {
+        int g = perm_get(a->id, PERM_INTERNET);
+        snprintf(buf, (size_t)len, "Internet%s", g == 1 ? "" : (g == 0 ? " (rad etilgan)" : " (soʻralmagan)"));
+    }
+    if (a->perms & (PERM_SYSTEM | PERM_INSTALL))
+        snprintf(buf + strlen(buf), (size_t)(len - (int)strlen(buf)), "%sTizim", buf[0] ? ", " : "");
     if (!buf[0]) snprintf(buf, (size_t)len, "Ruxsat soʻramaydi");
 }
 
-static void draw_apps(surface_t *s, rect_t c) {
-    gfx_fill_rect(s, c, theme.bg);
+static void draw_back(surface_t *s, rect_t c, const char *label) {
     rect_t back = back_button(c);
     if (ui_pressed(back)) gfx_fill_rrect(s, back, DP(20), theme.surface2);
-    text_draw_in(s, FONT_MEDIUM, DP(30), rect_inset(back, DP(16)), ALIGN_LEFT, theme.accent, "‹ Sozlamalar");
+    text_draw_in(s, FONT_MEDIUM, DP(30), rect_inset(back, DP(16)), ALIGN_LEFT, theme.accent, label);
+}
+
+#define ROW_H DP(100)
+static rect_t apps_area(rect_t c) { return rect_make(c.x, c.y + DP(180), c.w, c.h - DP(180)); }
+
+static void draw_apps(surface_t *s, rect_t c) {
+    gfx_fill_rect(s, c, theme.bg);
+    draw_back(s, c, "‹ Sozlamalar");
     text_draw(s, FONT_SEMIBOLD, DP(44), c.x + DP(32), c.y + DP(100), theme.text, "Ilovalar va ruxsatlar");
 
-    int x = c.x + DP(24), w = c.w - DP(48), rh = DP(100);
-    rect_t card = rect_make(x, c.y + DP(180), w, nur_app_count * rh);
-    gfx_fill_rrect(s, card, DP(28), theme.surface);
-    for (int i = 0; i < nur_app_count; i++) {
-        const app_t *a = nur_apps[i];
-        rect_t r = rect_make(x, card.y + i * rh, w, rh);
+    entry_t e[64];
+    int n = entries(e, 64);
+    rect_t area = apps_area(c);
+    int x = c.x + DP(24), w = c.w - DP(48);
+    gfx_set_clip(s, area);
+    int y0 = area.y - (int)apps_scroll.offset;
+    gfx_fill_rrect(s, rect_make(x, y0, w, n * ROW_H), DP(28), theme.surface);
+    for (int i = 0; i < n; i++) {
+        const app_t *a = e[i].app;
+        rect_t r = rect_make(x, y0 + i * ROW_H, w, ROW_H);
+        if (r.y + r.h < area.y || r.y > area.y + area.h) continue;
+        if (ui_pressed(r) && !apps_scroll.moved) gfx_fill_rect(s, rect_inset(r, DP(2)), theme.surface2);
         ui_app_icon(s, a, rect_make(r.x + DP(24), r.y + DP(18), DP(64), DP(64)));
         text_draw(s, FONT_MEDIUM, DP(28), r.x + DP(112), r.y + DP(16), theme.text, a->title);
-        char p[96], sub[128];
-        perms_text(a->perms, p, sizeof(p));
-        snprintf(sub, sizeof(sub), "uid %d · %s", sandbox_uid(i), p);
+        char p[96], sub[160];
+        perms_text(a, p, sizeof(p));
+        snprintf(sub, sizeof(sub), "%s · %s", e[i].installed ? "Oʻrnatilgan" : "Tizim", p);
         text_draw(s, FONT_REGULAR, DP(23), r.x + DP(112), r.y + DP(56), theme.text2, sub);
-        if (i < nur_app_count - 1) gfx_fill_rect(s, rect_make(r.x + DP(112), r.y + rh - 1, r.w - DP(136), 1), theme.divider);
+        text_draw_in(s, FONT_REGULAR, DP(36), rect_make(r.x, r.y, r.w - DP(28), r.h), ALIGN_RIGHT, theme.text2, "›");
+        if (i < n - 1) gfx_fill_rect(s, rect_make(r.x + DP(112), r.y + ROW_H - 1, r.w - DP(136), 1), theme.divider);
     }
-    text_wrap(s, FONT_REGULAR, DP(23), rect_make(x + DP(8), card.y + card.h + DP(24), w - DP(16), DP(200)), DP(34),
-              theme.text2,
+    int note_y = y0 + n * ROW_H + DP(24);
+    text_wrap(s, FONT_REGULAR, DP(23), rect_make(x + DP(8), note_y, w - DP(16), DP(140)), DP(34), theme.text2,
               "Har bir ilova alohida jarayonda, oʻz foydalanuvchisi (uid) bilan ishlaydi va faqat oʻz "
               "papkasiga yoza oladi. Internet ruxsati boʻlmagan ilova tarmoqqa chiqa olmaydi.",
               4, NULL, NULL);
+    gfx_reset_clip(s);
+}
+
+typedef struct { rect_t inet, remove; } detail_layout_t;
+
+static detail_layout_t detail_layout(rect_t c) {
+    detail_layout_t l;
+    int x = c.x + DP(24), w = c.w - DP(48);
+    l.inet = rect_make(x, c.y + DP(470), w, DP(96));
+    l.remove = rect_make(x, c.y + DP(720), w, DP(88));
+    return l;
+}
+
+static void draw_detail(surface_t *s, rect_t c) {
+    gfx_fill_rect(s, c, theme.bg);
+    draw_back(s, c, "‹ Ilovalar");
+    entry_t e;
+    if (!find_entry(&e)) {
+        text_draw_in(s, FONT_REGULAR, DP(28), c, ALIGN_CENTER, theme.text2, "Ilova oʻchirildi");
+        return;
+    }
+    const app_t *a = e.app;
+    ui_app_icon(s, a, rect_make((c.w - DP(140)) / 2, c.y + DP(110), DP(140), DP(140)));
+    text_draw_in(s, FONT_SEMIBOLD, DP(40), rect_make(c.x, c.y + DP(270), c.w, DP(56)), ALIGN_CENTER, theme.text, a->title);
+    char buf[160];
+    if (e.installed) snprintf(buf, sizeof(buf), "%s · versiya %s · uid %d", a->id, a->version, e.uid);
+    else snprintf(buf, sizeof(buf), "Tizim ilovasi · uid %d", e.uid);
+    text_draw_in(s, FONT_REGULAR, DP(24), rect_make(c.x, c.y + DP(330), c.w, DP(40)), ALIGN_CENTER, theme.text2, buf);
+
+    detail_layout_t l = detail_layout(c);
+    text_draw(s, FONT_SEMIBOLD, DP(22), l.inet.x + DP(8), l.inet.y - DP(40), theme.text2, "RUXSATLAR");
+    if (a->perms & PERM_INTERNET) {
+        gfx_fill_rrect(s, l.inet, DP(28), theme.surface);
+        int g = perm_get(a->id, PERM_INTERNET);
+        text_draw(s, FONT_MEDIUM, DP(28), l.inet.x + DP(28), l.inet.y + DP(14), theme.text, "Internet");
+        text_draw(s, FONT_REGULAR, DP(22), l.inet.x + DP(28), l.inet.y + DP(54), theme.text2,
+                  g == 1 ? "Ruxsat berilgan" : (g == 0 ? "Rad etilgan" : "Hali soʻralmagan"));
+        ui_toggle(s, rect_make(l.inet.x + l.inet.w - DP(28) - DP(84), l.inet.y + (l.inet.h - DP(48)) / 2, DP(84), DP(48)),
+                  g == 1);
+    } else {
+        gfx_fill_rrect(s, l.inet, DP(28), theme.surface);
+        text_draw_in(s, FONT_REGULAR, DP(25), rect_make(l.inet.x + DP(28), l.inet.y, l.inet.w, l.inet.h), ALIGN_LEFT,
+                     theme.text2,
+                     (a->perms & (PERM_SYSTEM | PERM_INSTALL)) ? "Tizim ruxsatlari (oʻzgartirib boʻlmaydi)"
+                                                              : "Bu ilova hech qanday ruxsat soʻramaydi");
+    }
+    if (e.installed) {
+        ui_button(s, l.remove, confirm_remove ? "Ha, oʻchirilsin" : "Ilovani oʻchirish",
+                  confirm_remove ? theme.danger : theme.surface, confirm_remove ? RGB(255, 255, 255) : theme.danger, DP(27));
+        text_wrap(s, FONT_REGULAR, DP(23), rect_make(l.remove.x + DP(8), l.remove.y + l.remove.h + DP(20), l.remove.w - DP(16), DP(100)),
+                  DP(32), theme.text2, "Ilova va uning barcha maʼlumotlari qurilmadan oʻchiriladi.", 2, NULL, NULL);
+    }
+}
+
+static void apps_event(const event_t *ev, rect_t c) {
+    if (page == 2) {
+        if (ui_tapped(ev, back_button(c)) || (ev->type == EV_KEY_PRESS && ev->key == KEY_BACKSPACE)) {
+            page = 1;
+            confirm_remove = 0;
+            return;
+        }
+        entry_t e;
+        if (!find_entry(&e)) return;
+        detail_layout_t l = detail_layout(c);
+        if ((e.app->perms & PERM_INTERNET) && ui_tapped(ev, l.inet)) {
+            ui_request_perm(e.app->id, PERM_INTERNET, perm_get(e.app->id, PERM_INTERNET) != 1);
+            refresh_frames = 20;
+        }
+        if (e.installed && ui_tapped(ev, l.remove)) {
+            if (!confirm_remove) confirm_remove = 1;
+            else {
+                ui_request_uninstall(e.app->id);
+                confirm_remove = 0;
+                page = 1;
+                refresh_frames = 60;
+            }
+        }
+        return;
+    }
+    if (ui_tapped(ev, back_button(c)) || (ev->type == EV_KEY_PRESS && ev->key == KEY_BACKSPACE)) { page = 0; return; }
+    rect_t area = apps_area(c);
+    scroll_event(&apps_scroll, ev, area);
+    if (ev->type == EV_POINTER_UP && !apps_scroll.moved && rect_contains(area, ev->x, ev->y)) {
+        entry_t e[64];
+        int n = entries(e, 64);
+        int i = (ev->y - area.y + (int)apps_scroll.offset) / ROW_H;
+        if (i >= 0 && i < n && ev->x > c.x + DP(24) && ev->x < c.x + c.w - DP(24)) {
+            snprintf(detail_id, sizeof(detail_id), "%s", e[i].app->id);
+            confirm_remove = 0;
+            page = 2;
+        }
+    }
+}
+
+static int tick(void) {
+    static time_t last;
+    time_t t = time(NULL);
+    int r = 0;
+    if (page && t != last) { ninst = pkgdb_load(inst, PKGDB_MAX); last = t; r = 1; }
+    if (refresh_frames > 0) { refresh_frames--; if (refresh_frames % 5 == 0) ninst = pkgdb_load(inst, PKGDB_MAX); r = 1; }
+    if (page == 1) {
+        entry_t e[64];
+        int n = entries(e, 64);
+        r |= scroll_tick(&apps_scroll, n * ROW_H + DP(200));
+    }
+    static time_t last_sec;
+    if (page == 0 && t != last_sec) { last_sec = t; r = 1; } /* "Ish vaqti" har soniya */
+    return r;
 }
 
 static void draw(surface_t *s, rect_t c) {
     if (page == 1) { draw_apps(s, c); return; }
+    if (page == 2) { draw_detail(s, c); return; }
     gfx_fill_rect(s, c, theme.bg);
     ui_header(s, c, "Sozlamalar");
     layout_t l = layout(c);
@@ -159,12 +312,14 @@ static void draw(surface_t *s, rect_t c) {
 }
 
 static void event(const event_t *ev, rect_t c) {
-    if (page == 1) {
-        if (ui_tapped(ev, back_button(c)) || (ev->type == EV_KEY_PRESS && ev->key == KEY_BACKSPACE)) page = 0;
+    if (page) { apps_event(ev, c); return; }
+    layout_t l = layout(c);
+    if (ui_tapped(ev, l.apps)) {
+        page = 1;
+        ninst = pkgdb_load(inst, PKGDB_MAX);
+        memset(&apps_scroll, 0, sizeof(apps_scroll));
         return;
     }
-    layout_t l = layout(c);
-    if (ui_tapped(ev, l.apps)) { page = 1; return; }
     if (ui_tapped(ev, l.dark)) theme_toggle();
     if (ui_tapped(ev, l.anim)) ui_set_animations(!ui_animations());
     if (confirm) {
@@ -182,6 +337,6 @@ static void event(const event_t *ev, rect_t c) {
 const app_t app_settings = {
     .id = "settings", .title = "Sozlamalar",
     .c1 = RGB(140, 148, 168), .c2 = RGB(84, 92, 112),
-    .icon = icon, .open = open_app, .draw = draw, .event = event,
+    .icon = icon, .open = open_app, .draw = draw, .event = event, .tick = tick,
     .perms = PERM_SYSTEM,
 };

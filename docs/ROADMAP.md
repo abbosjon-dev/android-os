@@ -24,14 +24,16 @@
 - [x] Ob-havo va Tarmoq ilovalari
 - [x] HTTPS (TLS 1.3/1.2, sertifikat tekshiruvi)
 - [x] Ilovalar uchun xavfsizlik: alohida foydalanuvchi (uid), seccomp, ruxsatlar (Internet, Tizim)
-- [ ] Ruxsatni foydalanuvchidan so'rash (dialog) va o'chirib qo'yish
+- [x] Ruxsatni foydalanuvchidan so'rash (dialog) va o'chirib qo'yish
 - [ ] Wi-Fi
-- [ ] Ilovalar formati va o'rnatuvchi (paket menejeri)
-- [ ] Ilova SDK: ilovalarni qanday tilda yozish (C / Rust / skript tili)
+- [x] Ilovalar formati va o'rnatuvchi (imzolangan `.nurpkg`, `pkg`), Do'kon
+- [x] Ilova SDK (C, `libnur.a`) va namuna ilova (Valyuta)
+- [ ] SDK: boshqa tillar (Rust yoki skript tili), ilovalar uchun o'z resurslari (rasmlar)
+- [ ] Do'kon: HTTPS ombor, ishonchli ishlab chiquvchi kalitlari ro'yxati, avtomatik yangilanish
 - [ ] Brauzer yoki WebView (masalan, WebKit asosida)
 
 ## 4-bosqich: haqiqiy telefon
-- [ ] arm64 yig'ish (`qemu-system-aarch64` bilan sinov)
+- [x] arm64 yig'ish (`qemu-system-aarch64` bilan sinov: UI, tarmoq, HTTPS, sandbox, Do'kon)
 - [ ] Maqsad qurilma tanlash (Pixel yoki postmarketOS qo'llab-quvvatlaydigan qurilma)
 - [ ] Qurilma kernel'i va drayverlar; yopiq drayverlar uchun libhybris
 - [ ] Modem (qo'ng'iroq/SMS), kamera, batareya, sensorlar
