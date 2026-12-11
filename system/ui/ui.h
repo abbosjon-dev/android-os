@@ -89,7 +89,7 @@ void ui_app_icon(surface_t *s, const app_t *a, rect_t r);
 void draw_logo(surface_t *s, float cx, float cy, float size);
 
 extern const app_t app_settings, app_clock, app_calculator, app_monitor, app_about, app_notes, app_weather, app_network,
-    app_store;
+    app_store, app_browser;
 
 /* Tizimga buyruq. shell'da — init'ga signal; ilova jarayonida — shell'ga so'rov
  * (ui_system_hook orqali; shell ilovaning PERM_SYSTEM ruxsatini tekshiradi). */
@@ -103,6 +103,16 @@ void ui_request_perm(const char *app_id, unsigned perm, int granted);   /* Sozla
 void ui_request_uninstall(const char *app_id);                          /* Sozlamalar */
 void ui_request_install(const char *pkg_path);                          /* Do'kon */
 extern void (*ui_sysreq_hook)(int type, const char *text, int a, int b);
+
+/* ---- Almashinuv buferi (nusxa olish / qo'yish) ----
+ * Bufer shell'da saqlanadi; ilova faqat oldingi planda bo'lsa o'qiy oladi. */
+#define CLIP_MAX 8192
+void ui_clip_set(const char *text, int len);
+/* Qo'yish so'rovi: 1 — matn hozir tayyor (ui_clip_text); 0 — keyin EV_PASTE hodisasi keladi. */
+int ui_clip_request(void);
+const char *ui_clip_text(void);
+void ui_clip_store(const char *text, int len);
+extern void (*ui_clip_hook)(int get, const char *text, int len);
 
 /* Kun va oy nomlari (o'zbekcha). */
 extern const char *const uz_weekdays[7];

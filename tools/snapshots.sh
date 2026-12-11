@@ -12,7 +12,7 @@ export NUR_DATA="$DIR/data"
 rm -rf "$NUR_DATA"
 # Internet ruxsatlari oldindan berilgan (ruxsat oynasi alohida rasmda)
 mkdir -p "$NUR_DATA/system"
-printf 'weather internet 1\nnetwork internet 1\nstore internet 1\n' > "$NUR_DATA/system/permissions.conf"
+printf 'weather internet 1\nnetwork internet 1\nstore internet 1\nbrowser internet 1\n' > "$NUR_DATA/system/permissions.conf"
 
 shot() { # nom, argumentlar...
   local name="$1"; shift
@@ -23,11 +23,15 @@ shot() { # nom, argumentlar...
 }
 
 shot home
-for app in clock calculator notes weather network monitor settings about store; do shot "$app" --open "$app"; done
+for app in clock calculator notes weather network monitor settings about store browser; do shot "$app" --open "$app"; done
 # Kalkulyator: 12 × 3 = ni bosish (720x1440 koordinatalarida)
 shot calculator-12x3 --open calculator --tap 101,1056 --tap 268,1056 --tap 602,736 --tap 435,1056 --tap 602,1222
 # Eslatma: + tugmasi, matn yozish (klaviatura ochiq)
 shot notes-edit --open notes --tap 646,120 --text $'Xarid roʻyxati\nNon, sut, tuxum va olma. Ertaga ertalab bozorga borish kerak.'
+# Matnni belgilash (uzoq bosish) va menyu; kirill klaviaturasi
+shot notes-select --open notes --tap 646,120 --text $'Xarid roʻyxati\nNon, sut, tuxum va olma.' --hold 300,236
+shot keyboard-cyrillic --open notes --tap 646,120 --tap 138,1316 --text 'Салом, дунё!'
+"$BIN" --snapshot /dev/null --open notes --tap 646,120 --tap 138,1316 >/dev/null  # lotinga qaytarish
 # Yozib, "‹ Eslatmalar" bilan saqlash; so'ng ro'yxat (diskdan o'qiladi)
 "$BIN" --snapshot /dev/null --open notes --tap 646,120 --text $'Xarid roʻyxati\nNon, sut, tuxum va olma.' --tap 142,104 >/dev/null
 "$BIN" --snapshot /dev/null --open notes --tap 646,120 --text $'Gʻoyalar\nOS uchun yangi ilovalar: ob-havo, kalendar.' --tap 142,104 >/dev/null

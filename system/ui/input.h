@@ -9,13 +9,19 @@ typedef enum {
     EV_KEY_PRESS,
     EV_KEY_RELEASE,
     EV_TEXT,    /* matn kiritildi (ekran yoki jismoniy klaviaturadan) */
+    EV_PASTE,   /* so'ralgan almashinuv buferi keldi: ui_clip_text() */
 } event_type_t;
+
+/* event_t.mods */
+#define MOD_SHIFT 1
+#define MOD_CTRL  2
 
 typedef struct {
     event_type_t type;
     int x, y;   /* ekran koordinatalari (pointer hodisalari uchun) */
     int key;    /* Linux KEY_* kodi (EV_KEY_PRESS/RELEASE uchun) */
     char text[8]; /* UTF-8 matn (EV_TEXT uchun) */
+    int mods;   /* MOD_* (EV_KEY_PRESS uchun) */
 } event_t;
 
 #define INPUT_MAX_DEVICES 16

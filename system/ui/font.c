@@ -154,6 +154,10 @@ static void draw_n(surface_t *s, font_weight_t f, int size, int x, int y, uint32
     }
 }
 
+void text_draw_n(surface_t *s, font_weight_t f, int size, int x, int y, uint32_t color, const char *str, int len) {
+    draw_n(s, f, size, x, y, color, str, len);
+}
+
 void text_draw(surface_t *s, font_weight_t f, int size, int x, int y, uint32_t color, const char *str) {
     if (str) draw_n(s, f, size, x, y, color, str, (int)strlen(str));
 }

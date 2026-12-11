@@ -10,6 +10,7 @@
 
 #include "../notify.h"
 #include "../prefs.h"
+#include "../textedit.h"
 #include "../ui.h"
 
 #define MAX_NOTES 200
@@ -26,6 +27,7 @@ static int nnotes;
 static int editing = -1;          /* tahrirlanayotgan eslatma indeksi; -2 — yangi */
 static char buf[MAX_TEXT];
 static int buf_len;
+static textedit_t te;
 static scroll_t list_scroll;
 static double opened_at;
 
@@ -118,6 +120,9 @@ static void start_edit(int idx) {
     else buf[0] = 0;
     buf_len = (int)strlen(buf);
     opened_at = 0;
+    te_init(&te, buf, sizeof(buf), 1);
+    te.placeholder = "Yozishni boshlang...";
+    te_focus(&te, 1);
 }
 
 static void delete_current(void) {
@@ -156,6 +161,7 @@ static rect_t back_button(rect_t c) { return rect_make(c.x + DP(12), c.y + DP(8)
 static rect_t del_button(rect_t c) { return rect_make(c.x + c.w - DP(212), c.y + DP(8), DP(200), DP(80)); }
 static rect_t list_area(rect_t c) { return rect_make(c.x, c.y + DP(124), c.w, c.h - DP(124)); }
 static int card_h(void) { return DP(170); }
+static rect_t editor_area(rect_t c) { return rect_make(c.x + DP(32), c.y + DP(110), c.w - DP(64), c.h - DP(130)); }
 
 static void format_when(time_t t, char *out, int len) {
     struct tm tm;
@@ -214,22 +220,7 @@ static void draw_editor(surface_t *s, rect_t c) {
         if (ui_pressed(del)) gfx_fill_rrect(s, del, DP(20), theme.surface2);
         text_draw_in(s, FONT_MEDIUM, DP(28), rect_inset(del, DP(16)), ALIGN_RIGHT, theme.danger, "Oʻchirish");
     }
-    rect_t area = rect_make(c.x + DP(32), c.y + DP(110), c.w - DP(64), c.h - DP(130));
-    int line_h = DP(46), size = DP(32);
-    int total = text_wrap(NULL, FONT_REGULAR, size, area, line_h, 0, buf, 0, NULL, NULL);
-    int off = total > area.h ? total - area.h + line_h / 2 : 0;
-    gfx_set_clip(s, area);
-    rect_t txt = rect_make(area.x, area.y - off, area.w, area.h);
-    int ex, ey;
-    text_wrap(s, FONT_REGULAR, size, txt, line_h, theme.text, buf, 0, &ex, &ey);
-    if (buf_len == 0)
-        text_draw(s, FONT_REGULAR, size, area.x, area.y, theme.text2, "Yozishni boshlang...");
-    /* Miltillovchi kursor */
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    if ((ts.tv_nsec / 500000000L) % 2 == 0 || ts.tv_sec - (long)opened_at < 1)
-        gfx_fill_rect(s, rect_make(buf_len ? ex + DP(2) : area.x, ey + DP(6), DP(3), line_h - DP(10)), theme.accent);
-    gfx_reset_clip(s);
+    te_draw(s, &te, editor_area(c));
 }
 
 static void draw(surface_t *s, rect_t c) {
@@ -238,26 +229,10 @@ static void draw(surface_t *s, rect_t c) {
     else draw_editor(s, c);
 }
 
-static void backspace(void) {
-    if (buf_len == 0) return;
-    buf_len--;
-    while (buf_len > 0 && ((unsigned char)buf[buf_len] & 0xC0) == 0x80) buf_len--;
-    buf[buf_len] = 0;
-}
-
-static void append(const char *t) {
-    int n = (int)strlen(t);
-    if (buf_len + n >= MAX_TEXT - 1) return;
-    memcpy(buf + buf_len, t, (size_t)n + 1);
-    buf_len += n;
-}
-
 static void event(const event_t *ev, rect_t c) {
     if (editing != -1) {
-        if (ev->type == EV_TEXT) append(ev->text);
-        else if (ev->type == EV_KEY_PRESS && ev->key == KEY_BACKSPACE) backspace();
-        else if (ev->type == EV_KEY_PRESS && (ev->key == KEY_ENTER || ev->key == KEY_KPENTER)) append("\n");
-        else if (ui_tapped(ev, back_button(c))) save_current();
+        if (te_event(&te, ev, editor_area(c)) & TE_USED) { buf_len = te.len; return; }
+        if (ui_tapped(ev, back_button(c))) { buf_len = te.len; save_current(); }
         else if (editing >= 0 && ui_tapped(ev, del_button(c))) delete_current();
         return;
     }
@@ -272,7 +247,7 @@ static void event(const event_t *ev, rect_t c) {
 }
 
 static int tick(void) {
-    if (editing != -1) return 1; /* kursor miltillashi */
+    if (editing != -1) return te_tick(&te); /* kursor miltillashi */
     return scroll_tick(&list_scroll, nnotes * (card_h() + DP(18)));
 }
 
@@ -286,6 +261,6 @@ const app_t app_notes = {
 /* Test uchun: eslatmani dasturiy ochish (snapshot rejimi). */
 void notes_debug_edit(const char *text) {
     start_edit(-2);
-    snprintf(buf, sizeof(buf), "%s", text);
-    buf_len = (int)strlen(buf);
+    te_set(&te, text);
+    buf_len = te.len;
 }

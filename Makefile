@@ -110,7 +110,7 @@ $(OUT)/initramfs.cpio.gz: $(TARGETS) scripts/mkrootfs.sh $(wildcard assets/fonts
 	NUR_ARCH=$(ARCH) scripts/mkrootfs.sh
 
 # --- SDK: boshqa ilovalar shu bilan yoziladi (sdk/README.md) ---
-SDK_HDRS := $(addprefix system/ui/,ui.h gfx.h font.h input.h net.h prefs.h notify.h keyboard.h sandbox.h runtime.h sysinfo.h)
+SDK_HDRS := $(addprefix system/ui/,ui.h gfx.h font.h input.h net.h prefs.h notify.h keyboard.h sandbox.h runtime.h sysinfo.h textedit.h)
 sdk: $(LIBNUR) $(MBEDTLS_TA)
 	@mkdir -p $(OUT)/sdk/include/nur $(OUT)/sdk/lib
 	cp $(SDK_HDRS) $(OUT)/sdk/include/nur/

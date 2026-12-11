@@ -52,6 +52,16 @@ static void sysreq_hook(int type, const char *text, int a, int b) {
     send_msg(&m);
 }
 
+static void clip_hook(int get, const char *text, int len) {
+    static ipc_big_t b;
+    memset(&b.m, 0, sizeof(b.m));
+    b.m.type = get ? MSG_CLIP_GET : MSG_CLIP_SET;
+    if (len > (int)sizeof(b.data)) len = sizeof(b.data);
+    b.m.a = get ? 0 : len;
+    if (!get) memcpy(b.data, text, (size_t)len);
+    while (send(sock, &b, sizeof(b.m) + (size_t)b.m.a, MSG_NOSIGNAL) < 0 && errno == EINTR) {}
+}
+
 int nur_app_run(const app_t *app) {
     if (fcntl(sock, F_GETFD) < 0) {
         fprintf(stderr, "%s: bu ilova Nur OS ichida ishga tushiriladi (shell orqali)\n", app->id);
@@ -67,6 +77,7 @@ int nur_app_run(const app_t *app) {
     notify_hook_fn = notify_hook;
     ui_system_hook = system_hook;
     ui_sysreq_hook = sysreq_hook;
+    ui_clip_hook = clip_hook;
 
     surface_t surf = { 0 };
     rect_t content = { 0 };
@@ -90,10 +101,12 @@ int nur_app_run(const app_t *app) {
         if (r <= 0) continue;
         if (p.revents & (POLLHUP | POLLERR)) break;
 
+        static ipc_big_t big;
         ipc_msg_t m;
-        ssize_t n = recv(sock, &m, sizeof(m), 0);
+        ssize_t n = recv(sock, &big, sizeof(big), 0);
         if (n == 0) break; /* shell yopildi */
-        if (n != (ssize_t)sizeof(m)) continue;
+        if (n < (ssize_t)sizeof(m)) continue;
+        m = big.m;
         switch (m.type) {
         case MSG_CONFIGURE: {
             if (!surf.px) {
@@ -120,10 +133,19 @@ int nur_app_run(const app_t *app) {
             if (app->close) app->close();
             break;
         case MSG_EVENT:
-            if (m.ev.type != EV_TEXT && m.ev.type != EV_KEY_PRESS && m.ev.type != EV_KEY_RELEASE) ptr_update(&m.ev);
+            if (m.ev.type <= EV_POINTER_UP) ptr_update(&m.ev);
             app->event(&m.ev, content);
             dirty = 1;
             break;
+        case MSG_CLIP_DATA: {
+            int len = (int)(n - (ssize_t)sizeof(m));
+            if (len > m.a) len = m.a;
+            ui_clip_store(big.data, len < 0 ? 0 : len);
+            event_t ev = { .type = EV_PASTE };
+            app->event(&ev, content);
+            dirty = 1;
+            break;
+        }
         case MSG_FRAME_DONE:
             can_draw = 1;
             break;

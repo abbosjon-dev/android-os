@@ -1,0 +1,965 @@
+/* Nur OS — oddiy HTML dvijogi: tahlil (parse) va joylashuv (layout). */
+#include "html.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "net.h"
+#include "ui.h"
+
+#define MAX_OPS   400000
+#define MAX_BOXES 200000
+
+enum { OP_TEXT, OP_OPEN, OP_CLOSE };
+enum { F_HIDDEN = 1, F_CENTER = 2 };
+
+/* ---------- Teglar ---------- */
+enum {
+    T_OTHER, T_A, T_B, T_STRONG, T_I, T_EM, T_U, T_P, T_DIV, T_BR, T_HR, T_H1, T_H2, T_H3, T_H4, T_H5, T_H6,
+    T_UL, T_OL, T_LI, T_DL, T_DT, T_DD, T_PRE, T_CODE, T_KBD, T_SAMP, T_TT, T_BLOCKQUOTE, T_TABLE, T_TR, T_TD,
+    T_TH, T_CAPTION, T_IMG, T_INPUT, T_TEXTAREA, T_BUTTON, T_FORM, T_SMALL, T_SUP, T_SUB, T_CENTER, T_SECTION,
+    T_ARTICLE, T_HEADER, T_FOOTER, T_NAV, T_MAIN, T_ASIDE, T_FIGURE, T_FIGCAPTION, T_ADDRESS, T_DETAILS,
+    T_SUMMARY, T_FIELDSET, T_LEGEND, T_BODY, T_HTML, T_TBODY, T_THEAD, T_TFOOT, T_MARK, T_LABEL, T_SPAN,
+    T_COUNT
+};
+
+static const char *const tag_names[T_COUNT] = {
+    "", "a", "b", "strong", "i", "em", "u", "p", "div", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
+    "ul", "ol", "li", "dl", "dt", "dd", "pre", "code", "kbd", "samp", "tt", "blockquote", "table", "tr", "td",
+    "th", "caption", "img", "input", "textarea", "button", "form", "small", "sup", "sub", "center", "section",
+    "article", "header", "footer", "nav", "main", "aside", "figure", "figcaption", "address", "details",
+    "summary", "fieldset", "legend", "body", "html", "tbody", "thead", "tfoot", "mark", "label", "span",
+};
+
+static int is_block(int t) {
+    switch (t) {
+    case T_P: case T_DIV: case T_H1: case T_H2: case T_H3: case T_H4: case T_H5: case T_H6: case T_UL: case T_OL:
+    case T_LI: case T_DL: case T_DT: case T_DD: case T_PRE: case T_BLOCKQUOTE: case T_TABLE: case T_TR:
+    case T_CAPTION: case T_FORM: case T_CENTER: case T_SECTION: case T_ARTICLE: case T_HEADER: case T_FOOTER:
+    case T_NAV: case T_MAIN: case T_ASIDE: case T_FIGURE: case T_FIGCAPTION: case T_ADDRESS: case T_DETAILS:
+    case T_SUMMARY: case T_FIELDSET: case T_LEGEND: case T_BODY: case T_HTML: case T_TEXTAREA:
+        return 1;
+    }
+    return 0;
+}
+
+static int lookup_tag(const char *name, int n) {
+    for (int i = 1; i < T_COUNT; i++)
+        if ((int)strlen(tag_names[i]) == n && !strncasecmp(tag_names[i], name, (size_t)n)) return i;
+    return T_OTHER;
+}
+
+/* ---------- Dinamik massivlar ---------- */
+#define GROW(arr, n, cap)                                                        \
+    do {                                                                         \
+        if ((n) >= (cap)) {                                                      \
+            int nc_ = (cap) ? (cap) * 2 : 64;                                    \
+            void *np_ = realloc((arr), sizeof(*(arr)) * (size_t)nc_);            \
+            if (!np_) abort();                                                   \
+            (arr) = np_;                                                         \
+            (cap) = nc_;                                                         \
+        }                                                                        \
+    } while (0)
+
+static int pool_add(hdoc_t *d, const char *s, int n) {
+    while (d->plen + n + 1 > d->pcap) {
+        d->pcap = d->pcap ? d->pcap * 2 : 65536;
+        d->pool = realloc(d->pool, (size_t)d->pcap);
+        if (!d->pool) abort();
+    }
+    int off = d->plen;
+    memcpy(d->pool + off, s, (size_t)n);
+    d->pool[off + n] = 0;
+    d->plen += n + 1;
+    return off;
+}
+
+static void op(hdoc_t *d, int kind, int tag, int a, int b, int c) {
+    if (d->nops >= MAX_OPS) return;
+    GROW(d->ops, d->nops, d->cops);
+    d->ops[d->nops++] = (hop_t){ kind, tag, a, b, c };
+}
+
+/* ---------- Belgilar (entity) ---------- */
+static int put_utf8(char *o, unsigned cp) {
+    if (cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
+    if (cp < 0x80) { o[0] = (char)cp; return 1; }
+    if (cp < 0x800) { o[0] = (char)(0xC0 | (cp >> 6)); o[1] = (char)(0x80 | (cp & 63)); return 2; }
+    if (cp < 0x10000) {
+        o[0] = (char)(0xE0 | (cp >> 12)); o[1] = (char)(0x80 | ((cp >> 6) & 63)); o[2] = (char)(0x80 | (cp & 63));
+        return 3;
+    }
+    o[0] = (char)(0xF0 | (cp >> 18)); o[1] = (char)(0x80 | ((cp >> 12) & 63));
+    o[2] = (char)(0x80 | ((cp >> 6) & 63)); o[3] = (char)(0x80 | (cp & 63));
+    return 4;
+}
+
+static const struct { const char *n; unsigned cp; } entities[] = {
+    { "amp", '&' }, { "lt", '<' }, { "gt", '>' }, { "quot", '"' }, { "apos", '\'' }, { "nbsp", 0xA0 },
+    { "mdash", 0x2014 }, { "ndash", 0x2013 }, { "hellip", 0x2026 }, { "laquo", 0xAB }, { "raquo", 0xBB },
+    { "copy", 0xA9 }, { "reg", 0xAE }, { "trade", 0x2122 }, { "rsquo", 0x2019 }, { "lsquo", 0x2018 },
+    { "ldquo", 0x201C }, { "rdquo", 0x201D }, { "bdquo", 0x201E }, { "bull", 0x2022 }, { "middot", 0xB7 },
+    { "times", 0xD7 }, { "divide", 0xF7 }, { "euro", 0x20AC }, { "deg", 0xB0 }, { "shy", 0xAD },
+    { "zwnj", 0x200C }, { "zwj", 0x200D }, { "thinsp", 0x2009 }, { "ensp", 0x2002 }, { "emsp", 0x2003 },
+    { "larr", 0x2190 }, { "rarr", 0x2192 }, { "uarr", 0x2191 }, { "darr", 0x2193 }, { "plusmn", 0xB1 },
+    { "minus", 0x2212 }, { "sect", 0xA7 }, { "para", 0xB6 }, { "pound", 0xA3 }, { "yen", 0xA5 },
+    { "cent", 0xA2 }, { "frac12", 0xBD }, { "frac14", 0xBC }, { "frac34", 0xBE }, { "prime", 0x2032 },
+    { "le", 0x2264 }, { "ge", 0x2265 }, { "ne", 0x2260 }, { "infin", 0x221E }, { "check", 0x2713 },
+    { "iexcl", 0xA1 }, { "iquest", 0xBF }, { "sup2", 0xB2 }, { "sup3", 0xB3 }, { "acute", 0xB4 },
+    { "eacute", 0xE9 }, { "egrave", 0xE8 }, { "aacute", 0xE1 }, { "uuml", 0xFC }, { "ouml", 0xF6 },
+    { "auml", 0xE4 }, { "szlig", 0xDF }, { "ccedil", 0xE7 }, { "ntilde", 0xF1 },
+};
+
+/* s[0..n) ni dekodlaydi (o'sha joyga yozadi, natija uzunligi qaytadi). */
+static int decode_entities(char *s, int n) {
+    int o = 0;
+    for (int i = 0; i < n;) {
+        if (s[i] != '&') { s[o++] = s[i++]; continue; }
+        int j = i + 1;
+        while (j < n && j - i < 12 && (isalnum((unsigned char)s[j]) || s[j] == '#')) j++;
+        unsigned cp = 0;
+        int ok = 0;
+        if (j > i + 1) {
+            if (s[i + 1] == '#') {
+                if (s[i + 2] == 'x' || s[i + 2] == 'X') cp = (unsigned)strtoul(s + i + 3, NULL, 16);
+                else cp = (unsigned)strtoul(s + i + 2, NULL, 10);
+                ok = j > i + 2;
+            } else {
+                for (size_t k = 0; k < sizeof(entities) / sizeof(entities[0]); k++)
+                    if ((int)strlen(entities[k].n) == j - i - 1 && !strncmp(entities[k].n, s + i + 1, (size_t)(j - i - 1))) {
+                        cp = entities[k].cp;
+                        ok = 1;
+                        break;
+                    }
+            }
+        }
+        if (!ok) { s[o++] = s[i++]; continue; }
+        if (j < n && s[j] == ';') j++;
+        if (cp == 0xAD || cp == 0x200C || cp == 0x200D) { i = j; continue; } /* ko'rinmas */
+        char u[4];
+        int ul = put_utf8(u, cp);
+        if (o + ul > j) { s[o++] = s[i++]; continue; } /* joy yetmaydi (bo'lmaydi) */
+        memcpy(s + o, u, (size_t)ul);
+        o += ul;
+        i = j;
+    }
+    return o;
+}
+
+/* ---------- Kodirovka ---------- */
+static int valid_utf8(const unsigned char *s, int n) {
+    int bad = 0;
+    for (int i = 0; i < n;) {
+        unsigned char c = s[i];
+        int k = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+        if (!k) { bad++; i++; continue; }
+        int ok = i + k <= n;
+        for (int j = 1; ok && j < k; j++)
+            if ((s[i + j] & 0xC0) != 0x80) ok = 0;
+        if (!ok) { bad++; i++; continue; }
+        i += k;
+    }
+    return bad * 200 < n + 1; /* juda kam xato — UTF-8 deb hisoblaymiz */
+}
+
+static const unsigned short cp1251_hi[64] = { /* 0x80..0xBF */
+    0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021, 0x20AC, 0x2030, 0x0409, 0x2039, 0x040A, 0x040C,
+    0x040B, 0x040F, 0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0xFFFD, 0x2122, 0x0459, 0x203A,
+    0x045A, 0x045C, 0x045B, 0x045F, 0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7, 0x0401, 0x00A9,
+    0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407, 0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7,
+    0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457,
+};
+
+static char *to_utf8(const char *in, int n, int cp1251, int *out_len) {
+    char *o = malloc((size_t)n * 3 + 1);
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)in[i];
+        unsigned cp = c;
+        if (c >= 0x80 && cp1251) cp = c >= 0xC0 ? 0x410 + (c - 0xC0) : cp1251_hi[c - 0x80];
+        k += put_utf8(o + k, cp);
+    }
+    o[k] = 0;
+    *out_len = k;
+    return o;
+}
+
+/* ---------- Atributlar ---------- */
+typedef struct { const char *name, *val; int nl, vl; } attr_t;
+
+static int parse_attrs(const char *p, const char *end, attr_t *a, int max) {
+    int n = 0;
+    while (p < end && n < max) {
+        while (p < end && (isspace((unsigned char)*p) || *p == '/')) p++;
+        if (p >= end) break;
+        const char *ns = p;
+        while (p < end && !isspace((unsigned char)*p) && *p != '=' && *p != '/' && *p != '>') p++;
+        a[n].name = ns;
+        a[n].nl = (int)(p - ns);
+        a[n].val = "";
+        a[n].vl = 0;
+        while (p < end && isspace((unsigned char)*p)) p++;
+        if (p < end && *p == '=') {
+            p++;
+            while (p < end && isspace((unsigned char)*p)) p++;
+            if (p < end && (*p == '"' || *p == '\'')) {
+                char q = *p++;
+                const char *vs = p;
+                while (p < end && *p != q) p++;
+                a[n].val = vs;
+                a[n].vl = (int)(p - vs);
+                if (p < end) p++;
+            } else {
+                const char *vs = p;
+                while (p < end && !isspace((unsigned char)*p) && *p != '>') p++;
+                a[n].val = vs;
+                a[n].vl = (int)(p - vs);
+            }
+        }
+        if (a[n].nl > 0) n++;
+        else p++;
+    }
+    return n;
+}
+
+static const attr_t *attr_find(const attr_t *a, int n, const char *name) {
+    for (int i = 0; i < n; i++)
+        if ((int)strlen(name) == a[i].nl && !strncasecmp(a[i].name, name, (size_t)a[i].nl)) return &a[i];
+    return NULL;
+}
+
+/* Atribut qiymati (belgilar dekodlangan) — malloc. */
+static char *attr_dup(const attr_t *a) {
+    if (!a) return NULL;
+    char *s = malloc((size_t)a->vl + 1);
+    memcpy(s, a->val, (size_t)a->vl);
+    int n = decode_entities(s, a->vl);
+    s[n] = 0;
+    return s;
+}
+
+static int attr_int(const attr_t *a) { return a ? atoi(a->val) : 0; }
+
+static int style_hidden(const attr_t *st) {
+    if (!st) return 0;
+    char buf[256];
+    int k = 0;
+    for (int i = 0; i < st->vl && k < (int)sizeof(buf) - 1; i++)
+        if (!isspace((unsigned char)st->val[i])) buf[k++] = (char)tolower((unsigned char)st->val[i]);
+    buf[k] = 0;
+    return strstr(buf, "display:none") || strstr(buf, "visibility:hidden");
+}
+
+/* ---------- Tahlil ---------- */
+static void add_link(hdoc_t *d, const char *href, int hl) {
+    char ref[2048], abs_[2048];
+    snprintf(ref, sizeof(ref), "%.*s", hl, href);
+    int n = decode_entities(ref, (int)strlen(ref));
+    ref[n] = 0;
+    url_resolve(d->base, ref, abs_, sizeof(abs_));
+    GROW(d->links, d->nlinks, d->clinks);
+    d->links[d->nlinks++] = strdup(abs_);
+}
+
+static const char *find_ci(const char *p, const char *end, const char *needle) {
+    size_t n = strlen(needle);
+    for (; p + n <= end; p++)
+        if (!strncasecmp(p, needle, n)) return p;
+    return NULL;
+}
+
+static void emit_text(hdoc_t *d, const char *s, int n) {
+    if (n <= 0) return;
+    char *tmp = malloc((size_t)n + 1);
+    memcpy(tmp, s, (size_t)n);
+    int m = decode_entities(tmp, n);
+    op(d, OP_TEXT, 0, pool_add(d, tmp, m), m, 0);
+    free(tmp);
+}
+
+static int cur_form = -1;
+
+static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na) {
+    if (closing) {
+        if (tag == T_FORM) cur_form = -1;
+        op(d, OP_CLOSE, tag, 0, 0, 0);
+        return;
+    }
+    int flags = 0, a = -1, c = 0;
+    if (attr_find(at, na, "hidden") || style_hidden(attr_find(at, na, "style"))) flags |= F_HIDDEN;
+    const attr_t *al = attr_find(at, na, "align");
+    if (tag == T_CENTER || (al && al->vl == 6 && !strncasecmp(al->val, "center", 6))) flags |= F_CENTER;
+    switch (tag) {
+    case T_A: {
+        const attr_t *h = attr_find(at, na, "href");
+        if (h && h->vl) { add_link(d, h->val, h->vl); a = d->nlinks - 1; }
+        break;
+    }
+    case T_IMG: {
+        const attr_t *src = attr_find(at, na, "src");
+        const attr_t *ds = attr_find(at, na, "data-src");
+        if (ds && ds->vl) src = ds;
+        if (!src || !src->vl) return;
+        add_link(d, src->val, src->vl); /* vaqtincha: url */
+        char *u = d->links[--d->nlinks];
+        GROW(d->imgs, d->nimgs, d->cimgs);
+        himg_t *im = &d->imgs[d->nimgs];
+        memset(im, 0, sizeof(*im));
+        im->url = u;
+        im->attr_w = attr_int(attr_find(at, na, "width"));
+        im->attr_h = attr_int(attr_find(at, na, "height"));
+        a = d->nimgs++;
+        const attr_t *alt = attr_find(at, na, "alt");
+        c = alt && alt->vl ? pool_add(d, alt->val, alt->vl) : -1;
+        break;
+    }
+    case T_FORM: {
+        GROW(d->forms, d->nforms, d->cforms);
+        hform_t *f = &d->forms[d->nforms];
+        const attr_t *ac = attr_find(at, na, "action"), *m = attr_find(at, na, "method");
+        if (ac && ac->vl) { add_link(d, ac->val, ac->vl); f->action = d->links[--d->nlinks]; }
+        else f->action = strdup(d->base);
+        f->post = m && m->vl == 4 && !strncasecmp(m->val, "post", 4);
+        cur_form = d->nforms++;
+        a = cur_form;
+        break;
+    }
+    case T_INPUT:
+    case T_TEXTAREA:
+    case T_BUTTON: {
+        const attr_t *ty = attr_find(at, na, "type");
+        char t[16] = "text";
+        if (ty) snprintf(t, sizeof(t), "%.*s", ty->vl < 15 ? ty->vl : 15, ty->val);
+        int type = HF_TEXT;
+        if (tag == T_TEXTAREA) type = HF_TEXTAREA;
+        else if (tag == T_BUTTON) type = !strcasecmp(t, "button") || !strcasecmp(t, "reset") ? HF_BUTTON : HF_SUBMIT;
+        else if (!strcasecmp(t, "hidden")) type = HF_HIDDEN;
+        else if (!strcasecmp(t, "password")) type = HF_PASSWORD;
+        else if (!strcasecmp(t, "submit") || !strcasecmp(t, "image")) type = HF_SUBMIT;
+        else if (!strcasecmp(t, "button") || !strcasecmp(t, "reset")) type = HF_BUTTON;
+        else if (strcasecmp(t, "text") && strcasecmp(t, "search") && strcasecmp(t, "email") && strcasecmp(t, "url") &&
+                 strcasecmp(t, "number") && strcasecmp(t, "tel"))
+            return; /* checkbox, radio, file ... qo'llanmaydi */
+        GROW(d->fields, d->nfields, d->cfields);
+        hfield_t *f = &d->fields[d->nfields];
+        f->form = cur_form;
+        f->type = type;
+        f->name = attr_dup(attr_find(at, na, "name"));
+        f->value = attr_dup(attr_find(at, na, "value"));
+        f->placeholder = attr_dup(attr_find(at, na, "placeholder"));
+        if (!f->value) f->value = strdup(type == HF_SUBMIT && tag == T_INPUT ? "Yuborish" : "");
+        a = d->nfields++;
+        if (type == HF_HIDDEN) return;
+        break;
+    }
+    case T_OL:
+        c = attr_find(at, na, "start") ? attr_int(attr_find(at, na, "start")) : 1;
+        break;
+    }
+    op(d, OP_OPEN, tag, a, flags, c);
+}
+
+hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *ctype) {
+    hdoc_t *d = calloc(1, sizeof(*d));
+    snprintf(d->base, sizeof(d->base), "%s", url);
+    cur_form = -1;
+    /* Kodirovka */
+    int cp1251 = 0, conv_len = len0;
+    char *conv = NULL;
+    const char *html = html0;
+    if (!valid_utf8((const unsigned char *)html0, len0)) {
+        const char *m = find_ci(html0, html0 + (len0 < 4096 ? len0 : 4096), "windows-1251");
+        cp1251 = (ctype && strcasestr(ctype, "1251")) || m;
+        conv = to_utf8(html0, len0, cp1251, &conv_len);
+        html = conv;
+    }
+    int len = conv_len;
+    const char *p = html, *end = html + len;
+    while (p < end) {
+        const char *lt = memchr(p, '<', (size_t)(end - p));
+        if (!lt) { emit_text(d, p, (int)(end - p)); break; }
+        if (lt > p) emit_text(d, p, (int)(lt - p));
+        p = lt;
+        if (p + 4 <= end && !strncmp(p, "<!--", 4)) {
+            const char *e = find_ci(p + 4, end, "-->");
+            p = e ? e + 3 : end;
+            continue;
+        }
+        if (p + 1 < end && (p[1] == '!' || p[1] == '?')) {
+            const char *e = memchr(p, '>', (size_t)(end - p));
+            p = e ? e + 1 : end;
+            continue;
+        }
+        int closing = p + 1 < end && p[1] == '/';
+        const char *ns = p + 1 + closing, *ne = ns;
+        while (ne < end && (isalnum((unsigned char)*ne) || *ne == '-' || *ne == ':')) ne++;
+        if (ne == ns) { emit_text(d, p, 1); p++; continue; } /* "<" oddiy belgi */
+        /* teg oxiri (qo'shtirnoq ichidagi > ni hisobga olib) */
+        const char *q = ne;
+        char quote = 0;
+        while (q < end && (quote || *q != '>')) {
+            if (quote) { if (*q == quote) quote = 0; }
+            else if (*q == '"' || *q == '\'') quote = *q;
+            q++;
+        }
+        const char *tag_end = q;
+        p = q < end ? q + 1 : end;
+        int nlen = (int)(ne - ns);
+        char name[16];
+        snprintf(name, sizeof(name), "%.*s", nlen < 15 ? nlen : 15, ns);
+        for (char *c = name; *c; c++) *c = (char)tolower((unsigned char)*c);
+        /* Ichidagi matni ko'rsatilmaydigan teglar */
+        static const char *const skip[] = { "script", "style", "template", "svg", "math", "iframe", "select",
+                                            "object", "canvas", "audio", "noembed", "head-x" };
+        int skipped = 0;
+        if (!closing)
+            for (size_t k = 0; k < sizeof(skip) / sizeof(skip[0]); k++)
+                if (!strcmp(name, skip[k])) {
+                    char close[24];
+                    snprintf(close, sizeof(close), "</%s", name);
+                    const char *e = find_ci(p, end, close);
+                    if (!e) { p = end; skipped = 1; break; }
+                    const char *ge = memchr(e, '>', (size_t)(end - e));
+                    p = ge ? ge + 1 : end;
+                    skipped = 1;
+                    break;
+                }
+        if (skipped) continue;
+        if (!closing && !strcmp(name, "title")) {
+            const char *e = find_ci(p, end, "</title");
+            int n = e ? (int)(e - p) : 0;
+            if (n > (int)sizeof(d->title) - 1) n = sizeof(d->title) - 1;
+            memcpy(d->title, p, (size_t)n);
+            n = decode_entities(d->title, n);
+            d->title[n] = 0;
+            for (char *c = d->title; *c; c++) if (*c == '\n' || *c == '\t' || *c == '\r') *c = ' ';
+            if (e) { const char *ge = memchr(e, '>', (size_t)(end - e)); p = ge ? ge + 1 : end; }
+            continue;
+        }
+        attr_t at[24];
+        int na = parse_attrs(ne, tag_end, at, 24);
+        if (!closing && !strcmp(name, "base")) {
+            const attr_t *h = attr_find(at, na, "href");
+            if (h) {
+                char ref[2048], abs_[2048];
+                snprintf(ref, sizeof(ref), "%.*s", h->vl, h->val);
+                url_resolve(d->base, ref, abs_, sizeof(abs_));
+                snprintf(d->base, sizeof(d->base), "%s", abs_);
+            }
+            continue;
+        }
+        int tag = lookup_tag(name, (int)strlen(name));
+        if (tag == T_OTHER || tag == T_SPAN || tag == T_LABEL) {
+            /* noma'lum teg: hidden bo'lsa yashirish uchun ochiq/yopiq yozamiz */
+            if (!closing && (attr_find(at, na, "hidden") || style_hidden(attr_find(at, na, "style")))) {
+                /* yopilishini kutamiz: shu nomdagi teglarni sanab */
+                int depth = 1;
+                const char *s = p;
+                char open[24], close[24];
+                snprintf(open, sizeof(open), "<%s", name);
+                snprintf(close, sizeof(close), "</%s", name);
+                while (depth > 0 && s < end) {
+                    const char *o = find_ci(s, end, open), *cl = find_ci(s, end, close);
+                    if (!cl) { s = end; break; }
+                    if (o && o < cl && !isalnum((unsigned char)o[strlen(open)])) { depth++; s = o + 1; }
+                    else { depth--; s = cl + 1; }
+                }
+                const char *ge = s < end ? memchr(s, '>', (size_t)(end - s)) : NULL;
+                p = ge ? ge + 1 : end;
+            }
+            continue;
+        }
+        if (!closing && tag == T_TEXTAREA) {
+            handle_tag(d, tag, 0, at, na);
+            const char *e = find_ci(p, end, "</textarea");
+            if (d->nfields && d->ops[d->nops - 1].tag == T_TEXTAREA) {
+                hfield_t *f = &d->fields[d->nfields - 1];
+                int n = e ? (int)(e - p) : 0;
+                free(f->value);
+                f->value = malloc((size_t)n + 1);
+                memcpy(f->value, p, (size_t)n);
+                n = decode_entities(f->value, n);
+                f->value[n] = 0;
+            }
+            op(d, OP_CLOSE, T_TEXTAREA, 0, 0, 0);
+            if (e) { const char *ge = memchr(e, '>', (size_t)(end - e)); p = ge ? ge + 1 : end; }
+            continue;
+        }
+        handle_tag(d, tag, closing, at, na);
+    }
+    free(conv);
+    d->plen0 = d->plen;
+    return d;
+}
+
+hdoc_t *html_plain(const char *text, int len, const char *url) {
+    hdoc_t *d = calloc(1, sizeof(*d));
+    snprintf(d->base, sizeof(d->base), "%s", url);
+    op(d, OP_OPEN, T_PRE, -1, 0, 0);
+    char *conv = NULL;
+    if (!valid_utf8((const unsigned char *)text, len)) { conv = to_utf8(text, len, 0, &len); text = conv; }
+    op(d, OP_TEXT, 0, pool_add(d, text, len), len, 0);
+    op(d, OP_CLOSE, T_PRE, 0, 0, 0);
+    free(conv);
+    d->plen0 = d->plen;
+    return d;
+}
+
+void html_free(hdoc_t *d) {
+    if (!d) return;
+    for (int i = 0; i < d->nlinks; i++) free(d->links[i]);
+    for (int i = 0; i < d->nimgs; i++) free(d->imgs[i].url);
+    for (int i = 0; i < d->nforms; i++) free(d->forms[i].action);
+    for (int i = 0; i < d->nfields; i++) {
+        free(d->fields[i].name);
+        free(d->fields[i].value);
+        free(d->fields[i].placeholder);
+    }
+    free(d->links); free(d->imgs); free(d->forms); free(d->fields);
+    free(d->pool); free(d->ops); free(d->box);
+    free(d);
+}
+
+const char *html_text(const hdoc_t *d, const hbox_t *b) { return d->pool + b->off; }
+
+/* ---------- Joylashuv ---------- */
+#define CSS(v) ((int)((v) * 1.9f * ui_scale + 0.5f))
+
+int html_base_size(void) { return CSS(16); }
+
+typedef struct {
+    int tag;
+    int font, size, link, pre, hidden, center, underline, button, field;
+    uint32_t color;
+    int indent;
+    int list_ord, list_n;   /* ol uchun hisoblagich */
+    int quote_box;          /* blockquote chizig'i */
+    int y0;
+} st_t;
+
+typedef struct {
+    hdoc_t *d;
+    int width;
+    st_t st[256];
+    int sp;
+    int x, y, line_start, line_h, space, last_margin;
+    int lx;                 /* joriy qator boshlanadigan x (indent) */
+} lay_t;
+
+static st_t *top(lay_t *L) { return &L->st[L->sp]; }
+
+static hbox_t *add_box(lay_t *L, int kind) {
+    hdoc_t *d = L->d;
+    if (d->nbox >= MAX_BOXES) return NULL;
+    GROW(d->box, d->nbox, d->cbox);
+    hbox_t *b = &d->box[d->nbox++];
+    memset(b, 0, sizeof(*b));
+    b->kind = (uint8_t)kind;
+    b->link = -1;
+    b->field = -1;
+    b->img = -1;
+    return b;
+}
+
+static int line_height(int size) { return (int)(size * 1.45f); }
+
+static void finish_line(lay_t *L) {
+    hdoc_t *d = L->d;
+    if (L->line_start >= d->nbox && L->x == L->lx) return; /* bo'sh qator */
+    int lh = L->line_h;
+    int minx = 1 << 30, maxx = 0, center = top(L)->center;
+    for (int i = L->line_start; i < d->nbox; i++) {
+        hbox_t *b = &d->box[i];
+        if (b->kind == HB_RECT && b->w == 0) continue;
+        if (b->kind == HB_TEXT)
+            b->y = L->y + lh - line_height(b->size) + (line_height(b->size) - (int)(b->size * 1.2f)) / 2;
+        else if (b->kind != HB_RECT)
+            b->y = L->y + lh - b->h - (b->kind == HB_FIELD ? CSS(4) : 0);
+        if (b->x < minx) minx = b->x;
+        if (b->x + b->w > maxx) maxx = b->x + b->w;
+    }
+    if (center && maxx > minx) {
+        int shift = (L->width - (maxx - minx)) / 2 - minx;
+        if (shift > 0)
+            for (int i = L->line_start; i < d->nbox; i++) d->box[i].x += shift;
+    }
+    L->y += lh;
+    L->x = L->lx;
+    L->line_start = d->nbox;
+    L->line_h = line_height(top(L)->size);
+    L->space = 0;
+    L->last_margin = 0;
+}
+
+static void block_break(lay_t *L, int margin) {
+    finish_line(L);
+    if (margin > L->last_margin) {
+        L->y += margin - L->last_margin;
+        L->last_margin = margin;
+    }
+    L->lx = top(L)->indent;
+    L->x = L->lx;
+    L->line_start = L->d->nbox;
+    L->line_h = line_height(top(L)->size);
+}
+
+static void place_text(lay_t *L, const char *w, int n, int add_space) {
+    st_t *s = top(L);
+    if (s->hidden || n <= 0) return;
+    int ww = text_width_n((font_weight_t)s->font, s->size, w, n);
+    int sw = add_space && L->x > L->lx ? text_width((font_weight_t)s->font, s->size, " ") : 0;
+    if (L->x + sw + ww > L->width && L->x > L->lx) { finish_line(L); sw = 0; }
+    /* juda uzun so'z — bo'laklarga */
+    if (ww > L->width - L->lx) {
+        int i = 0;
+        while (i < n) {
+            int j = i, best = i;
+            while (j < n) {
+                int k = j + 1;
+                while (k < n && ((unsigned char)w[k] & 0xC0) == 0x80) k++;
+                if (text_width_n((font_weight_t)s->font, s->size, w + i, k - i) > L->width - L->x && best > i) break;
+                best = k;
+                j = k;
+            }
+            place_text(L, w + i, best - i, 0);
+            if (best < n) finish_line(L);
+            i = best;
+        }
+        return;
+    }
+    hdoc_t *d = L->d;
+    hbox_t *last = d->nbox > L->line_start ? &d->box[d->nbox - 1] : NULL;
+    /* oldingi quti bilan birlashtirish (bir xil uslub, matn pool oxirida) */
+    if (last && last->kind == HB_TEXT && last->font == s->font && last->size == s->size && last->color == s->color &&
+        last->link == s->link && last->field == s->field && last->off + last->len + 1 == d->plen &&
+        last->x + last->w == L->x) {
+        if (d->plen + n + 2 > d->pcap) {
+            d->pcap = d->pcap * 2 + n + 64;
+            d->pool = realloc(d->pool, (size_t)d->pcap);
+        }
+        d->plen--; /* NUL ustiga yozamiz */
+        if (sw) d->pool[d->plen++] = ' ';
+        memcpy(d->pool + d->plen, w, (size_t)n);
+        d->plen += n;
+        d->pool[d->plen++] = 0;
+        last->len += n + (sw ? 1 : 0);
+        last->w = text_width_n((font_weight_t)s->font, s->size, d->pool + last->off, last->len);
+        L->x = last->x + last->w;
+        return;
+    }
+    L->x += sw;
+    char *tmp = malloc((size_t)n + 1);
+    memcpy(tmp, w, (size_t)n);
+    int off = pool_add(d, tmp, n);
+    free(tmp);
+    hbox_t *b = add_box(L, HB_TEXT);
+    if (!b) return;
+    b->font = (uint8_t)s->font;
+    b->size = s->size;
+    b->color = s->color;
+    b->underline = (uint8_t)s->underline;
+    b->button = (uint8_t)s->button;
+    b->link = s->link;
+    b->field = s->field;
+    b->off = off;
+    b->len = n;
+    b->x = L->x;
+    b->w = ww;
+    b->h = (int)(s->size * 1.2f);
+    L->x += ww;
+    int lh = line_height(s->size);
+    if (lh > L->line_h) L->line_h = lh;
+}
+
+static void layout_text(lay_t *L, const char *t, int n) {
+    st_t *s = top(L);
+    if (s->hidden) return;
+    if (s->pre) {
+        int i = 0;
+        while (i < n) {
+            int j = i;
+            while (j < n && t[j] != '\n') j++;
+            /* tablarni bo'sh joyga, qatorni so'zlar bo'yicha (bo'sh joylar saqlanadi) */
+            int k = i;
+            while (k < j) {
+                int e = k;
+                while (e < j && t[e] != ' ' && t[e] != '\t') e++;
+                if (e > k) place_text(L, t + k, e - k, 0);
+                while (e < j && (t[e] == ' ' || t[e] == '\t')) {
+                    L->x += text_width((font_weight_t)s->font, s->size, " ") * (t[e] == '\t' ? 4 : 1);
+                    e++;
+                }
+                k = e;
+            }
+            if (j < n) {
+                if (L->x == L->lx && L->line_start == L->d->nbox) L->y += line_height(s->size); /* bo'sh qator */
+                else finish_line(L);
+            }
+            i = j + 1;
+        }
+        return;
+    }
+    int i = 0;
+    while (i < n) {
+        int ws = 0;
+        while (i < n && (t[i] == ' ' || t[i] == '\n' || t[i] == '\t' || t[i] == '\r' || t[i] == '\f')) { ws = 1; i++; }
+        if (ws) L->space = 1;
+        int j = i;
+        while (j < n && t[j] != ' ' && t[j] != '\n' && t[j] != '\t' && t[j] != '\r' && t[j] != '\f') j++;
+        if (j > i) {
+            place_text(L, t + i, j - i, L->space);
+            L->space = 0;
+        }
+        i = j;
+    }
+}
+
+static void place_img(lay_t *L, int idx, int alt_off) {
+    st_t *s = top(L);
+    if (s->hidden) return;
+    hdoc_t *d = L->d;
+    himg_t *im = &d->imgs[idx];
+    int w = 0, h = 0;
+    if (im->attr_w > 0 && im->attr_h > 0) { w = CSS(im->attr_w); h = CSS(im->attr_h); }
+    else if (im->nat_w > 0) {
+        /* rasm piksellari CSS px deb olinadi */
+        w = CSS(im->nat_w);
+        h = CSS(im->nat_h);
+        if (im->attr_w > 0) { h = h * CSS(im->attr_w) / (w ? w : 1); w = CSS(im->attr_w); }
+    }
+    if ((im->attr_w > 0 && im->attr_w <= 2) || (im->attr_h > 0 && im->attr_h <= 2)) return; /* kuzatuv piksellari */
+    if (w <= 0 || h <= 0) {
+        if (alt_off >= 0 && d->pool[alt_off]) { /* rasm hali yo'q — alt matni */
+            int save = s->color;
+            s->color = theme.text2;
+            layout_text(L, d->pool + alt_off, (int)strlen(d->pool + alt_off));
+            s->color = (uint32_t)save;
+        }
+        return;
+    }
+    int avail = L->width - L->lx;
+    if (w > avail) { h = (int)((long long)h * avail / w); w = avail; }
+    if (L->x + w > L->width && L->x > L->lx) finish_line(L);
+    else if (L->space && L->x > L->lx) L->x += text_width((font_weight_t)s->font, s->size, " ");
+    L->space = 0;
+    hbox_t *b = add_box(L, HB_IMG);
+    if (!b) return;
+    b->img = idx;
+    b->link = s->link;
+    b->x = L->x;
+    b->w = w;
+    b->h = h;
+    L->x += w;
+    if (h > L->line_h) L->line_h = h;
+    if (w > avail / 2) finish_line(L);
+}
+
+static void place_field(lay_t *L, int fi) {
+    st_t *s = top(L);
+    if (s->hidden) return;
+    hfield_t *f = &L->d->fields[fi];
+    int avail = L->width - L->lx;
+    int w, h = CSS(36);
+    if (f->type == HF_TEXTAREA) { finish_line(L); w = avail; h = CSS(110); }
+    else if (f->type == HF_SUBMIT || f->type == HF_BUTTON) w = text_width(FONT_MEDIUM, html_base_size(), f->value) + CSS(28);
+    else w = avail < CSS(260) ? avail : CSS(260);
+    if (w > avail) w = avail;
+    if (L->x + w > L->width && L->x > L->lx) finish_line(L);
+    else if (L->x > L->lx) L->x += CSS(6);
+    hbox_t *b = add_box(L, HB_FIELD);
+    if (!b) return;
+    b->field = fi;
+    b->x = L->x;
+    b->w = w;
+    b->h = h;
+    L->x += w + CSS(4);
+    if (h + CSS(8) > L->line_h) L->line_h = h + CSS(8);
+    L->space = 0;
+    if (f->type == HF_TEXTAREA) finish_line(L);
+}
+
+static void push(lay_t *L, int tag) {
+    if (L->sp >= 255) return;
+    L->st[L->sp + 1] = L->st[L->sp];
+    L->sp++;
+    st_t *s = top(L);
+    s->tag = tag;
+    s->list_n = 0;
+}
+
+static void pop_to(lay_t *L, int tag);
+
+static void open_tag(lay_t *L, const hop_t *o) {
+    int t = o->tag;
+    /* yopilmay qolgan teglarni avtomatik yopish */
+    if (t == T_LI || t == T_DT || t == T_DD) {
+        for (int i = L->sp; i > 0; i--) {
+            int tt = L->st[i].tag;
+            if (tt == T_UL || tt == T_OL || tt == T_DL) break;
+            if (tt == T_LI || tt == T_DT || tt == T_DD) { pop_to(L, tt); break; }
+        }
+    } else if (t == T_TD || t == T_TH) {
+        for (int i = L->sp; i > 0; i--) {
+            int tt = L->st[i].tag;
+            if (tt == T_TR || tt == T_TABLE) break;
+            if (tt == T_TD || tt == T_TH) { pop_to(L, tt); break; }
+        }
+    } else if (t == T_TR) {
+        for (int i = L->sp; i > 0; i--) {
+            int tt = L->st[i].tag;
+            if (tt == T_TABLE) break;
+            if (tt == T_TR) { pop_to(L, tt); break; }
+        }
+    }
+    if (is_block(t) && top(L)->tag == T_P) pop_to(L, T_P);
+
+    if (t == T_BR) {
+        if (L->x == L->lx && L->line_start == L->d->nbox) L->y += line_height(top(L)->size);
+        else finish_line(L);
+        return;
+    }
+    if (t == T_HR) {
+        block_break(L, CSS(10));
+        hbox_t *b = add_box(L, HB_RECT);
+        if (b) { b->x = L->lx; b->y = L->y; b->w = L->width - L->lx; b->h = DP(2) > 1 ? DP(2) : 1; b->color = theme.divider; }
+        L->line_start = L->d->nbox;
+        L->y += CSS(10);
+        L->last_margin = CSS(10);
+        return;
+    }
+    if (t == T_IMG) { place_img(L, o->a, o->c); return; }
+    if (t == T_INPUT) { if (o->a >= 0) place_field(L, o->a); return; }
+    if (t == T_TEXTAREA) { if (o->a >= 0) place_field(L, o->a); push(L, t); top(L)->hidden = 1; return; }
+
+    int bs = html_base_size();
+    push(L, t);
+    st_t *s = top(L);
+    if (o->b & F_HIDDEN) s->hidden = 1;
+    if (o->b & F_CENTER) s->center = 1;
+    switch (t) {
+    case T_A:
+        if (o->a >= 0) { s->link = o->a; s->color = theme.accent; s->underline = 1; }
+        break;
+    case T_B: case T_STRONG: case T_TH: case T_DT: case T_SUMMARY: case T_LEGEND:
+        s->font = FONT_SEMIBOLD;
+        break;
+    case T_MARK: s->font = FONT_MEDIUM; break;
+    case T_EM: case T_I: s->font = s->font == FONT_REGULAR ? FONT_LIGHT : s->font; break;
+    case T_U: s->underline = 1; break;
+    case T_CODE: case T_KBD: case T_SAMP: case T_TT: s->color = theme.dark ? RGB(255, 170, 120) : RGB(170, 60, 40); break;
+    case T_SMALL: case T_SUP: case T_SUB: s->size = s->size * 82 / 100; break;
+    case T_H1: s->size = CSS(27); s->font = FONT_SEMIBOLD; break;
+    case T_H2: s->size = CSS(22); s->font = FONT_SEMIBOLD; break;
+    case T_H3: s->size = CSS(19); s->font = FONT_SEMIBOLD; break;
+    case T_H4: case T_H5: case T_H6: s->size = CSS(17); s->font = FONT_SEMIBOLD; break;
+    case T_PRE: s->pre = 1; s->size = bs * 9 / 10; break;
+    case T_FIGCAPTION: case T_CAPTION: s->size = bs * 88 / 100; s->color = theme.text2; break;
+    case T_UL: case T_OL: s->indent += CSS(24); s->list_ord = t == T_OL; s->list_n = o->c ? o->c : 1; break;
+    case T_DD: s->indent += CSS(24); break;
+    case T_BLOCKQUOTE: s->indent += CSS(18); s->color = theme.text2; break;
+    case T_BUTTON:
+        if (o->a >= 0) { s->button = 1; s->field = o->a; s->font = FONT_MEDIUM; }
+        break;
+    }
+    if (is_block(t)) {
+        int margin = 0;
+        switch (t) {
+        case T_P: case T_UL: case T_OL: case T_DL: case T_PRE: case T_BLOCKQUOTE: case T_TABLE: case T_FIGURE:
+            margin = CSS(10); break;
+        case T_H1: case T_H2: margin = CSS(16); break;
+        case T_H3: case T_H4: case T_H5: case T_H6: margin = CSS(12); break;
+        case T_LI: case T_TR: margin = CSS(3); break;
+        }
+        if ((t == T_UL || t == T_OL) && L->sp >= 2 && (L->st[L->sp - 1].tag == T_LI)) margin = 0;
+        /* indent o'zgarishi block_break'da hisobga olinishi uchun */
+        block_break(L, margin);
+        if (t == T_BLOCKQUOTE) {
+            hbox_t *b = add_box(L, HB_RECT);
+            if (b) { b->x = L->lx - CSS(12); b->y = L->y; b->w = DP(4) > 2 ? DP(4) : 2; b->h = 0; b->color = theme.divider; }
+            s->quote_box = L->d->nbox - 1;
+            s->y0 = L->y;
+            L->line_start = L->d->nbox;
+        }
+        if (t == T_LI && !s->hidden) {
+            st_t *par = L->sp >= 1 ? &L->st[L->sp - 1] : NULL;
+            char mark[16];
+            if (par && par->list_ord) snprintf(mark, sizeof(mark), "%d.", par->list_n++);
+            else snprintf(mark, sizeof(mark), "•");
+            int mw = text_width((font_weight_t)s->font, s->size, mark);
+            int save_x = L->x;
+            L->x = L->lx - mw - CSS(8);
+            if (L->x < 0) L->x = 0;
+            int save_link = s->link;
+            s->link = -1;
+            place_text(L, mark, (int)strlen(mark), 0);
+            s->link = save_link;
+            L->x = save_x;
+        }
+    } else if (t == T_TD || t == T_TH) {
+        if (L->x > L->lx) L->x += CSS(14);
+        L->space = 0;
+    }
+}
+
+static void close_top(lay_t *L) {
+    st_t *s = top(L);
+    int t = s->tag;
+    if (t == T_BLOCKQUOTE && s->quote_box >= 0 && s->quote_box < L->d->nbox) {
+        finish_line(L);
+        L->d->box[s->quote_box].h = L->y - s->y0;
+    }
+    int block = is_block(t);
+    int margin = 0;
+    switch (t) {
+    case T_P: case T_UL: case T_OL: case T_DL: case T_PRE: case T_BLOCKQUOTE: case T_TABLE: case T_FIGURE:
+        margin = CSS(10); break;
+    case T_H1: case T_H2: case T_H3: case T_H4: case T_H5: case T_H6: margin = CSS(8); break;
+    }
+    if (L->sp > 0) L->sp--;
+    if (block) block_break(L, margin);
+}
+
+static void pop_to(lay_t *L, int tag) {
+    for (int i = L->sp; i > 0; i--)
+        if (L->st[i].tag == tag) {
+            while (L->sp >= i) close_top(L);
+            return;
+        }
+}
+
+void html_layout(hdoc_t *d, int width) {
+    d->nbox = 0;
+    d->plen = d->plen0;
+    /* Joylashuv matnni pool'ga nusxalaydi; manba ham pool'da — joylashuv paytida realloc bo'lmasligi kerak. */
+    int need = d->plen0 * 2 + d->nops * 24 + 65536;
+    if (d->pcap < need) {
+        d->pcap = need;
+        d->pool = realloc(d->pool, (size_t)d->pcap);
+        if (!d->pool) abort();
+    }
+    static lay_t L;
+    memset(&L, 0, sizeof(L));
+    L.d = d;
+    L.width = width;
+    st_t *s = &L.st[0];
+    s->font = FONT_REGULAR;
+    s->size = html_base_size();
+    s->color = theme.text;
+    s->link = -1;
+    s->field = -1;
+    s->quote_box = -1;
+    L.line_h = line_height(s->size);
+    for (int i = 0; i < d->nops; i++) {
+        const hop_t *o = &d->ops[i];
+        if (o->kind == OP_TEXT) layout_text(&L, d->pool + o->a, o->b);
+        else if (o->kind == OP_OPEN) open_tag(&L, o);
+        else pop_to(&L, o->tag);
+        if (d->nbox >= MAX_BOXES) break;
+    }
+    while (L.sp > 0) close_top(&L);
+    finish_line(&L);
+    d->height = L.y + CSS(24);
+}

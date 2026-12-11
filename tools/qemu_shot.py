@@ -61,8 +61,16 @@ class QMP:
 
     def keys(self, text):
         """Matnni jismoniy klaviatura tugmalari sifatida yuboradi (lotin harflar, raqamlar, bo'sh joy, \\n)."""
-        names = {" ": "spc", "\n": "ret", ".": "dot", ",": "comma", "-": "minus"}
-        for ch in text:
+        names = {" ": "spc", "\n": "ret", ".": "dot", ",": "comma", "-": "minus", "/": "slash", "=": "equal"}
+        import re
+        for tok in re.findall(r"\{[a-z0-9-]+\}|.", text, re.S):
+            if len(tok) > 1:  # {ctrl-c}, {left}, {end}, {shift-home} ...
+                parts = tok[1:-1].split("-")
+                keys = [{"type": "qcode", "data": p} for p in parts]
+                self.cmd("send-key", keys=keys)
+                time.sleep(0.08)
+                continue
+            ch = tok
             keys = []
             if ch.isupper():
                 keys.append({"type": "qcode", "data": "shift"})

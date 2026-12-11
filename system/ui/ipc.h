@@ -24,6 +24,7 @@ enum {
     MSG_OPEN,           /* ilova ekranga chiqdi */
     MSG_CLOSE,          /* bosh ekranga qaytildi */
     MSG_EVENT,          /* kiritish hodisasi (ekran koordinatalarida) */
+    MSG_CLIP_DATA,      /* almashinuv buferi (xabardan keyin a bayt matn) */
     MSG_FRAME_DONE,     /* oldingi kadr olindi, yangisini chizish mumkin */
     /* ilova → shell */
     MSG_COMMIT = 100,   /* kadr tayyor; a = klaviatura kerakmi */
@@ -33,6 +34,8 @@ enum {
     MSG_SET_PERM,       /* text = ilova id, a = ruxsat (PERM_*), b = 0/1 (PERM_SYSTEM kerak) */
     MSG_UNINSTALL,      /* text = ilova id (PERM_SYSTEM kerak) */
     MSG_INSTALL,        /* text2 = paket fayli ilovaning o'z papkasida (PERM_INSTALL kerak) */
+    MSG_CLIP_SET,       /* almashinuv buferiga yozish (xabardan keyin a bayt matn) */
+    MSG_CLIP_GET,       /* buferni so'rash → MSG_CLIP_DATA (faqat oldingi plandagi ilova) */
 };
 
 typedef struct {
@@ -44,5 +47,11 @@ typedef struct {
     char text[64];
     char text2[96];
 } ipc_msg_t;
+
+/* Qo'shimcha ma'lumotli xabar (MSG_CLIP_*): sarlavha + matn. */
+typedef struct {
+    ipc_msg_t m;
+    char data[8192];
+} ipc_big_t;
 
 #endif

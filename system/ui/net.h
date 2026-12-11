@@ -23,8 +23,23 @@ typedef struct {
     int secure;
     char tls[16];
     char cipher[64];
-    char final_url[384];  /* yo'naltirishdan keyingi manzil (bo'lsa) */
+    char final_url[2048]; /* oxirgi (yo'naltirishdan keyingi) manzil */
+    char content_type[96];
 } http_info_t;
+
+/* Qo'shimcha so'rov parametrlari (NULL — oddiy GET). */
+typedef struct {
+    const char *method;        /* "GET" (standart) yoki "POST" */
+    const char *body;          /* POST tanasi */
+    size_t body_len;
+    const char *content_type;  /* standart: application/x-www-form-urlencoded */
+    const char *accept;
+} http_req_t;
+
+int http_request(const char *url, const http_req_t *rq, unsigned char **out, size_t *out_len, size_t max_len,
+                 int timeout_ms, char *err, int err_len, http_info_t *info);
+/* Nisbiy havolani to'liq manzilga aylantiradi. */
+void url_resolve(const char *base, const char *ref, char *out, int len);
 
 /* HTTP/HTTPS GET. HTTP holat kodi yoki <0 (xato). Yo'naltirishlarga (3xx) ergashadi.
  * body — javob tanasi (NUL bilan tugaydi). err — xato matni.

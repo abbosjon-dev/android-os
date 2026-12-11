@@ -22,6 +22,7 @@ static inline int rect_contains(rect_t r, int x, int y) {
 }
 static inline rect_t rect_make(int x, int y, int w, int h) { rect_t r = { x, y, w, h }; return r; }
 rect_t rect_inset(rect_t r, int d);
+rect_t rect_intersect(rect_t a, rect_t b);
 
 surface_t *surface_create(int w, int h);
 void surface_free(surface_t *s);
@@ -40,6 +41,8 @@ void gfx_line(surface_t *s, float x0, float y0, float x1, float y1, float width,
 void gfx_vgradient(surface_t *s, rect_t r, uint32_t top, uint32_t bottom);
 void gfx_rrect_vgradient(surface_t *s, rect_t r, int radius, uint32_t top, uint32_t bottom);
 /* 8-bitli alfa niqob (glif) chizish. */
+/* ARGB rasmni (alfa bilan) chizadi. */
+void gfx_blit(surface_t *s, int x, int y, int w, int h, const uint32_t *px, int stride);
 void gfx_mask(surface_t *s, int x, int y, int w, int h, const uint8_t *mask, int mstride, uint32_t c);
 /* Soya: yumshoq chegarali to'rtburchak. */
 void gfx_shadow(surface_t *s, rect_t r, int radius, int blur, uint32_t c);

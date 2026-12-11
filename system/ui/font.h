@@ -16,6 +16,7 @@ int text_width_n(font_weight_t f, int size, const char *utf8, int len);
 /* Matn qatorining yuqori chap burchagi (x, y) bo'yicha chiziladi.
  * Qatorning balandligi ≈ size * 1.2. */
 void text_draw(surface_t *s, font_weight_t f, int size, int x, int y, uint32_t color, const char *utf8);
+void text_draw_n(surface_t *s, font_weight_t f, int size, int x, int y, uint32_t color, const char *utf8, int len);
 /* r to'rtburchak ichida gorizontal tekislash va vertikal markazlash. */
 void text_draw_in(surface_t *s, font_weight_t f, int size, rect_t r, text_align_t align, uint32_t color, const char *utf8);
 

@@ -1,6 +1,8 @@
 /* Nur OS — mavzu va umumiy vidjetlar. */
 #include "ui.h"
 
+#include <string.h>
+
 #include <math.h>
 #include <signal.h>
 #include <stdio.h>
@@ -275,3 +277,32 @@ void draw_logo(surface_t *s, float cx, float cy, float size) {
     }
     gfx_fill_circle(s, cx, cy, R, RGB(255, 255, 255));
 }
+
+/* ---------- Almashinuv buferi ---------- */
+static char clip_buf[CLIP_MAX + 1];
+void (*ui_clip_hook)(int get, const char *text, int len);
+
+void ui_clip_store(const char *text, int len) {
+    if (len < 0) len = 0;
+    if (len > CLIP_MAX) { /* UTF-8 belgini o'rtasidan kesmaslik */
+        len = CLIP_MAX;
+        while (len > 0 && ((unsigned char)text[len] & 0xC0) == 0x80) len--;
+    }
+    memcpy(clip_buf, text, (size_t)len);
+    for (int i = 0; i < len; i++) /* NUL bo'lsa — matn shu yerda tugaydi */
+        if (!clip_buf[i]) { len = i; break; }
+    clip_buf[len] = 0;
+}
+
+void ui_clip_set(const char *text, int len) {
+    ui_clip_store(text, len);
+    if (ui_clip_hook) ui_clip_hook(0, clip_buf, (int)strlen(clip_buf));
+}
+
+int ui_clip_request(void) {
+    if (!ui_clip_hook) return 1;
+    ui_clip_hook(1, NULL, 0);
+    return 0;
+}
+
+const char *ui_clip_text(void) { return clip_buf; }

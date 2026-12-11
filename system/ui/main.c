@@ -328,9 +328,29 @@ static int path_in_app_dir(const app_t *a, const char *path) {
 /* Ilovadan kelgan xabarlarni o'qiydi. Ekran yangilanishi kerak bo'lsa 1. */
 static int remote_read(const app_t *a, remote_t *r) {
     int changed = 0;
+    static ipc_big_t big;
     ipc_msg_t m;
-    while (r->pid > 0 && recv(r->sock, &m, sizeof(m), MSG_DONTWAIT) == (ssize_t)sizeof(m)) {
+    ssize_t n;
+    while (r->pid > 0 && (n = recv(r->sock, &big, sizeof(big), MSG_DONTWAIT)) >= (ssize_t)sizeof(m)) {
+        m = big.m;
         switch (m.type) {
+        case MSG_CLIP_SET: {
+            int len = (int)(n - (ssize_t)sizeof(m));
+            if (len > m.a) len = m.a;
+            ui_clip_store(big.data, len);
+            break;
+        }
+        case MSG_CLIP_GET:
+            if (a == current) { /* fondagi ilova buferni o'qiy olmaydi */
+                static ipc_big_t out;
+                memset(&out.m, 0, sizeof(out.m));
+                out.m.type = MSG_CLIP_DATA;
+                const char *t = ui_clip_text();
+                out.m.a = (int)strlen(t);
+                memcpy(out.data, t, (size_t)out.m.a);
+                send(r->sock, &out, sizeof(out.m) + (size_t)out.m.a, MSG_NOSIGNAL | MSG_DONTWAIT);
+            }
+            break;
         case MSG_COMMIT: {
             int y0 = status_h(), y1 = H - gesture_h();
             memcpy(r->cache->px + (size_t)y0 * W, r->shm + (size_t)y0 * W, (size_t)(y1 - y0) * W * 4);
@@ -761,7 +781,7 @@ static int render(void) {
 }
 
 /* ---------- Hodisalar ---------- */
-static int shift_down;
+static int shift_down, ctrl_down;
 
 static void deliver(const event_t *ev) {
     if (!current || animating()) return;
@@ -809,7 +829,13 @@ static void handle(const event_t *ev) {
             shift_down = ev->type == EV_KEY_PRESS;
             return;
         }
+        if (ev->key == KEY_LEFTCTRL || ev->key == KEY_RIGHTCTRL) {
+            ctrl_down = ev->type == EV_KEY_PRESS;
+            return;
+        }
         if (ev->type == EV_KEY_RELEASE) return;
+        event_t *e = (event_t *)ev;
+        e->mods = (shift_down ? MOD_SHIFT : 0) | (ctrl_down ? MOD_CTRL : 0);
     }
     if (ev->type != EV_TEXT) ptr_update(ev);
 
@@ -843,7 +869,7 @@ static void handle(const event_t *ev) {
     }
     deliver(ev);
     /* Jismoniy klaviatura: harf tugmalari matnga aylantiriladi */
-    if (ev->type == EV_KEY_PRESS) {
+    if (ev->type == EV_KEY_PRESS && !ctrl_down) {
         event_t t = { .type = EV_TEXT };
         if (keymap_text(ev->key, shift_down, t.text, sizeof(t.text))) deliver(&t);
     }
@@ -925,6 +951,30 @@ static int run_snapshot(int argc, char **argv, const char *fonts) {
                 if (current && current->tick) current->tick();
                 usleep(50000);
             }
+        } else if (!strcmp(argv[i], "--hold") && i + 1 < argc) {
+            /* Uzoq bosish (belgilash uchun) */
+            event_t ev = { .type = EV_POINTER_DOWN };
+            sscanf(argv[++i], "%d,%d", &ev.x, &ev.y);
+            handle(&ev);
+            double until = now_s() + 0.7;
+            while (now_s() < until) {
+                if (current && current->tick) current->tick();
+                usleep(50000);
+            }
+            ev.type = EV_POINTER_UP;
+            handle(&ev);
+        } else if (!strcmp(argv[i], "--key") && i + 1 < argc) {
+            /* Jismoniy tugma: KOD yoki ctrl+KOD / shift+KOD (Linux KEY_* raqami) */
+            const char *k = argv[++i];
+            int mod = 0;
+            if (!strncmp(k, "ctrl+", 5)) { mod = KEY_LEFTCTRL; k += 5; }
+            else if (!strncmp(k, "shift+", 6)) { mod = KEY_LEFTSHIFT; k += 6; }
+            event_t ev = { .type = EV_KEY_PRESS };
+            if (mod) { ev.key = mod; handle(&ev); }
+            ev.key = atoi(k);
+            ev.type = EV_KEY_PRESS; handle(&ev);
+            ev.type = EV_KEY_RELEASE; handle(&ev);
+            if (mod) { ev.key = mod; handle(&ev); }
         } else if (!strcmp(argv[i], "--text") && i + 1 < argc) {
             /* Matnni ekran klaviaturasidan kiritilgandek yuboradi */
             const char *p = argv[++i];

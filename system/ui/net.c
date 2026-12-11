@@ -383,9 +383,68 @@ static int header_value(const char *headers, const char *name, char *out, int ou
     return 0;
 }
 
-static int http_once(const char *url, unsigned char **out, size_t *out_len, size_t max_len, int timeout_ms,
-                     char *err, int err_len, char *location, int loc_len, http_info_t *info) {
-    char host[128], path[384] = "/";
+/* Nisbiy manzilni (href) asosiy manzilga nisbatan to'liq manzilga aylantiradi. */
+void url_resolve(const char *base, const char *ref, char *out, int len) {
+    while (*ref == ' ' || *ref == '\t' || *ref == '\n' || *ref == '\r') ref++;
+    /* sxemasi bor (http:, mailto: ...) — o'zgarishsiz */
+    const char *colon = strchr(ref, ':');
+    size_t pre = strcspn(ref, "/?#");
+    if (colon && (size_t)(colon - ref) < pre) {
+        int ok = colon > ref;
+        for (const char *c = ref; c < colon; c++)
+            if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '+' ||
+                  *c == '-' || *c == '.')) ok = 0;
+        if (ok) { snprintf(out, (size_t)len, "%s", ref); return; }
+    }
+    const char *sch = strstr(base, "://");
+    int scheme_len = sch ? (int)(sch - base) : 0;
+    if (ref[0] == '/' && ref[1] == '/') { snprintf(out, (size_t)len, "%.*s:%s", scheme_len, base, ref); return; }
+    const char *hs = sch ? sch + 3 : base;
+    const char *pe = hs + strcspn(hs, "/?#");
+    int origin_len = (int)(pe - base);
+    char path[2048];
+    snprintf(path, sizeof(path), "%.*s", (int)strcspn(pe, "?#"), pe);
+    if (!path[0]) snprintf(path, sizeof(path), "/");
+    if (!ref[0] || ref[0] == '#' || ref[0] == '?') {
+        /* faqat so'rov yoki langar: yo'l saqlanadi (langarda — so'rov ham) */
+        const char *q = ref[0] == '#' ? pe + strcspn(pe, "#") : pe + strcspn(pe, "?#");
+        snprintf(out, (size_t)len, "%.*s%s", (int)(q - base), base, ref);
+        return;
+    }
+    char joined[4096];
+    if (ref[0] == '/') snprintf(joined, sizeof(joined), "%s", ref);
+    else {
+        char *ls = strrchr(path, '/');
+        if (ls) ls[1] = 0;
+        snprintf(joined, sizeof(joined), "%s%s", path, ref);
+    }
+    /* so'rov qismini ajratamiz, yo'lda "." va ".." ni hal qilamiz */
+    size_t qpos = strcspn(joined, "?#");
+    char tail[2048];
+    snprintf(tail, sizeof(tail), "%s", joined + qpos);
+    int slash_end = qpos > 0 && joined[qpos - 1] == '/';
+    joined[qpos] = 0;
+    char res[4096] = "";
+    int rl = 0;
+    char *save, *seg = strtok_r(joined, "/", &save);
+    while (seg) {
+        if (!strcmp(seg, "..")) {
+            char *x = strrchr(res, '/');
+            if (x) *x = 0;
+            rl = (int)strlen(res);
+        } else if (strcmp(seg, ".")) {
+            rl += snprintf(res + rl, sizeof(res) - (size_t)rl, "/%s", seg);
+            if (rl >= (int)sizeof(res)) rl = sizeof(res) - 1;
+        }
+        seg = strtok_r(NULL, "/", &save);
+    }
+    if (slash_end || !res[0]) snprintf(res + rl, sizeof(res) - (size_t)rl, "/");
+    snprintf(out, (size_t)len, "%.*s%s%s", origin_len, base, res, tail);
+}
+
+static int http_once(const char *url, const http_req_t *rq, unsigned char **out, size_t *out_len, size_t max_len,
+                     int timeout_ms, char *err, int err_len, char *location, int loc_len, http_info_t *info) {
+    char host[128], path[2048] = "/";
     int tls, port;
     if (strncmp(url, "https://", 8) == 0) { tls = 1; port = 443; url += 8; }
     else if (strncmp(url, "http://", 7) == 0) { tls = 0; port = 80; url += 7; }
@@ -396,6 +455,7 @@ static int http_once(const char *url, unsigned char **out, size_t *out_len, size
     memcpy(host, url, (size_t)hl);
     host[hl] = 0;
     if (slash) snprintf(path, sizeof(path), "%s", slash);
+    path[strcspn(path, "#")] = 0; /* langar serverga yuborilmaydi */
     char *colon = strchr(host, ':');
     if (colon) { *colon = 0; port = atoi(colon + 1); }
 
@@ -412,11 +472,23 @@ static int http_once(const char *url, unsigned char **out, size_t *out_len, size
         }
     }
 
-    char req[640];
+    char req[3072], hostport[160];
+    if ((tls && port != 443) || (!tls && port != 80)) snprintf(hostport, sizeof(hostport), "%s:%d", host, port);
+    else snprintf(hostport, sizeof(hostport), "%s", host);
+    const char *method = rq && rq->method ? rq->method : "GET";
     int rl = snprintf(req, sizeof(req),
-                      "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: NurOS/" NUR_NET_VERSION
-                      "\r\nAccept: */*\r\nConnection: close\r\n\r\n", path, host);
-    if (conn_write(&c, req, rl) != rl) {
+                      "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (Linux; Mobile) NurOS/" NUR_NET_VERSION
+                      "\r\nAccept: %s\r\nAccept-Language: uz,ru;q=0.8,en;q=0.6\r\nConnection: close\r\n",
+                      method, path, hostport, rq && rq->accept ? rq->accept : "*/*");
+    if (rq && rq->body)
+        rl += snprintf(req + rl, sizeof(req) - (size_t)rl, "Content-Type: %s\r\nContent-Length: %zu\r\n",
+                       rq->content_type ? rq->content_type : "application/x-www-form-urlencoded", rq->body_len);
+    if (rl < (int)sizeof(req) - 3) rl += snprintf(req + rl, sizeof(req) - (size_t)rl, "\r\n");
+    if (rl >= (int)sizeof(req)) { conn_close(&c); snprintf(err, (size_t)err_len, "manzil juda uzun"); return -1; }
+    int sent = conn_write(&c, req, rl) == rl;
+    if (sent && rq && rq->body && rq->body_len)
+        sent = conn_write(&c, rq->body, (int)rq->body_len) == (int)rq->body_len;
+    if (!sent) {
         conn_close(&c);
         snprintf(err, (size_t)err_len, "so'rov yuborilmadi");
         return -4;
@@ -448,6 +520,7 @@ static int http_once(const char *url, unsigned char **out, size_t *out_len, size
     if (status == 0 || !b) { free(resp); snprintf(err, (size_t)err_len, "noto'g'ri javob"); return -6; }
     *b = 0;
     if (location) header_value((char *)resp, "location", location, loc_len);
+    if (info) header_value((char *)resp, "content-type", info->content_type, sizeof(info->content_type));
     size_t hdr = (size_t)(b + 4 - resp), blen = total - hdr;
     int chunked = header_has((char *)resp, "transfer-encoding", "chunked");
     memmove(resp, resp + hdr, blen);
@@ -462,7 +535,14 @@ static int http_once(const char *url, unsigned char **out, size_t *out_len, size
 
 int http_fetch(const char *url, unsigned char **out, size_t *out_len, size_t max_len, int timeout_ms,
                char *err, int err_len, http_info_t *info) {
-    char cur[384], loc[384];
+    return http_request(url, NULL, out, out_len, max_len, timeout_ms, err, err_len, info);
+}
+
+int http_request(const char *url, const http_req_t *rq0, unsigned char **out, size_t *out_len, size_t max_len,
+                 int timeout_ms, char *err, int err_len, http_info_t *info) {
+    char cur[2048], loc[2048];
+    http_req_t rqv = rq0 ? *rq0 : (http_req_t){ 0 };
+    const http_req_t *rq = rq0 ? &rqv : NULL;
     snprintf(cur, sizeof(cur), "%s", url);
     *out = NULL;
     *out_len = 0;
@@ -472,19 +552,14 @@ int http_fetch(const char *url, unsigned char **out, size_t *out_len, size_t max
         if (info) info->secure = 0;
         free(*out);
         *out = NULL;
-        int st = http_once(cur, out, out_len, max_len, timeout_ms, err, err_len, loc, sizeof(loc), info);
+        int st = http_once(cur, rq, out, out_len, max_len, timeout_ms, err, err_len, loc, sizeof(loc), info);
+        if (info && !info->final_url[0]) snprintf(info->final_url, sizeof(info->final_url), "%s", cur);
         if (st < 0 || st < 300 || st >= 400 || st == 304 || !loc[0]) return st;
+        if (rq && st != 307 && st != 308) { rqv.method = NULL; rqv.body = NULL; rqv.body_len = 0; } /* 303: GET */
         /* Yo'naltirish (redirect): nisbiy yo'l bo'lsa, xostni saqlaymiz. */
-        if (loc[0] == '/') {
-            char base[384];
-            snprintf(base, sizeof(base), "%s", cur);
-            char *p = strstr(base, "://");
-            char *sl = p ? strchr(p + 3, '/') : NULL;
-            if (sl) *sl = 0;
-            snprintf(cur, sizeof(cur), "%.*s%.*s", 190, base, 190, loc);
-        } else {
-            snprintf(cur, sizeof(cur), "%s", loc);
-        }
+        char next[2048];
+        url_resolve(cur, loc, next, sizeof(next));
+        snprintf(cur, sizeof(cur), "%s", next);
         if (info) snprintf(info->final_url, sizeof(info->final_url), "%s", cur);
     }
     free(*out);

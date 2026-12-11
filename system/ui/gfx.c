@@ -64,6 +64,12 @@ void surface_copy(surface_t *dst, const surface_t *src) {
 
 void gfx_reset_clip(surface_t *s) { s->clip = rect_make(0, 0, s->w, s->h); }
 
+rect_t rect_intersect(rect_t a, rect_t b) {
+    int x0 = imax(a.x, b.x), y0 = imax(a.y, b.y);
+    int x1 = imin(a.x + a.w, b.x + b.w), y1 = imin(a.y + a.h, b.y + b.h);
+    return rect_make(x0, y0, imax(0, x1 - x0), imax(0, y1 - y0));
+}
+
 void gfx_set_clip(surface_t *s, rect_t r) {
     int x0 = imax(r.x, 0), y0 = imax(r.y, 0);
     int x1 = imin(r.x + r.w, s->w), y1 = imin(r.y + r.h, s->h);
@@ -252,6 +258,20 @@ void gfx_mask(surface_t *s, int x, int y, int w, int h, const uint8_t *mask, int
         for (int xx = x0; xx < x1; xx++) {
             uint32_t a = m[xx];
             if (a) blend(&p[xx], c, ca == 255 ? a : div255(a * ca));
+        }
+    }
+}
+
+void gfx_blit(surface_t *s, int x, int y, int w, int h, const uint32_t *src, int stride) {
+    int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (!clip_rect(s, &x0, &y0, &x1, &y1)) return;
+    for (int yy = y0; yy < y1; yy++) {
+        uint32_t *p = s->px + (size_t)yy * s->stride;
+        const uint32_t *q = src + (size_t)(yy - y) * stride - x;
+        for (int xx = x0; xx < x1; xx++) {
+            uint32_t c = q[xx], a = c >> 24;
+            if (a == 255) p[xx] = c;
+            else if (a) blend(&p[xx], c, a);
         }
     }
 }
