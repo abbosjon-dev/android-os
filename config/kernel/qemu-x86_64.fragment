@@ -12,3 +12,6 @@ CONFIG_RTC_DRV_CMOS=y
 # --- Kerak emas ---
 CONFIG_DRM_I915=n
 CONFIG_DRM_XE=n
+
+# Sinov uchun virtual Wi-Fi radiolari (wlan0 — biz, wlan1 — sinov kirish nuqtasi)
+CONFIG_MAC80211_HWSIM=y

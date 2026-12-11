@@ -32,6 +32,7 @@
 #include "display.h"
 #include "ipc.h"
 #include "keyboard.h"
+#include "net.h"
 #include "notify.h"
 #include "perms.h"
 #include "pkgdb.h"
@@ -338,6 +339,21 @@ static int remote_read(const app_t *a, remote_t *r) {
             int len = (int)(n - (ssize_t)sizeof(m));
             if (len > m.a) len = m.a;
             ui_clip_store(big.data, len);
+            break;
+        }
+        case MSG_WIFI: {
+            int len = (int)(n - (ssize_t)sizeof(m));
+            if (len > m.a) len = m.a;
+            if (len < 0 || len > 1000) break;
+            char cmd[1024];
+            memcpy(cmd, big.data, (size_t)len);
+            cmd[len] = 0;
+            if (!(a->perms & PERM_SYSTEM) || a->exec) {
+                notify_post(a->title, "Bu amal uchun ruxsat yoʻq");
+                changed = 1;
+            } else if (wifi_send(cmd) < 0) {
+                fprintf(stderr, "shell: wifid buyrug'i yuborilmadi\n");
+            }
             break;
         }
         case MSG_CLIP_GET:

@@ -35,6 +35,8 @@ typedef struct {
 
 static service_t services[] = {
     { "netd",    { "/system/bin/netd", NULL },  "/dev/console", 1, 0, 0, 0 },
+    { "wifid",   { "/system/bin/wifid", NULL }, "/dev/console", 1, 0, 0, 0 },
+    { "testap",  { "/test/wifi-ap.sh", NULL },  "/dev/console", 1, 0, 0, 0 }, /* faqat NUR_TEST_WIFI=1 tasvirida */
     { "shell",   { "/system/bin/shell", NULL }, "/dev/console", 0, 0, 0, 0 },
     { "console", { "/bin/sh", NULL },           NULL,           1, 0, 0, 0 }, /* tty — console_tty() */
 };

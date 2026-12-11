@@ -15,6 +15,33 @@ typedef struct {
 /* /run/net/state faylidan (netd yozadi) holatni o'qiydi. Ulangan bo'lsa 1. */
 int net_get_state(net_state_t *st);
 
+/* ---- Wi-Fi (wifid yozadigan /run/net/wifi va /run/net/wifi_scan) ---- */
+enum { WIFI_OPEN = 0, WIFI_WPA2 = 1, WIFI_UNSUPPORTED = 2 };
+typedef struct {
+    int present;           /* Wi-Fi qurilmasi bor (wifid ishlayapti) */
+    int enabled;
+    char state[16];        /* disabled noiface idle connecting auth dhcp connected */
+    char ssid[33], ssid_hex[65];
+    int signal;            /* dBm */
+    char ip[16];
+    char error[96];
+} wifi_status_t;
+typedef struct {
+    char ssid[33], ssid_hex[65], bssid[18];
+    int dbm, sec, freq, saved, connected;
+} wifi_net_t;
+/* Holat; ulangan bo'lsa 1. */
+int wifi_get_status(wifi_status_t *w);
+int wifi_scan_list(wifi_net_t *out, int max);
+/* Signal darajasi 0..3 (dBm dan). */
+int wifi_level(int dbm);
+/* wifid ga buyruq (Sozlamalar; ilova jarayonida shell orqali, PERM_SYSTEM kerak):
+ * "scan", "connect\t<hex>\t<parol>", "forget\t<hex>", "enable\t0|1", "disconnect" */
+void wifi_command(const char *cmd);
+extern void (*wifi_cmd_hook)(const char *cmd);
+/* Shell: buyruqni tekshirib wifid soketiga yuboradi. */
+int wifi_send(const char *cmd);
+
 /* Domen nomini IPv4 manzilga aylantiradi (o'zimizning DNS so'rovi). 0 — muvaffaqiyat. */
 int dns_resolve(const char *host, char *ip_out, int len);
 

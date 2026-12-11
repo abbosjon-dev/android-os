@@ -22,6 +22,16 @@ shot() { # nom, argumentlar...
   echo "  $name.png"
 }
 
+# Wi-Fi: wifid holat fayllari namunasi (haqiqiy ulanish QEMU'da sinaladi)
+export NUR_WIFI_DIR="$DIR/wifi"
+mkdir -p "$NUR_WIFI_DIR"
+printf 'enabled=1\nstate=connected\niface=wlan0\nssid=4e757254657374\nbssid=02:00:00:00:01:00\nsignal=-52\nip=192.168.77.126\nerror=\n' > "$NUR_WIFI_DIR/wifi"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+  4e757254657374 02:00:00:00:01:00 -52 1 2437 1 1 \
+  4f63686971204b616665 02:00:00:00:02:00 -64 0 2462 0 0 \
+  55796461676920576946692d3547 02:00:00:00:03:00 -71 1 5180 0 0 \
+  4d616b746162 02:00:00:00:04:00 -83 2 2412 0 0 > "$NUR_WIFI_DIR/wifi_scan"
+
 shot home
 for app in clock calculator notes weather network monitor settings about store browser; do shot "$app" --open "$app"; done
 # Kalkulyator: 12 × 3 = ni bosish (720x1440 koordinatalarida)
@@ -36,9 +46,11 @@ shot keyboard-cyrillic --open notes --tap 646,120 --tap 138,1316 --text 'Сал�
 "$BIN" --snapshot /dev/null --open notes --tap 646,120 --text $'Xarid roʻyxati\nNon, sut, tuxum va olma.' --tap 142,104 >/dev/null
 "$BIN" --snapshot /dev/null --open notes --tap 646,120 --text $'Gʻoyalar\nOS uchun yangi ilovalar: ob-havo, kalendar.' --tap 142,104 >/dev/null
 shot notes-list --open notes
-shot settings-dark --open settings --tap 360,216
-shot settings-apps --open settings --tap 360,420
-shot settings-app-weather --open settings --tap 360,420 --tap 360,580
+shot settings-dark --open settings --tap 360,324
+shot settings-apps --open settings --tap 360,536
+shot settings-app-weather --open settings --tap 360,536 --tap 360,580
+shot settings-wifi --open settings --tap 360,208
+shot settings-wifi-password --open settings --tap 360,208 --tap 360,912 --text nurparol1
 # Ruxsat so'rash oynasi (ruxsat hali berilmagan "disk")
 NUR_DATA="$DIR/data-perm" shot perm-dialog --open weather
 rm -rf "$DIR/data-perm"

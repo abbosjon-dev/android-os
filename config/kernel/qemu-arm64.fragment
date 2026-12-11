@@ -21,3 +21,6 @@ CONFIG_NFS_FS=n
 CONFIG_BT=n
 CONFIG_MEDIA_SUPPORT=n
 CONFIG_KVM=n
+
+# Sinov uchun virtual Wi-Fi radiolari (wlan0 — biz, wlan1 — sinov kirish nuqtasi)
+CONFIG_MAC80211_HWSIM=y

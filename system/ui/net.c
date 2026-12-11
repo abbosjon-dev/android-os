@@ -17,6 +17,9 @@
 #include <strings.h>
 #include <unistd.h>
 
+#include <sys/socket.h>
+#include <sys/un.h>
+
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/net_sockets.h>
@@ -55,6 +58,87 @@ int net_get_state(net_state_t *st) {
     st->lease = atol(lease);
     st->up = atoi(up) == 1 && st->ip[0];
     return st->up;
+}
+
+/* ---------------- Wi-Fi ---------------- */
+
+static void unhex_ssid(const char *hex, char *out, int len) {
+    int n = 0;
+    for (const char *p = hex; p[0] && p[1] && n < len - 1; p += 2) {
+        unsigned v;
+        if (sscanf(p, "%2x", &v) != 1) break;
+        out[n++] = (v < 32 || v == 127) ? '?' : (char)v;
+    }
+    out[n] = 0;
+}
+
+int wifi_get_status(wifi_status_t *w) {
+    memset(w, 0, sizeof(*w));
+    const char *path = getenv("NUR_WIFI_DIR") ? getenv("NUR_WIFI_DIR") : "/run/net";
+    char fn[256];
+    snprintf(fn, sizeof(fn), "%s/wifi", path);
+    FILE *f = fopen(fn, "r");
+    if (!f) return 0;
+    char line[160], en[8] = "", sig[16] = "";
+    while (fgets(line, sizeof(line), f)) {
+        kv(line, "enabled", en, sizeof(en));
+        kv(line, "state", w->state, sizeof(w->state));
+        kv(line, "ssid", w->ssid_hex, sizeof(w->ssid_hex));
+        kv(line, "signal", sig, sizeof(sig));
+        kv(line, "ip", w->ip, sizeof(w->ip));
+        kv(line, "error", w->error, sizeof(w->error));
+    }
+    fclose(f);
+    w->present = strcmp(w->state, "noiface") != 0 && w->state[0];
+    w->enabled = atoi(en);
+    w->signal = atoi(sig);
+    unhex_ssid(w->ssid_hex, w->ssid, sizeof(w->ssid));
+    return !strcmp(w->state, "connected");
+}
+
+int wifi_scan_list(wifi_net_t *out, int max) {
+    const char *path = getenv("NUR_WIFI_DIR") ? getenv("NUR_WIFI_DIR") : "/run/net";
+    char fn[256];
+    snprintf(fn, sizeof(fn), "%s/wifi_scan", path);
+    FILE *f = fopen(fn, "r");
+    if (!f) return 0;
+    char line[256];
+    int n = 0;
+    while (n < max && fgets(line, sizeof(line), f)) {
+        wifi_net_t *w = &out[n];
+        memset(w, 0, sizeof(*w));
+        if (sscanf(line, "%64[0-9a-f]\t%17s\t%d\t%d\t%d\t%d\t%d", w->ssid_hex, w->bssid, &w->dbm, &w->sec, &w->freq,
+                   &w->saved, &w->connected) != 7)
+            continue;
+        unhex_ssid(w->ssid_hex, w->ssid, sizeof(w->ssid));
+        n++;
+    }
+    fclose(f);
+    return n;
+}
+
+int wifi_level(int dbm) { return dbm >= -60 ? 3 : dbm >= -70 ? 2 : dbm >= -80 ? 1 : 0; }
+
+void (*wifi_cmd_hook)(const char *cmd);
+
+int wifi_send(const char *cmd) {
+    static const char *ok[] = { "scan", "connect\t", "forget\t", "enable\t", "disconnect" };
+    int valid = 0;
+    for (size_t i = 0; i < sizeof(ok) / sizeof(ok[0]); i++)
+        if (!strncmp(cmd, ok[i], strlen(ok[i]))) valid = 1;
+    if (!valid || strlen(cmd) > 400) return -1;
+    int s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    struct sockaddr_un sa = { .sun_family = AF_UNIX };
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "/run/wifid.sock");
+    int r = (int)sendto(s, cmd, strlen(cmd), 0, (struct sockaddr *)&sa, sizeof(sa));
+    close(s);
+    return r < 0 ? -1 : 0;
+}
+
+void wifi_command(const char *cmd) {
+    if (wifi_cmd_hook) wifi_cmd_hook(cmd);
+    else wifi_send(cmd);
 }
 
 static long now_ms(void) {

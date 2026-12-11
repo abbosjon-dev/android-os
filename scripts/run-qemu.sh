@@ -51,7 +51,7 @@ esac
 exec "$QEMU" \
   "${ACCEL[@]}" "${MACHINE[@]}" -m "$MEM" -smp 2 \
   -kernel "$KERNEL" -initrd "$INITRD" \
-  -append "console=$CONSOLE quiet loglevel=3" \
+  -append "console=$CONSOLE quiet loglevel=3 ${KERNEL_ARGS:-}" \
   -drive file="$DATA_IMG",if=none,id=data,format=raw -device virtio-blk-pci,drive=data \
   -device virtio-gpu-pci,xres="$WIDTH",yres="$HEIGHT" \
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \

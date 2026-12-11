@@ -12,11 +12,12 @@
 #include "../prefs.h"
 #include "../sysinfo.h"
 #include "../ui.h"
+#include "settings_wifi.h"
 
 static int confirm; /* 0 — yo'q, 1 — qayta yuklash, 2 — o'chirish */
 static pkg_app_t inst[PKGDB_MAX];
 static int ninst;
-static int page;    /* 0 — asosiy, 1 — ilovalar va ruxsatlar, 2 — bitta ilova */
+static int page;    /* 0 — asosiy, 1 — ilovalar va ruxsatlar, 2 — bitta ilova, 3 — Wi-Fi */
 
 static void icon(surface_t *s, rect_t r) {
     float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, R = r.w * 0.27f;
@@ -66,17 +67,18 @@ static int collect(row_t *rows) {
     return n;
 }
 
-typedef struct { rect_t toggles, dark, anim, apps, info, reboot, power; } layout_t;
+typedef struct { rect_t wifi, toggles, dark, anim, apps, info, reboot, power; } layout_t;
 
 static layout_t layout(rect_t c) {
     layout_t l;
     int x = c.x + DP(24), w = c.w - DP(48);
-    l.toggles = rect_make(x, c.y + DP(112), w, 2 * DP(96));
+    l.wifi = rect_make(x, c.y + DP(104), w, DP(96));
+    l.toggles = rect_make(x, l.wifi.y + l.wifi.h + DP(20), w, 2 * DP(96));
     l.dark = rect_make(x, l.toggles.y, w, DP(96));
     l.anim = rect_make(x, l.toggles.y + DP(96), w, DP(96));
     l.apps = rect_make(x, l.toggles.y + l.toggles.h + DP(20), w, DP(96));
-    l.info = rect_make(x, l.apps.y + l.apps.h + DP(56), w, INFO_ROWS * DP(76));
-    int by = l.info.y + l.info.h + DP(40), bw = (w - DP(16)) / 2;
+    l.info = rect_make(x, l.apps.y + l.apps.h + DP(56), w, INFO_ROWS * DP(72));
+    int by = l.info.y + l.info.h + DP(28), bw = (w - DP(16)) / 2;
     l.reboot = rect_make(x, by, bw, DP(88));
     l.power = rect_make(x + bw + DP(16), by, bw, DP(88));
     return l;
@@ -258,7 +260,10 @@ static void apps_event(const event_t *ev, rect_t c) {
     }
 }
 
+static int wants_keyboard(void) { return page == 3 && wifi_page_keyboard(); }
+
 static int tick(void) {
+    if (page == 3) return wifi_page_tick();
     static time_t last;
     time_t t = time(NULL);
     int r = 0;
@@ -274,29 +279,37 @@ static int tick(void) {
     return r;
 }
 
+static void nav_row(surface_t *s, rect_t r, const char *label, const char *value) {
+    gfx_fill_rrect(s, r, DP(28), ui_pressed(r) ? theme.surface2 : theme.surface);
+    text_draw_in(s, FONT_MEDIUM, DP(28), rect_make(r.x + DP(28), r.y, r.w, r.h), ALIGN_LEFT, theme.text, label);
+    if (value) text_draw_in(s, FONT_REGULAR, DP(25), rect_make(r.x, r.y, r.w - DP(72), r.h), ALIGN_RIGHT, theme.text2, value);
+    text_draw_in(s, FONT_REGULAR, DP(36), rect_make(r.x, r.y, r.w - DP(32), r.h), ALIGN_RIGHT, theme.text2, "›");
+}
+
 static void draw(surface_t *s, rect_t c) {
+    if (page == 3) { wifi_page_draw(s, c); return; }
     if (page == 1) { draw_apps(s, c); return; }
     if (page == 2) { draw_detail(s, c); return; }
     gfx_fill_rect(s, c, theme.bg);
     ui_header(s, c, "Sozlamalar");
     layout_t l = layout(c);
 
+    char wsum[64];
+    wifi_summary(wsum, sizeof(wsum));
+    nav_row(s, l.wifi, "Wi-Fi", wsum);
+
     gfx_fill_rrect(s, l.toggles, DP(28), theme.surface);
     toggle_row(s, l.dark, "Tungi rejim", theme.dark, 1);
     toggle_row(s, l.anim, "Animatsiyalar", ui_animations(), 0);
 
-    gfx_fill_rrect(s, l.apps, DP(28), ui_pressed(l.apps) ? theme.surface2 : theme.surface);
-    text_draw_in(s, FONT_MEDIUM, DP(28), rect_make(l.apps.x + DP(28), l.apps.y, l.apps.w, l.apps.h), ALIGN_LEFT,
-                 theme.text, "Ilovalar va ruxsatlar");
-    text_draw_in(s, FONT_REGULAR, DP(36), rect_make(l.apps.x, l.apps.y, l.apps.w - DP(32), l.apps.h), ALIGN_RIGHT,
-                 theme.text2, "›");
+    nav_row(s, l.apps, "Ilovalar va ruxsatlar", NULL);
 
     text_draw(s, FONT_SEMIBOLD, DP(22), l.info.x + DP(8), l.info.y - DP(40), theme.text2, "QURILMA");
     gfx_fill_rrect(s, l.info, DP(28), theme.surface);
     row_t rows[INFO_ROWS];
     int n = collect(rows);
     for (int i = 0; i < n; i++) {
-        rect_t r = rect_make(l.info.x + DP(28), l.info.y + i * DP(76), l.info.w - DP(56), DP(76));
+        rect_t r = rect_make(l.info.x + DP(28), l.info.y + i * DP(72), l.info.w - DP(56), DP(72));
         text_draw_in(s, FONT_REGULAR, DP(26), r, ALIGN_LEFT, theme.text, rows[i].label);
         text_draw_in(s, FONT_REGULAR, DP(24), r, ALIGN_RIGHT, theme.text2, rows[i].value);
         if (i < n - 1) gfx_fill_rect(s, rect_make(r.x, r.y + r.h - 1, r.w, 1), theme.divider);
@@ -312,8 +325,10 @@ static void draw(surface_t *s, rect_t c) {
 }
 
 static void event(const event_t *ev, rect_t c) {
+    if (page == 3) { if (wifi_page_event(ev, c)) page = 0; return; }
     if (page) { apps_event(ev, c); return; }
     layout_t l = layout(c);
+    if (ui_tapped(ev, l.wifi)) { page = 3; wifi_page_open(); return; }
     if (ui_tapped(ev, l.apps)) {
         page = 1;
         ninst = pkgdb_load(inst, PKGDB_MAX);
@@ -338,5 +353,6 @@ const app_t app_settings = {
     .id = "settings", .title = "Sozlamalar",
     .c1 = RGB(140, 148, 168), .c2 = RGB(84, 92, 112),
     .icon = icon, .open = open_app, .draw = draw, .event = event, .tick = tick,
+    .wants_keyboard = wants_keyboard,
     .perms = PERM_SYSTEM,
 };

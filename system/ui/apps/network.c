@@ -14,6 +14,7 @@ static char result[192];
 static int result_ok = -1;  /* -1 — tekshirilmagan */
 static time_t last_state;
 static net_state_t st;
+static wifi_status_t ws;
 
 static void icon(surface_t *s, rect_t r) {
     float cx = r.x + r.w * 0.5f, by = r.y + r.h * 0.70f;
@@ -30,7 +31,7 @@ static void icon(surface_t *s, rect_t r) {
 
 static void refresh_state(void) {
     time_t t = time(NULL);
-    if (t != last_state) { net_get_state(&st); last_state = t; }
+    if (t != last_state) { net_get_state(&st); wifi_get_status(&ws); last_state = t; }
 }
 
 static void open_app(void) { last_state = 0; refresh_state(); }
@@ -54,12 +55,15 @@ static void draw(surface_t *s, rect_t c) {
     layout_t l = layout(c);
 
     gfx_fill_rrect(s, l.status, DP(28), theme.surface);
-    uint32_t dot = st.up ? RGB(52, 199, 89) : theme.danger;
+    int wifi = !st.up && !strcmp(ws.state, "connected");
+    uint32_t dot = st.up || wifi ? RGB(52, 199, 89) : theme.danger;
     gfx_fill_circle(s, l.status.x + DP(56), l.status.y + l.status.h / 2.0f, DP(18), dot);
     text_draw(s, FONT_SEMIBOLD, DP(34), l.status.x + DP(100), l.status.y + DP(30), theme.text,
-              st.up ? "Ulangan" : "Ulanmagan");
-    char buf[96];
+              st.up || wifi ? "Ulangan" : "Ulanmagan");
+    char buf[128];
     if (st.up) snprintf(buf, sizeof(buf), "%s · simli tarmoq (DHCP)", st.iface);
+    else if (wifi) snprintf(buf, sizeof(buf), "Wi-Fi “%s” · %d dBm", ws.ssid, ws.signal);
+    else if (ws.present && ws.enabled) snprintf(buf, sizeof(buf), "Wi-Fi tarmogʻini Sozlamalarda tanlang");
     else snprintf(buf, sizeof(buf), "Tarmoq kabeli yoki DHCP javobi yo'q");
     text_draw(s, FONT_REGULAR, DP(24), l.status.x + DP(100), l.status.y + DP(84), theme.text2, buf);
 
@@ -69,7 +73,8 @@ static void draw(surface_t *s, rect_t c) {
     if (st.lease > 0) snprintf(lease, sizeof(lease), "%ld daqiqa", st.lease / 60);
     else snprintf(lease, sizeof(lease), "—");
     const char *labels[6] = { "IP manzil", "Niqob", "Shlyuz", "DNS server", "MAC manzil", "Ijara muddati" };
-    const char *vals[6] = { st.ip, st.mask, st.gw, st.dns, st.mac, lease };
+    const char *vals[6] = { wifi ? ws.ip : st.ip, wifi ? "" : st.mask, wifi ? "" : st.gw, wifi ? "" : st.dns,
+                            wifi ? "" : st.mac, wifi ? "" : lease };
     for (int i = 0; i < 6; i++) {
         rect_t r = rect_make(l.info.x + DP(28), l.info.y + i * DP(76), l.info.w - DP(56), DP(76));
         text_draw_in(s, FONT_REGULAR, DP(26), r, ALIGN_LEFT, theme.text, labels[i]);

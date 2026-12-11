@@ -36,6 +36,7 @@ enum {
     MSG_INSTALL,        /* text2 = paket fayli ilovaning o'z papkasida (PERM_INSTALL kerak) */
     MSG_CLIP_SET,       /* almashinuv buferiga yozish (xabardan keyin a bayt matn) */
     MSG_CLIP_GET,       /* buferni so'rash → MSG_CLIP_DATA (faqat oldingi plandagi ilova) */
+    MSG_WIFI,           /* wifid buyrug'i (xabardan keyin a bayt matn; PERM_SYSTEM kerak) */
 };
 
 typedef struct {
@@ -48,7 +49,7 @@ typedef struct {
     char text2[96];
 } ipc_msg_t;
 
-/* Qo'shimcha ma'lumotli xabar (MSG_CLIP_*): sarlavha + matn. */
+/* Qo'shimcha ma'lumotli xabar (MSG_CLIP_*, MSG_WIFI): sarlavha + matn. */
 typedef struct {
     ipc_msg_t m;
     char data[8192];

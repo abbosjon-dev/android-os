@@ -19,6 +19,7 @@ install -m 0755 "$OUT/target/init"  "$FS/init"
 install -m 0755 "$OUT/target/shell" "$FS/system/bin/shell"
 install -m 0755 "$OUT/target/apphost" "$FS/system/bin/apphost"
 install -m 0755 "$OUT/target/netd" "$FS/system/bin/netd"
+install -m 0755 "$OUT/target/wifid" "$FS/system/bin/wifid"
 install -m 0755 "$OUT/target/pkg" "$FS/system/bin/pkg"
 install -m 0644 "$ROOT"/assets/fonts/*.otf "$FS/system/fonts/"
 install -m 0644 "$ROOT/assets/fonts/OFL.txt" "$FS/system/fonts/"
@@ -54,6 +55,59 @@ if [ -n "$BUSYBOX" ] && [ -f "$BUSYBOX" ] && file -L "$BUSYBOX" | grep -q "stati
   done
 else
   echo "!! statik busybox topilmadi — debug konsol bo'lmaydi (apt install busybox-static)"
+fi
+
+# Wi-Fi sinovi (faqat QEMU x86_64): mac80211_hwsim ikkinchi radiosi (wlan1) da hostapd
+# WPA2 kirish nuqtasi va udhcpd. Odatiy tasvirga kirmaydi.
+if [ "${NUR_TEST_WIFI:-0}" = 1 ] && [ "$NUR_ARCH" = x86_64 ] && [ -x /usr/sbin/hostapd ] && [ -x "$FS/bin/busybox" ]; then
+  mkdir -p "$FS/test/lib"
+  install -m 0755 /usr/sbin/hostapd "$FS/test/hostapd"
+  for lib in $(ldd /usr/sbin/hostapd | grep -o '/[^ ]*'); do cp -L "$lib" "$FS/test/lib/"; done
+  cat > "$FS/test/hostapd.conf" <<'EOC'
+interface=wlan1
+driver=nl80211
+ssid=NurTest
+hw_mode=g
+channel=6
+wpa=2
+wpa_passphrase=nurparol123
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+EOC
+  cat > "$FS/test/hostapd-open.conf" <<'EOC'
+interface=wlan2
+driver=nl80211
+ssid=Ochiq Kafe
+hw_mode=g
+channel=11
+EOC
+  cat > "$FS/test/udhcpd.conf" <<'EOC'
+start 192.168.77.100
+end 192.168.77.150
+interface wlan1
+option subnet 255.255.255.0
+option router 192.168.77.1
+option dns 192.168.77.1
+option lease 600
+lease_file /run/udhcpd/leases
+EOC
+  cat > "$FS/test/wifi-ap.sh" <<'EOC'
+#!/bin/sh
+# wlan0 — Nur OS (wifid), wlan1 — WPA2 AP "NurTest", wlan2 — ochiq AP "Ochiq Kafe".
+LD=$(ls /test/lib/ld-linux* | head -n1)
+mkdir -p /run/udhcpd && touch /run/udhcpd/leases
+# AP va mijoz bitta yadroda: bir-birining manzilidan kelgan paketlarni "o'zimizniki" deb tashlamasin
+for c in all default wlan0 wlan1 wlan2; do
+  echo 1 > /proc/sys/net/ipv4/conf/$c/accept_local 2>/dev/null
+  echo 0 > /proc/sys/net/ipv4/conf/$c/rp_filter 2>/dev/null
+done
+ip link set wlan1 up && ip addr add 192.168.77.1/24 dev wlan1
+busybox udhcpd -f /test/udhcpd.conf &
+[ -e /sys/class/net/wlan2 ] && "$LD" --library-path /test/lib /test/hostapd -B /test/hostapd-open.conf
+exec "$LD" --library-path /test/lib /test/hostapd /test/hostapd.conf
+EOC
+  chmod 0755 "$FS/test/wifi-ap.sh"
+  echo ">> Wi-Fi sinov AP qo'shildi (NurTest / nurparol123)"
 fi
 
 # Ruxsatlarni root:root qilib arxivlash

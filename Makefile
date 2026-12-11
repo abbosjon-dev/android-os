@@ -88,9 +88,14 @@ $(OUT)/target/init: system/init/init.c
 	$(TCC) $(TCFLAGS) -static -o $@ $<
 	$(TSTRIP) $@
 
-$(OUT)/target/netd: system/netd/netd.c
+$(OUT)/target/netd: system/netd/netd.c system/netd/netlib.c system/netd/netlib.h
 	@mkdir -p $(dir $@)
-	$(TCC) $(TCFLAGS) -static -o $@ $<
+	$(TCC) $(TCFLAGS) -static -o $@ $(filter %.c,$^)
+	$(TSTRIP) $@
+
+$(OUT)/target/wifid: system/netd/wifid.c system/netd/nl80211.c system/netd/wpa.c system/netd/netlib.c system/netd/*.h $(MBEDTLS_TA)
+	@mkdir -p $(dir $@)
+	$(TCC) $(TCFLAGS) -static -o $@ $(filter %.c,$^) $(MBEDTLS_TA)
 	$(TSTRIP) $@
 
 $(OUT)/target/shell: $(call obj,system/ui/main.c $(APPS_SRC)) $(LIBNUR)
@@ -102,7 +107,7 @@ $(OUT)/target/apphost: $(call obj,system/ui/apphost.c $(APPS_SRC)) $(LIBNUR)
 $(OUT)/target/pkg: $(call obj,system/pkg/pkg.c) $(LIBNUR)
 	$(static_bin)
 
-TARGETS := $(addprefix $(OUT)/target/,init shell apphost netd pkg)
+TARGETS := $(addprefix $(OUT)/target/,init shell apphost netd wifid pkg)
 
 # --- initramfs ---
 rootfs: $(OUT)/initramfs.cpio.gz

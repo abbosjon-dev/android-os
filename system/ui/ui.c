@@ -209,21 +209,24 @@ void ui_status_bar(surface_t *s, int h, uint32_t fg) {
     fill.w = fill.w * pct / 100;
     gfx_fill_rrect(s, fill, DP(2), fg);
 
-    /* Tarmoq belgisi (netd holati bo'yicha) */
+    /* Tarmoq belgisi: simli (netd) yoki Wi-Fi (wifid) holati bo'yicha */
     static net_state_t ns;
+    static wifi_status_t ws;
     static time_t last_check;
-    if (now != last_check) { net_get_state(&ns); last_check = now; }
+    if (now != last_check) { net_get_state(&ns); wifi_get_status(&ws); last_check = now; }
+    int wifi_up = !ns.up && !strcmp(ws.state, "connected");
+    int level = ns.up ? 3 : wifi_up ? wifi_level(ws.signal) : -1;
     float cx = body.x - DP(34), base = by + bh + DP(1);
-    uint32_t c = ns.up ? fg : WITH_ALPHA(fg, 80);
     for (int k = 1; k <= 3; k++) {
         float R = DP(7) * k;
+        uint32_t c = level >= k ? fg : WITH_ALPHA(fg, 80);
         for (int i = 0; i < 6; i++) {
             float a0 = (float)M_PI * (1.25f + 0.5f * i / 6), a1 = (float)M_PI * (1.25f + 0.5f * (i + 1) / 6);
             gfx_line(s, cx + cosf(a0) * R, base + sinf(a0) * R, cx + cosf(a1) * R, base + sinf(a1) * R, DP(3), c);
         }
     }
-    gfx_fill_circle(s, cx, base - DP(1), DP(2.5f), c);
-    if (!ns.up) gfx_line(s, cx - DP(14), base - DP(20), cx + DP(14), base + DP(2), DP(3), fg);
+    gfx_fill_circle(s, cx, base - DP(1), DP(2.5f), level >= 0 ? fg : WITH_ALPHA(fg, 80));
+    if (level < 0) gfx_line(s, cx - DP(14), base - DP(20), cx + DP(14), base + DP(2), DP(3), fg);
 }
 
 void ui_app_icon(surface_t *s, const app_t *a, rect_t r) {
