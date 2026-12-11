@@ -8,7 +8,13 @@ Android framework ham, Google xizmatlari ham yo'q.
 
 <p>
 <img src="docs/images/home.png" width="200">
+<img src="docs/images/browser.png" width="200">
+<img src="docs/images/wifi.png" width="200">
+<img src="docs/images/wifi-password.png" width="200">
+<img src="docs/images/keyboard-cyrillic.png" width="200">
+<img src="docs/images/notes-select.png" width="200">
 <img src="docs/images/store.png" width="200">
+<img src="docs/images/updates.png" width="200">
 <img src="docs/images/valyuta.png" width="200">
 <img src="docs/images/perm-dialog.png" width="200">
 <img src="docs/images/app-detail.png" width="200">
@@ -23,7 +29,7 @@ Android framework ham, Google xizmatlari ham yo'q.
 
 *(Rasmlar QEMU emulyatorida (x86_64 va arm64), Android Common Kernel 6.12 ustida ishlayotgan tizimdan olingan.)*
 
-## Hozir nima bor (v0.5)
+## Hozir nima bor (v0.6)
 
 | Qism | Tavsif |
 |---|---|
@@ -32,18 +38,21 @@ Android framework ham, Google xizmatlari ham yo'q.
 | **shell** | O'zimizning grafik qobiq va kompozitor: 2D renderer (anti-aliasing, gradient, soya), Inter shrifti, sensorli ekran, animatsiyalar |
 | **Ekran (DRM/KMS)** | To'g'ridan-to'g'ri DRM/KMS: dumb buffer, page flip, vsync. DRM bo'lmasa `/dev/fb0` ga qaytadi |
 | **Alohida jarayonlar** | Har bir ilova o'z jarayonida (`apphost`) ishlaydi. Ilova qulasa, faqat o'zi yopiladi: qobiq ishlashda davom etadi va "… kutilmaganda toʻxtadi" degan bildirishnoma chiqaradi |
-| **Tarmoq** | `netd`: o'zimizning DHCP klienti (IP, shlyuz, DNS). O'zimizning DNS resolver va HTTP/1.1 klienti |
+| **Tarmoq** | `netd`: o'zimizning DHCP klienti (IP, shlyuz, DNS). O'zimizning DNS resolver (`/etc/hosts` bilan) va HTTP/1.1 klienti (GET/POST) |
+| **Wi-Fi** | `wifid`: o'zimizning nl80211 klienti (libnl'siz), tarmoqlarni qidirish, **WPA2-PSK** (4 bosqichli kalit almashinuvi o'zimizniki, mbedTLS kriptografiyasi), ochiq tarmoqlar, DHCP, saqlangan tarmoqlarga avtomatik ulanish, noto'g'ri parolni aniqlash. Sozlamalar → Wi-Fi |
+| **Brauzer** | O'zimizning HTML dvigateli: matn, sarlavhalar, ro'yxatlar, havolalar, rasmlar (PNG/JPEG/GIF), formalar (qidiruv, GET/POST), tarix, HTTPS qulfi. CSS va JavaScript hozircha yo'q |
 | **HTTPS** | TLS 1.3 / 1.2 (mbedTLS), sertifikatlar har doim tekshiriladi (Mozilla CA to'plami). Yo'naltirishlarga (301/302) ergashadi |
 | **Ilovalar xavfsizligi** | Har bir ilova o'z uid'i bilan (10000+), faqat o'z papkasiga (`/data/app/<id>`) yoza oladi. seccomp xavfli tizim chaqiruvlarini bloklaydi. Ruxsatlar: `Internet` (yo'q bo'lsa — ilova tarmoqdan butunlay uzilgan), `Tizim` (qayta yuklash/o'chirish) |
 | **Ruxsat so'rash** | Ilova birinchi ochilganda Internet ruxsati so'raladi. Sozlamalar → Ilovalar va ruxsatlar: ruxsatni o'chirib qo'yish va ilovani o'chirish |
-| **Paketlar** | `.nurpkg` — ECDSA P-256 bilan imzolangan paket. `pkg` o'rnatuvchisi imzo, arxitektura, kalit mosligi va versiyani tekshiradi |
-| **Do'kon** | Ombordan (`index.txt`) ilovalar ro'yxatini oladi, yuklab oladi va o'rnatadi/yangilaydi |
+| **Paketlar** | `.nurpkg` — ECDSA P-256 bilan imzolangan paket. `pkg` o'rnatuvchisi imzo, arxitektura, kalit mosligi, versiyani va **muallif kaliti ishonchli ro'yxatda** (`/system/etc/pkg/trusted`) ekanini tekshiradi. Boshqa mualliflar — faqat Sozlamalarda "Nomaʼlum mualliflar" yoqilsa |
+| **Do'kon** | HTTPS ombordan (`index.txt`) ilovalar ro'yxatini oladi, muallif nomini ko'rsatadi, yuklangan paketning SHA-256'ini tekshiradi, o'rnatadi/yangilaydi, **"Hammasini yangilash"**. Qobiq fonda yangilanishlarni tekshirib bildirishnoma chiqaradi |
 | **SDK** | `libnur.a` + sarlavhalar, `nurpkg` vositasi va namuna ilova **Valyuta** (Markaziy bank kurslari). Qarang: [sdk/README.md](sdk/README.md) |
 | **Doimiy xotira** | `/data` alohida diskda (ext4). Sozlamalar va eslatmalar qayta yuklashdan keyin ham saqlanib qoladi |
-| **Ekran klaviaturasi** | O'zbek lotin alifbosi (`oʻ`, `gʻ` tugmalari bilan), katta harf, raqam/belgilar sahifasi |
+| **Ekran klaviaturasi** | O'zbek lotin (`oʻ`, `gʻ`) va **kirill** (`ў`, `қ`, `ғ`, `ҳ`) alifbolari, katta harf, raqam/belgilar sahifasi, kursor strelkalari |
+| **Matn tahrirlash** | Kursor, uzoq bosib belgilash va tutqichlar, Nusxa / Kesish / Qoʻyish menyusi, Ctrl+A/C/X/V. Almashinuv buferi ilovalar o'rtasida ishlaydi (qobiq orqali, faqat oldingi plandagi ilova o'qiy oladi) |
 | **Tezkor panel** | Yuqoridan pastga surilganda ochiladi: tungi rejim, animatsiyalar, bildirishnomalar |
 | **Bildirishnomalar** | Ekran tepasida qisqa banner va paneldagi ro'yxat |
-| **Ilovalar** | Soat (sekundomer bilan), Kalkulyator, Eslatmalar, **Ob-havo** (internetdan, 8 ta shahar), **Tarmoq** (holat va internetni tekshirish), Monitor (CPU, xotira, jarayonlar), Sozlamalar, Haqida, **Do'kon** |
+| **Ilovalar** | Soat (sekundomer bilan), Kalkulyator, Eslatmalar, **Ob-havo** (internetdan, 8 ta shahar), **Tarmoq** (holat va internetni tekshirish), Monitor (CPU, xotira, jarayonlar), Sozlamalar (Wi-Fi bilan), Haqida, **Do'kon**, **Brauzer** |
 
 ## Tez boshlash
 
@@ -69,8 +78,22 @@ make ARCH=arm64 run      # KVM'siz emulyatsiya — sekinroq yuklanadi
 **Do'kon va ilovalar:**
 
 ```bash
-make serve-repo          # namuna ilovalarni yig'ib, imzolab, omborni ochadi (alohida terminalda)
+make serve-repo          # namuna ilovalarni yig'ib, imzolab, HTTPS omborni ochadi (alohida terminalda)
 make run                 # Do'kon ilovasida "Valyuta" paydo bo'ladi
+```
+
+Sinov ombori `https://repo.nur.test:8765` — sertifikatini `make` o'zi yaratgan sinov CA'si imzolaydi
+(`out/keys/repo-ca.crt`, faqat ishlab chiqish tasvirlari unga ishonadi; `NUR_DEV_CA=0` bilan o'chiriladi).
+Imzolash kaliti `out/keys/developer.pem` barmoq izi tasvirdagi ishonchli mualliflar ro'yxatiga
+avtomatik yoziladi; boshqa mualliflarni `config/pkg-trusted` ga qo'shish mumkin
+(`out/host/nurpkg fingerprint <kalit.pem>`).
+
+**Wi-Fi (QEMU'da sinov):** `mac80211_hwsim` virtual radiolari bilan, kirish nuqtasi (hostapd) tizimning o'zida:
+
+```bash
+sudo apt install hostapd                       # sinov tasviriga nusxalanadi
+NUR_TEST_WIFI=1 make -B out/initramfs.cpio.gz  # wlan1: "NurTest" (parol: nurparol123), wlan2: "Ochiq Kafe"
+KERNEL_ARGS="mac80211_hwsim.radios=3" make run # Sozlamalar → Wi-Fi
 ```
 
 **Boshqarish:** sichqoncha barmoq o'rnida ishlaydi.
@@ -93,7 +116,8 @@ Boshqa buyruqlar:
 | `make reset-data` | `/data` diskini (`out/data.img`) o'chirib, toza holatdan boshlash |
 | `make sdk` | `out/sdk/` — ilova yozish uchun kutubxona va sarlavhalar |
 | `make repo` | `sdk/examples/*` ni yig'ib, `out/repo/<arch>/` ga imzolangan paketlar va `index.txt` yozadi |
-| `make serve-repo` | Omborni `127.0.0.1:8765` da ochadi (QEMU ichidan `10.0.2.2:8765`) |
+| `make serve-repo` | Omborni HTTPS orqali `127.0.0.1:8765` da ochadi (QEMU ichidan `https://repo.nur.test:8765`) |
+| `wifid scan` / `wifid connect <ssid hex> <parol>` | Seriya konsolda Wi-Fi'ni boshqarish (debug) |
 | `ARCH=arm64` | Har qanday buyruq bilan: arm64 uchun yig'ish/ishga tushirish |
 
 ## Tuzilma
@@ -101,13 +125,22 @@ Boshqa buyruqlar:
 ```
 config/kernel/        kernel sozlamalari: common + qemu-x86_64 / qemu-arm64 fragmentlari
 system/init/          init — PID 1
-system/netd/          tarmoq xizmati (DHCP klienti)
+system/netd/          tarmoq xizmatlari
+  netd.c              simli tarmoq (DHCP klienti)
+  wifid.c             Wi-Fi xizmati: qidirish, ulanish, saqlangan tarmoqlar
+  nl80211.c           nl80211 (generic netlink) klienti
+  wpa.c               WPA2-PSK: PMK, PTK, EAPOL-Key, GTK
+  netlib.c            umumiy: interfeyslar, DHCP, resolv.conf
 system/ui/            grafik qobiq va ilova xosti
   gfx.c               2D grafika (SDF asosidagi anti-aliasing)
   font.c              matn (stb_truetype + glif keshi)
   display.c           ekran chiqishi (DRM/KMS, zaxira: /dev/fb0)
   input.c             kiritish (evdev: sensor, sichqoncha, klaviatura)
-  keyboard.c          ekran klaviaturasi
+  keyboard.c          ekran klaviaturasi (lotin, kirill, belgilar)
+  textedit.c          matn tahrirlash maydoni (kursor, belgilash, nusxa/qo'yish)
+  html.c              HTML tahlilchisi va joylashtirish (brauzer uchun)
+  image.c             rasmlarni ochish va kichraytirish (stb_image)
+  repo.c              ilovalar ombori indeksi (Do'kon, yangilanishlar)
   prefs.c             doimiy sozlamalar (/data/system/settings.conf)
   notify.c            bildirishnomalar
   net.c               tarmoq holati, DNS, HTTP/HTTPS klienti
@@ -124,7 +157,7 @@ sdk/                  SDK qo'llanmasi va namuna ilovalar (examples/valyuta)
 scripts/              kernel, rootfs, QEMU skriptlari (arch.sh — x86_64/arm64)
 tools/                nurpkg (paket yasash), test va skrinshot vositalari
 assets/fonts/         Inter shrifti (SIL OFL)
-third_party/stb/      stb_truetype (public domain)
+third_party/stb/      stb_truetype, stb_image (public domain)
 docs/                 arxitektura va yo'l xaritasi
 ```
 
@@ -133,7 +166,8 @@ Batafsil: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/ROADMAP.md](docs
 ## Litsenziyalar
 - Kernel: GPL-2.0. Kernel'ga kiritilgan o'zgarishlar ochiq bo'lishi shart.
 - Inter shrifti: SIL Open Font License 1.1 (`assets/fonts/OFL.txt`).
-- stb_truetype: public domain / MIT.
+- stb_truetype, stb_image: public domain / MIT.
+- hostapd (faqat `NUR_TEST_WIFI=1` sinov tasviriga, kompyuterdan nusxalanadi): BSD.
 - mbedTLS: Apache-2.0 (build vaqtida yuklab olinadi, `scripts/build-mbedtls.sh`).
 - CA sertifikatlar: Mozilla CA to'plami (MPL-2.0), kompyuterning `ca-certificates` paketidan olinadi.
 - Loyihaning o'z kodi (init, UI): litsenziya hali tanlanmagan.

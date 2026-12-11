@@ -64,9 +64,23 @@ void pkg_free(pkgfile_t *p);
 /* Ochiq kalitning qisqa barmoq izi (SHA-256 ning boshlanishi, hex). */
 void pkg_fingerprint(const unsigned char *pub, size_t pub_len, char *out, int out_len);
 
+/* To'liq barmoq izi: ochiq kalit (DER) SHA-256'i, 64 ta hex belgi. */
+void pkg_fingerprint_full(const unsigned char *pub, size_t pub_len, char out[65]);
+
+/* Ishonchli mualliflar ro'yxati: /system/etc/pkg/trusted (NUR_PKG_TRUSTED bilan almashtirish mumkin).
+ * Qator: "<64 hex barmoq izi> <muallif nomi>". Topilsa 1 va name ga nom yoziladi. */
+#define PKG_TRUSTED_FILE "/system/etc/pkg/trusted"
+int pkg_trusted_hex(const char *fp_hex, char *name, int name_len);
+int pkg_trusted(const unsigned char *pub, size_t pub_len, char *name, int name_len);
+
+/* Faylning SHA-256 xeshi (hex). 0 — muvaffaqiyat. */
+int pkg_file_sha256(const char *path, char out[65]);
+
 /* Paket yasash (kompyuterda, nurpkg vositasi): key_pem — maxfiy kalit fayli. */
 int pkg_write(const char *path, const char *manifest, size_t manifest_len, const unsigned char *app, size_t app_len,
               const char *key_pem, char *err, int err_len);
+/* Maxfiy kalit faylidan ochiq kalit barmoq izi. */
+int pkg_pubkey_fingerprint(const char *key_pem, char out[65], char *err, int err_len);
 /* Yangi ECDSA P-256 kalit juftligi (PEM). */
 int pkg_keygen(const char *key_pem, char *err, int err_len);
 

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #include <mbedtls/ctr_drbg.h>
@@ -192,6 +193,60 @@ void pkg_fingerprint(const unsigned char *pub, size_t pub_len, char *out, int ou
     for (int i = 0; i < 8 && o + 3 < out_len; i++) o += snprintf(out + o, (size_t)(out_len - o), "%s%02x", i ? ":" : "", h[i]);
 }
 
+static void to_hex(const unsigned char *h, int n, char *out) {
+    static const char d[] = "0123456789abcdef";
+    for (int i = 0; i < n; i++) { out[2 * i] = d[h[i] >> 4]; out[2 * i + 1] = d[h[i] & 15]; }
+    out[2 * n] = 0;
+}
+
+void pkg_fingerprint_full(const unsigned char *pub, size_t pub_len, char out[65]) {
+    unsigned char h[32];
+    mbedtls_sha256(pub, pub_len, h, 0);
+    to_hex(h, 32, out);
+}
+
+int pkg_trusted_hex(const char *fp_hex, char *name, int name_len) {
+    const char *path = getenv("NUR_PKG_TRUSTED") ? getenv("NUR_PKG_TRUSTED") : PKG_TRUSTED_FILE;
+    if (strlen(fp_hex) != 64) return 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char line[256];
+    int found = 0;
+    while (!found && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (line[0] == '#' || strlen(line) < 64) continue;
+        if (strncasecmp(line, fp_hex, 64) || (line[64] && line[64] != ' ')) continue;
+        found = 1;
+        if (name) snprintf(name, (size_t)name_len, "%s", line[64] ? line + 65 : "Ishonchli muallif");
+    }
+    fclose(f);
+    return found;
+}
+
+int pkg_trusted(const unsigned char *pub, size_t pub_len, char *name, int name_len) {
+    char hex[65];
+    pkg_fingerprint_full(pub, pub_len, hex);
+    return pkg_trusted_hex(hex, name, name_len);
+}
+
+int pkg_file_sha256(const char *path, char out[65]) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    mbedtls_sha256_context c;
+    mbedtls_sha256_init(&c);
+    mbedtls_sha256_starts(&c, 0);
+    unsigned char buf[16384], h[32];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) mbedtls_sha256_update(&c, buf, n);
+    int bad = ferror(f);
+    fclose(f);
+    mbedtls_sha256_finish(&c, h);
+    mbedtls_sha256_free(&c);
+    if (bad) return -1;
+    to_hex(h, 32, out);
+    return 0;
+}
+
 /* ---------- Yasash va imzolash ---------- */
 
 typedef struct {
@@ -273,4 +328,19 @@ int pkg_write(const char *path, const char *manifest, size_t manifest_len, const
     if (f && fclose(f) != 0) ok = 0;
     free(buf);
     return ok ? 0 : ERR("%s: yozib bo'lmadi", path);
+}
+
+int pkg_pubkey_fingerprint(const char *key_pem, char out[65], char *err, int err_len) {
+    rng_t r;
+    if (rng_init(&r) != 0) return ERR("tasodifiy sonlar generatori ishlamadi");
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    unsigned char der[256];
+    int rc = mbedtls_pk_parse_keyfile(&pk, key_pem, NULL, mbedtls_ctr_drbg_random, &r.drbg);
+    int n = rc ? -1 : mbedtls_pk_write_pubkey_der(&pk, der, sizeof(der));
+    mbedtls_pk_free(&pk);
+    rng_free(&r);
+    if (n <= 0) return ERR("kalitni o'qib bo'lmadi: %s", key_pem);
+    pkg_fingerprint_full(der + sizeof(der) - (size_t)n, (size_t)n, out);
+    return 0;
 }

@@ -37,6 +37,7 @@
 #include "perms.h"
 #include "pkgdb.h"
 #include "prefs.h"
+#include "repo.h"
 #include "sysinfo.h"
 #include "ui.h"
 
@@ -258,7 +259,7 @@ static void remote_stop(remote_t *r) {
 /* ---------- Paket menejeri (pkg) ishlari ---------- */
 #define PKG_BIN "/system/bin/pkg"
 
-typedef struct { pid_t pid; int fd; char out[512]; int len; } pkg_job_t;
+typedef struct { pid_t pid; int fd; char out[512]; int len; char file[320]; } pkg_job_t;
 static pkg_job_t pkg_jobs[4];
 
 static void run_pkg(const char *cmd, const char *arg) {
@@ -280,6 +281,8 @@ static void run_pkg(const char *cmd, const char *arg) {
     j->pid = pid;
     j->fd = pfd[0];
     j->len = 0;
+    /* o'rnatish fayli ishdan keyin o'chiriladi (Do'kon shu orqali tugaganini biladi) */
+    snprintf(j->file, sizeof(j->file), "%s", strcmp(cmd, "install") ? "" : arg);
     fprintf(stderr, "shell: pkg %s %s (pid %d)\n", cmd, arg, pid);
 }
 
@@ -298,6 +301,7 @@ static int pkg_job_done(pid_t pid) {
         close(j->fd);
         j->fd = -1;
         j->pid = 0;
+        if (j->file[0]) { unlink(j->file); j->file[0] = 0; }
         while (j->len > 0 && (j->out[j->len - 1] == '\n' || j->out[j->len - 1] == ' ')) j->out[--j->len] = 0;
         char *last = strrchr(j->out, '\n');
         notify_post("Ilovalar", last ? last + 1 : (j->out[0] ? j->out : "Tayyor"));
@@ -388,6 +392,11 @@ static int remote_read(const app_t *a, remote_t *r) {
             break;
         case MSG_SET_PREF:
             m.text[sizeof(m.text) - 1] = 0;
+            if (!strncmp(m.text, PREF_SECURE_PREFIX, strlen(PREF_SECURE_PREFIX)) && (!(a->perms & PERM_SYSTEM) || a->exec)) {
+                notify_post(a->title, "Bu amal uchun ruxsat yoʻq");
+                changed = 1;
+                break;
+            }
             prefs_set_int(m.text, m.a);
             if (!strcmp(m.text, "dark_mode")) theme_set(m.a);
             changed = 1;
@@ -426,6 +435,31 @@ static int remote_read(const app_t *a, remote_t *r) {
         }
     }
     return changed;
+}
+
+/* ---------- Yangilanishlarni tekshirish (yuklangandan 90 s keyin, so'ng har 6 soatda) ---------- */
+static void update_check(void) {
+    static fetch_t f;
+    static time_t next;
+    static int notified = -1;
+    time_t now = time(NULL);
+    if (!next) next = now + 90;
+    if (now >= next && !f.busy) {
+        char url[384];
+        repo_file_url("index.txt", url, sizeof(url));
+        fetch_start(&f, url);
+        next = now + 6 * 3600;
+    }
+    if (fetch_poll(&f) && f.status == 200) {
+        static repo_item_t items[REPO_MAX];
+        int n = repo_parse(f.body, items, REPO_MAX), up = repo_updates(items, n);
+        if (up > 0 && up != notified) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "%d ta ilova uchun yangilanish bor — Doʻkonni oching", up);
+            notify_post("Doʻkon", msg);
+        }
+        notified = up;
+    }
 }
 
 /* ---------- Ilovalar ro'yxati ---------- */
@@ -1049,6 +1083,7 @@ int main(int argc, char **argv) {
             }
             for (int i = 0; i < 4; i++)
                 if (pkg_jobs[i].pid > 0) pkg_job_read(&pkg_jobs[i]);
+            update_check();
         }
         if (dirty) {
             busy = render();

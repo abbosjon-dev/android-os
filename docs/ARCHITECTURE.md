@@ -66,6 +66,18 @@ Ekran klaviaturasi (`keyboard.c`) ham, jismoniy klaviatura ham ilovaga bir xil h
 Ilova klaviatura kerakligini `wants_keyboard()` orqali bildiradi. Shunda qobiq ilova sohasini
 klaviatura balandligicha qisqartiradi.
 
+Klaviatura sahifalari: lotin, kirill (`Кир` / `Lot` tugmasi, tanlov `kbd_cyrillic` sozlamasida
+saqlanadi) va belgilar (← → strelkalar bilan). Jismoniy klaviaturada Ctrl bosilganda hodisaga
+`MOD_CTRL` qo'shiladi.
+
+**`textedit.c`** — umumiy matn maydoni (Eslatmalar, brauzer manzil satri, Wi-Fi paroli): kursor,
+uzoq bosish → so'zni belgilash va menyu (Nusxa / Kesish / Qoʻyish / Hammasi), tutqichlarni surish,
+Shift+strelkalar, parol rejimi.
+
+**Almashinuv buferi** qobiqda saqlanadi. Ilova `MSG_CLIP_SET` bilan yozadi, `MSG_CLIP_GET` bilan
+so'raydi; qobiq faqat oldingi plandagi ilovaga `MSG_CLIP_DATA` + `EV_PASTE` bilan javob beradi
+(fondagi ilova buferni o'qiy olmaydi). Bu xabarlar `ipc_big_t` (sarlavha + 8 KB) ko'rinishida.
+
 ## Ilovalar va jarayonlar
 
 Ilova `app_t` tuzilmasi orqali yoziladi va `nur_app_run(&app)` (`runtime.c`) bilan ishga tushadi: `open`, `close`, `draw`, `event`, `tick`, `wants_keyboard`.
@@ -105,6 +117,7 @@ Ilova keyingi safar ochilganda qayta ishga tushadi. Ilova jarayoni qobiq o'lsa a
 - **net.c**: `net_get_state()` holatni o'qiydi; `dns_resolve()` o'zimizning UDP DNS klienti;
   `http_get()` HTTP/1.1 klienti (chunked javoblar bilan). So'rovlar alohida oqimda (`fetch_start`)
   bajariladi, UI qotib qolmaydi.
+- **DNS**: avval `/etc/hosts`, so'ng `resolv.conf` dagi server.
 - **HTTPS**: mbedTLS 3.6 (TLS 1.3 va 1.2). Sertifikat zanjiri har doim tekshiriladi
   (`/system/etc/security/cacerts.pem`); xato bo'lsa sababi o'zbekcha ko'rsatiladi (muddati o'tgan,
   boshqa sayt uchun, ishonchsiz). Tasdiqlash uchun to'g'ri soat kerak — kernel uni RTC'dan oladi.
@@ -135,6 +148,35 @@ shell orqali yoziladi (`MSG_SET_PREF`). Ruxsatlar ro'yxati: Sozlamalar → Ilova
 Sozlamalar → Ilovalar va ruxsatlar → ilova sahifasida ruxsatni o'chirib qo'yish mumkin.
 Shunda shell ilova jarayonini to'xtatadi va u keyingi ochilishda tarmoqsiz ishga tushadi.
 
+### Wi-Fi
+
+Kernel: `cfg80211` + `mac80211` (QEMU'da `mac80211_hwsim` virtual radiolari). Foydalanuvchi
+qismida hech qanday tayyor dastur (wpa_supplicant, iw, libnl) yo'q — **wifid** hammasini o'zi qiladi:
+
+1. `nl80211.c` — generic netlink orqali nl80211 oilasini topadi, `scan` va `mlme` hodisalariga obuna bo'ladi.
+2. Qidirish: `TRIGGER_SCAN` → `NEW_SCAN_RESULTS` hodisasi → `GET_SCAN` dump. Beacon IE'laridan
+   SSID va RSN (WPA2-PSK + CCMP) ajratiladi. Natija `/run/net/wifi_scan` ga yoziladi.
+3. Ulanish: `CMD_CONNECT` (RSN IE, CCMP, PSK, `CONTROL_PORT`). Assotsiatsiyadan keyin EAPOL
+   kadrlari `AF_PACKET` soket (ETH_P_PAE) orqali almashinadi.
+4. `wpa.c` — 4 bosqichli kalit almashinuvi: PMK = PBKDF2-HMAC-SHA1(parol, SSID, 4096),
+   PTK = PRF-384 (KCK/KEK/TK), MIC = HMAC-SHA1, GTK — AES Key Unwrap. Guruh kalitini yangilash ham.
+   Kriptografiya mbedTLS'dan; standart test vektorlari bilan tekshirilgan.
+5. `NEW_KEY` (juft va guruh kalitlari), `SET_STATION` (port avtorizatsiyasi), so'ng DHCP
+   (`netlib.c`, netd bilan umumiy). Simli tarmoq ulangan bo'lsa u asosiy marshrut bo'lib qoladi.
+6. Saqlangan tarmoqlar `/data/system/wifi.conf` (root, 0600) — parol emas, PMK saqlanadi.
+   Holat `/run/net/wifi` da. Boshqaruv `/run/wifid.sock` (faqat root): Sozlamalar `MSG_WIFI`
+   yuboradi, qobiq `PERM_SYSTEM` ni tekshirib wifid'ga uzatadi.
+
+Kalit almashinuvi tugamay tarmoq uzsa (yoki 12 s ichida tugamasa) — "Parol notoʻgʻri".
+
+### Brauzer
+
+`html.c` — kichik HTML dvigateli: tokenizer (entitylar, UTF-8 / windows-1251 / latin-1),
+`<script>`, `<style>`, `hidden` va `display:none` o'tkazib yuboriladi; bloklar, sarlavhalar,
+ro'yxatlar, jadvallar (qatorma-qator), `<pre>`, iqtiboslar, rasmlar, havolalar va formalar.
+Joylashtirish ekran kengligi bo'yicha so'zlarni ko'chiradi. Sahifa va rasmlar alohida oqimlarda
+yuklanadi (`image.c`, stb_image), brauzer ham boshqa ilovalar kabi sandbox ichida ishlaydi.
+
 ## Paketlar va Do'kon
 
 **Format** (`system/pkg/pkgfmt.c`): `NURPKG01` + manifest + ilova (statik ELF) + imzo + ochiq kalit.
@@ -143,6 +185,9 @@ Imzo ECDSA P-256 / SHA-256. Paketni kompyuterda `tools/nurpkg.c` yasaydi.
 **O'rnatuvchi** `/system/bin/pkg` (root sifatida, faqat shell ishga tushiradi):
 
 1. Imzoni, arxitekturani (manifest va ELF `e_machine`) tekshiradi.
+   Muallif kaliti (SHA-256 barmoq izi) `/system/etc/pkg/trusted` da bo'lishi shart; bo'lmasa
+   faqat `sec_unknown_sources` sozlamasi yoqilgan bo'lsa (Sozlamalar → Ilovalar). `sec_`
+   bilan boshlanuvchi sozlamalarni faqat `PERM_SYSTEM` ilovasi o'zgartira oladi.
 2. Yangilanishda: kalit avvalgisi bilan bir xilmi (`cert.der`), `version_code` kamaymaganmi.
 3. `/data/pkg/.tmp-<id>` ga yozadi, `fsync` qiladi va `rename` bilan almashtiradi
    (yarim o'rnatilgan holat qolmaydi).
@@ -153,9 +198,15 @@ O'chirish `/data/pkg/<id>`, `/data/app/<id>` va ruxsatlarni o'chiradi. Ichki ilo
 **shell** `/data/pkg` o'zgarganini sezadi va bosh ekrandagi ilovalar ro'yxatini yangilaydi.
 O'rnatilgan ilovaga faqat foydalanuvchi bera oladigan ruxsatlar (Internet) beriladi.
 
-**Do'kon** (`apps/store.c`) ombordan `<url>/<arch>/index.txt` ni oladi, paketni o'z papkasiga
-(`/data/app/store/`) yuklab oladi va shell'ga `MSG_INSTALL` yuboradi. Do'kon paketga ishonishi
-shart emas: hamma tekshiruvni `pkg` bajaradi.
+**Do'kon** (`apps/store.c`, `repo.c`) ombordan `<url>/<arch>/index.txt` ni oladi (standart:
+`https://repo.nur.test:8765`), paketni o'z papkasiga (`/data/app/store/`) yuklab oladi, uning
+SHA-256'ini indeksdagi bilan solishtiradi va shell'ga `MSG_INSTALL` yuboradi. Indeksda muallif
+kaliti ham bor — Do'kon muallif nomini (yoki "Nomaʼlum muallif") ko'rsatadi. Asosiy tekshiruvlarni
+baribir `pkg` bajaradi. Shell o'rnatishdan keyin paket faylini o'chiradi — Do'kon shundan natijani
+biladi. "Hammasini yangilash" paketlarni navbat bilan yuklaydi.
+
+**Yangilanishlar**: qobiq yuklangandan 90 s keyin va har 6 soatda indeksni tekshiradi; yangi
+versiyalar bo'lsa "N ta ilova uchun yangilanish bor" bildirishnomasini chiqaradi.
 
 ## Arxitekturalar
 

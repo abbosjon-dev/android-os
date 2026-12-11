@@ -8,7 +8,7 @@
 #include "sandbox.h"
 
 #define OS_NAME     "Nur OS"
-#define OS_VERSION  "0.5"
+#define OS_VERSION  "0.6"
 
 /* ---- O'lcham: dizayn 720 piksel kenglik uchun chizilgan ---- */
 extern float ui_scale;

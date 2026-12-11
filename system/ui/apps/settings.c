@@ -133,12 +133,21 @@ static void draw_back(surface_t *s, rect_t c, const char *label) {
 }
 
 #define ROW_H DP(100)
-static rect_t apps_area(rect_t c) { return rect_make(c.x, c.y + DP(180), c.w, c.h - DP(180)); }
+static rect_t apps_area(rect_t c) { return rect_make(c.x, c.y + DP(310), c.w, c.h - DP(310)); }
+static rect_t unknown_row(rect_t c) { return rect_make(c.x + DP(24), c.y + DP(180), c.w - DP(48), DP(108)); }
 
 static void draw_apps(surface_t *s, rect_t c) {
     gfx_fill_rect(s, c, theme.bg);
     draw_back(s, c, "‹ Sozlamalar");
     text_draw(s, FONT_SEMIBOLD, DP(44), c.x + DP(32), c.y + DP(100), theme.text, "Ilovalar va ruxsatlar");
+
+    rect_t u = unknown_row(c);
+    gfx_fill_rrect(s, u, DP(28), theme.surface);
+    int unk = prefs_get_int(PREF_UNKNOWN_SOURCES, 0);
+    text_draw(s, FONT_MEDIUM, DP(28), u.x + DP(28), u.y + DP(16), theme.text, "Nomaʼlum mualliflar");
+    text_draw(s, FONT_REGULAR, DP(22), u.x + DP(28), u.y + DP(58), unk ? theme.danger : theme.text2,
+              unk ? "Har qanday imzolangan paket oʻrnatiladi" : "Faqat ishonchli mualliflar ilovalari");
+    ui_toggle(s, rect_make(u.x + u.w - DP(28) - DP(84), u.y + (u.h - DP(48)) / 2, DP(84), DP(48)), unk);
 
     entry_t e[64];
     int n = entries(e, 64);
@@ -246,6 +255,10 @@ static void apps_event(const event_t *ev, rect_t c) {
         return;
     }
     if (ui_tapped(ev, back_button(c)) || (ev->type == EV_KEY_PRESS && ev->key == KEY_BACKSPACE)) { page = 0; return; }
+    if (ui_tapped(ev, unknown_row(c))) {
+        ui_set_pref(PREF_UNKNOWN_SOURCES, !prefs_get_int(PREF_UNKNOWN_SOURCES, 0));
+        return;
+    }
     rect_t area = apps_area(c);
     scroll_event(&apps_scroll, ev, area);
     if (ev->type == EV_POINTER_UP && !apps_scroll.moved && rect_contains(area, ev->x, ev->y)) {

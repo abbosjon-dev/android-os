@@ -13,6 +13,9 @@ void app_data_path(const char *app_id, char *buf, int len, const char *rel);
 
 void prefs_load(void);
 int prefs_get_int(const char *key, int def);
+/* "sec_" bilan boshlanuvchi sozlamalarni faqat PERM_SYSTEM ilovasi (Sozlamalar) o'zgartira oladi. */
+#define PREF_SECURE_PREFIX "sec_"
+#define PREF_UNKNOWN_SOURCES "sec_unknown_sources"
 void prefs_set_int(const char *key, int value);
 /* Faqat xotirada o'zgartirish (diskka yozmaydi). */
 void prefs_set_local(const char *key, int value);

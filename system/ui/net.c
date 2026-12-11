@@ -173,10 +173,29 @@ static int skip_name(const unsigned char *p, int off, int len) {
     return -1;
 }
 
+/* /etc/hosts: "IP nom [nom...]" qatorlari. */
+static int hosts_lookup(const char *host, char *ip_out, int len) {
+    FILE *f = fopen(getenv("NUR_HOSTS") ? getenv("NUR_HOSTS") : "/etc/hosts", "r");
+    if (!f) return -1;
+    char line[256];
+    int ok = -1;
+    while (ok < 0 && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "#\r\n")] = 0;
+        char *save = NULL, *ip = strtok_r(line, " \t", &save);
+        struct in_addr a;
+        if (!ip || inet_pton(AF_INET, ip, &a) != 1) continue;
+        for (char *n = strtok_r(NULL, " \t", &save); n; n = strtok_r(NULL, " \t", &save))
+            if (!strcasecmp(n, host)) { snprintf(ip_out, (size_t)len, "%s", ip); ok = 0; break; }
+    }
+    fclose(f);
+    return ok;
+}
+
 int dns_resolve(const char *host, char *ip_out, int len) {
     struct in_addr a;
     if (inet_pton(AF_INET, host, &a) == 1) { snprintf(ip_out, (size_t)len, "%s", host); return 0; }
     if (strcmp(host, "localhost") == 0) { snprintf(ip_out, (size_t)len, "127.0.0.1"); return 0; }
+    if (hosts_lookup(host, ip_out, len) == 0) return 0;
     char server[16];
     if (dns_server(server, sizeof(server)) < 0) return -1;
 

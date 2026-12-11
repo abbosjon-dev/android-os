@@ -4,6 +4,7 @@
  *   nurpkg build <manifest> <ilova> <kalit.pem> <chiqish.nurpkg> [arch]
  *   nurpkg info <fayl.nurpkg>
  *   nurpkg index <papka>                                       — do'kon uchun index.txt
+ *   nurpkg fingerprint <kalit.pem | fayl.nurpkg>               — to'liq barmoq izi (ishonchli ro'yxat uchun)
  *
  * Kalitni yo'qotmang: ilovaning keyingi versiyalari ham shu kalit bilan imzolanishi kerak.
  */
@@ -48,7 +49,7 @@ static int do_index(const char *dir) {
     snprintf(out_path, sizeof(out_path), "%s/index.txt", dir);
     FILE *out = fopen(out_path, "w");
     if (!out) { perror(out_path); return 1; }
-    fprintf(out, "# Nur OS ilovalar ombori: id|nomi|versiya|versiya_kodi|fayl|hajm|ruxsatlar|rang1|rang2|belgi|tavsif\n");
+    fprintf(out, "# Nur OS ilovalar ombori: id|nomi|versiya|versiya_kodi|fayl|hajm|ruxsatlar|rang1|rang2|belgi|tavsif|sha256|muallif_kaliti\n");
     for (int i = 0; i < n; i++) {
         char path[1024], err[160];
         snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
@@ -61,8 +62,12 @@ static int do_index(const char *dir) {
             continue;
         }
         for (char *c = m.description; *c; c++) if (*c == '|' || *c == '\n') *c = ' ';
-        fprintf(out, "%s|%s|%s|%d|%s|%zu|%s|#%06x|#%06x|%s|%s\n", m.id, m.name, m.version, m.version_code, names[i],
-                p.len, (m.perms & 1u) ? "internet" : "", m.c1 & 0xFFFFFF, m.c2 & 0xFFFFFF, m.icon_text, m.description);
+        char sha[65], fp[65];
+        pkg_file_sha256(path, sha);
+        pkg_fingerprint_full(p.pub, p.pub_len, fp);
+        fprintf(out, "%s|%s|%s|%d|%s|%zu|%s|#%06x|#%06x|%s|%s|%s|%s\n", m.id, m.name, m.version, m.version_code, names[i],
+                p.len, (m.perms & 1u) ? "internet" : "", m.c1 & 0xFFFFFF, m.c2 & 0xFFFFFF, m.icon_text, m.description,
+                sha, fp);
         printf("  %s %s (%s)\n", m.id, m.version, names[i]);
         pkg_free(&p);
         free(names[i]);
@@ -110,11 +115,27 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "index")) return do_index(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "fingerprint")) {
+        size_t l = strlen(argv[2]);
+        char fp[65];
+        if (l > 7 && !strcmp(argv[2] + l - 7, ".nurpkg")) {
+            pkgfile_t p;
+            if (pkg_read(argv[2], &p, err, sizeof(err)) < 0) { fprintf(stderr, "nurpkg: %s\n", err); return 1; }
+            pkg_fingerprint_full(p.pub, p.pub_len, fp);
+            pkg_free(&p);
+        } else if (pkg_pubkey_fingerprint(argv[2], fp, err, sizeof(err)) < 0) {
+            fprintf(stderr, "nurpkg: %s\n", err);
+            return 1;
+        }
+        printf("%s\n", fp);
+        return 0;
+    }
     fprintf(stderr,
             "foydalanish:\n"
             "  nurpkg keygen <kalit.pem>\n"
             "  nurpkg build <manifest> <ilova> <kalit.pem> <chiqish.nurpkg> [arch]\n"
             "  nurpkg info <fayl.nurpkg>\n"
-            "  nurpkg index <papka>\n");
+            "  nurpkg index <papka>\n"
+            "  nurpkg fingerprint <kalit.pem | fayl.nurpkg>\n");
     return 2;
 }

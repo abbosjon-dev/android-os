@@ -48,7 +48,7 @@ shot keyboard-cyrillic --open notes --tap 646,120 --tap 138,1316 --text 'Сал�
 shot notes-list --open notes
 shot settings-dark --open settings --tap 360,324
 shot settings-apps --open settings --tap 360,536
-shot settings-app-weather --open settings --tap 360,536 --tap 360,580
+shot settings-app-weather --open settings --tap 360,536 --tap 360,760
 shot settings-wifi --open settings --tap 360,208
 shot settings-wifi-password --open settings --tap 360,208 --tap 360,912 --text nurparol1
 # Ruxsat so'rash oynasi (ruxsat hali berilmagan "disk")

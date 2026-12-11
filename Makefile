@@ -109,10 +109,16 @@ $(OUT)/target/pkg: $(call obj,system/pkg/pkg.c) $(LIBNUR)
 
 TARGETS := $(addprefix $(OUT)/target/,init shell apphost netd wifid pkg)
 
+# Imzolash kaliti, ishonchli mualliflar ro'yxati va sinov ombori sertifikati uchun
+KEY      := out/keys/developer.pem
+NURPKG   := out/host/nurpkg
+REPO_CA  := out/keys/repo-ca.crt
+REPO_CRT := out/keys/repo.crt
+
 # --- initramfs ---
 rootfs: $(OUT)/initramfs.cpio.gz
-$(OUT)/initramfs.cpio.gz: $(TARGETS) scripts/mkrootfs.sh $(wildcard assets/fonts/*)
-	NUR_ARCH=$(ARCH) scripts/mkrootfs.sh
+$(OUT)/initramfs.cpio.gz: $(TARGETS) scripts/mkrootfs.sh $(wildcard assets/fonts/*) $(KEY) $(NURPKG) $(REPO_CA)
+	NUR_ARCH=$(ARCH) NURPKG=$(NURPKG) DEV_KEY=$(KEY) REPO_CA=$(REPO_CA) scripts/mkrootfs.sh
 
 # --- SDK: boshqa ilovalar shu bilan yoziladi (sdk/README.md) ---
 SDK_HDRS := $(addprefix system/ui/,ui.h gfx.h font.h input.h net.h prefs.h notify.h keyboard.h sandbox.h runtime.h sysinfo.h textedit.h)
@@ -125,8 +131,6 @@ sdk: $(LIBNUR) $(MBEDTLS_TA)
 # --- Namuna ilovalar va ombor (do'kon) ---
 EXAMPLES := $(notdir $(wildcard sdk/examples/*))
 REPO     := out/repo/$(ARCH)
-KEY      := out/keys/developer.pem
-NURPKG   := out/host/nurpkg
 
 $(OUT)/apps/%: sdk/examples/%/app.c $(LIBNUR) $(HDRS)
 	@mkdir -p $(dir $@)
@@ -148,9 +152,23 @@ $(REPO)/%.nurpkg: $(OUT)/apps/% sdk/examples/%/manifest $(KEY) $(NURPKG)
 repo: $(addprefix $(REPO)/,$(addsuffix .nurpkg,$(EXAMPLES)))
 	$(NURPKG) index $(REPO)
 
-serve-repo: repo
-	@echo ">> Ombor: http://localhost:8765 (QEMU ichidan: http://10.0.2.2:8765)"
-	python3 -m http.server 8765 --bind 127.0.0.1 --directory out/repo
+# Sinov ombori uchun o'z CA'miz (faqat ishlab chiqish tasvirlari unga ishonadi) va repo.nur.test sertifikati
+$(REPO_CA):
+	@mkdir -p $(dir $@)
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+	  -subj "/CN=Nur OS sinov ombori CA" -keyout out/keys/repo-ca.key -out $@ \
+	  -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null
+
+$(REPO_CRT): $(REPO_CA)
+	openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=repo.nur.test" \
+	  -keyout out/keys/repo.key -out out/keys/repo.csr 2>/dev/null
+	printf 'subjectAltName=DNS:repo.nur.test,DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > out/keys/repo.ext
+	openssl x509 -req -in out/keys/repo.csr -CA $(REPO_CA) -CAkey out/keys/repo-ca.key -CAcreateserial \
+	  -days 825 -sha256 -extfile out/keys/repo.ext -out $@ 2>/dev/null
+
+serve-repo: repo $(REPO_CRT)
+	@echo ">> Ombor: https://repo.nur.test:8765 (QEMU ichida 10.0.2.2, kompyuterda localhost)"
+	python3 tools/serve_repo.py --dir out/repo --port 8765 --cert $(REPO_CRT) --key out/keys/repo.key
 
 # --- Ishga tushirish ---
 run: all

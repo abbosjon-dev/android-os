@@ -6,6 +6,8 @@
  *   pkg info <fayl.nurpkg>      — paket haqida (o'rnatmasdan)
  *
  * O'rnatilgan ilovalar: /data/pkg/<id>/{manifest, app, cert.der, uid}.
+ * Muallif kaliti /system/etc/pkg/trusted ro'yxatida bo'lishi kerak; bo'lmasa faqat
+ * Sozlamalarda "Noma'lum mualliflar" yoqilgan bo'lsa o'rnatiladi (sec_unknown_sources).
  * Oxirgi chiqqan qator — foydalanuvchiga ko'rsatiladigan natija (shell bildirishnomasi).
  */
 #define _GNU_SOURCE
@@ -110,6 +112,12 @@ static int cmd_install(const char *file) {
         goto fail_free;
     }
     if (check_elf(&p) < 0) { snprintf(err, sizeof(err), "ilova fayli bu protsessor uchun emas"); goto fail_free; }
+    char dev[96] = "";
+    int trusted = pkg_trusted(p.pub, p.pub_len, dev, sizeof(dev));
+    if (!trusted && !prefs_get_int(PREF_UNKNOWN_SOURCES, 0)) {
+        snprintf(err, sizeof(err), "muallif nomaʼlum (Sozlamalar → Ilovalar)");
+        goto fail_free;
+    }
 
     char root[512], dir[640], tmp[640], old[640], path[800], buf[8192];
     pkg_dir(root, sizeof(root), NULL);
@@ -170,7 +178,7 @@ static int cmd_install(const char *file) {
     fsync_dir(root);
     char fp[40];
     pkg_fingerprint(p.pub, p.pub_len, fp, sizeof(fp));
-    fprintf(stderr, "pkg: %s %s (uid %d, kalit %s)\n", m.id, m.version, uid, fp);
+    fprintf(stderr, "pkg: %s %s (uid %d, kalit %s, %s)\n", m.id, m.version, uid, fp, trusted ? dev : "nomaʼlum muallif");
     printf("%s %s %s\n", m.name, m.version, update ? "versiyasiga yangilandi" : "oʻrnatildi");
     pkg_free(&p);
     return 0;
@@ -244,13 +252,16 @@ static int cmd_info(const char *file) {
     char fp[40];
     pkg_fingerprint(p.pub, p.pub_len, fp, sizeof(fp));
     printf("%.*s", (int)p.manifest_len, p.manifest);
-    printf("-- ilova: %zu bayt, imzo: to'g'ri, kalit: %s\n", p.app_len, fp);
+    char dev[96];
+    int t = pkg_trusted(p.pub, p.pub_len, dev, sizeof(dev));
+    printf("-- ilova: %zu bayt, imzo: to'g'ri, kalit: %s, muallif: %s\n", p.app_len, fp, t ? dev : "noma'lum (ishonchli ro'yxatda yo'q)");
     pkg_free(&p);
     return 0;
 }
 
 int main(int argc, char **argv) {
     umask(022);
+    prefs_load();
     if (argc == 3 && !strcmp(argv[1], "install")) return cmd_install(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "remove")) return cmd_remove(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "list")) return cmd_list();

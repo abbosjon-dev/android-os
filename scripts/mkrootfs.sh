@@ -32,15 +32,32 @@ if [ -f "$CACERTS" ]; then
 else
   echo "!! $CACERTS topilmadi — HTTPS ishlamaydi (apt install ca-certificates)"
 fi
+# Sinov ombori CA'si (make serve-repo). Haqiqiy chiqarishda: NUR_DEV_CA=0.
+if [ "${NUR_DEV_CA:-1}" = 1 ] && [ -n "${REPO_CA:-}" ] && [ -f "$REPO_CA" ]; then
+  cat "$REPO_CA" >> "$FS/system/etc/security/cacerts.pem"
+fi
+
+# Ishonchli ilova mualliflari (pkg faqat shular imzolagan paketlarni o'rnatadi).
+mkdir -p "$FS/system/etc/pkg"
+{
+  echo "# <ochiq kalit SHA-256> <muallif nomi>"
+  if [ -n "${DEV_KEY:-}" ] && [ -f "$DEV_KEY" ] && [ -x "${NURPKG:-}" ]; then
+    echo "$("$NURPKG" fingerprint "$DEV_KEY") Nur OS namunalari"
+  fi
+  if [ -f "$ROOT/config/pkg-trusted" ]; then grep -v '^#' "$ROOT/config/pkg-trusted" || true; fi
+} > "$FS/system/etc/pkg/trusted"
+
+# Nomlar: sinov ombori QEMU'da kompyuterning o'zida (10.0.2.2)
+printf '127.0.0.1 localhost\n10.0.2.2 repo.nur.test\n' > "$FS/etc/hosts"
 
 cat > "$FS/system/etc/os-release" <<EOF
 NAME="Nur OS"
-VERSION="0.5"
+VERSION="0.6"
 ID=nur
 EOF
 
 # Do'kon uchun ilovalar ombori. Standart: QEMU'dan kompyuterdagi `make serve-repo`.
-echo "${STORE_URL:-http://10.0.2.2:8765}" > "$FS/system/etc/store_url"
+echo "${STORE_URL:-https://repo.nur.test:8765}" > "$FS/system/etc/store_url"
 
 # Debug konsol: busybox (statik) bo'lsa qo'shiladi.
 if [ "$NUR_ARCH" = x86_64 ]; then
