@@ -43,15 +43,30 @@ class QMP:
                     raise RuntimeError(msg["error"])
                 return msg["return"]
 
-    def tap(self, x, y, w, h):
+    def move(self, x, y, w, h):
         ax, ay = int(x * 32767 / (w - 1)), int(y * 32767 / (h - 1))
-        move = [{"type": "abs", "data": {"axis": "x", "value": ax}},
-                {"type": "abs", "data": {"axis": "y", "value": ay}}]
-        self.cmd("input-send-event", events=move)
+        self.cmd("input-send-event", events=[{"type": "abs", "data": {"axis": "x", "value": ax}},
+                                             {"type": "abs", "data": {"axis": "y", "value": ay}}])
+
+    def button(self, down):
+        self.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+
+    def tap(self, x, y, w, h):
+        self.move(x, y, w, h)
         time.sleep(0.1)
-        self.cmd("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+        self.button(True)
         time.sleep(0.15)
-        self.cmd("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+        self.button(False)
+
+    def swipe(self, x0, y0, x1, y1, w, h, steps=12):
+        self.move(x0, y0, w, h)
+        time.sleep(0.1)
+        self.button(True)
+        for i in range(1, steps + 1):
+            time.sleep(0.04)
+            self.move(x0 + (x1 - x0) * i // steps, y0 + (y1 - y0) * i // steps, w, h)
+        time.sleep(0.1)
+        self.button(False)
 
 
 def main():
@@ -59,7 +74,10 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "out", "screenshot.png"))
     ap.add_argument("--wait", type=float, default=float(os.environ.get("BOOT_WAIT", 20)),
                     help="yuklanishni kutish (soniya)")
-    ap.add_argument("--tap", action="append", default=[], help="X,Y — rasmdan oldin bosish")
+    ap.add_argument("--tap", action="append", default=[], dest="actions", type=lambda v: ("tap", v),
+                    help="X,Y — rasmdan oldin bosish")
+    ap.add_argument("--swipe", action="append", dest="actions", type=lambda v: ("swipe", v),
+                    help="X0,Y0,X1,Y1 — barmoq bilan surish")
     ap.add_argument("--after-tap", type=float, default=3.0)
     ap.add_argument("--log", default=os.path.join(ROOT, "out", "serial.log"))
     args = ap.parse_args()
@@ -74,9 +92,12 @@ def main():
     try:
         q = QMP(qmp_path)
         time.sleep(args.wait)
-        for t in args.tap:
-            x, y = map(int, t.split(","))
-            q.tap(x, y, w, h)
+        for kind, val in args.actions:
+            nums = list(map(int, val.split(",")))
+            if kind == "tap":
+                q.tap(*nums, w, h)
+            else:
+                q.swipe(*nums, w, h)
             time.sleep(args.after_tap)
         ppm = os.path.join(tmp, "screen.ppm")
         q.cmd("screendump", filename=ppm)

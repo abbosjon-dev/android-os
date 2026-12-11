@@ -4,6 +4,7 @@
 #   make run        — QEMU oynasida ishga tushirish
 #   make screenshot — ekransiz ishga tushirib, out/screenshot.png olish
 #   make snapshots  — UI'ni kompyuterda (QEMU'siz) render qilib, out/snapshots/ ga yozish
+#   make reset-data — foydalanuvchi ma'lumotlari diskini (out/data.img) tozalash
 
 CC      ?= gcc
 CFLAGS  ?= -O2 -g0
@@ -13,7 +14,7 @@ OUT     := out
 UI_SRC  := $(wildcard system/ui/*.c system/ui/apps/*.c)
 UI_HDR  := $(wildcard system/ui/*.h)
 
-.PHONY: all kernel rootfs run run-serial screenshot snapshots host clean distclean
+.PHONY: all kernel rootfs run run-serial screenshot snapshots host clean distclean reset-data
 
 all: kernel rootfs
 
@@ -56,6 +57,10 @@ $(OUT)/host/shell: $(UI_SRC) $(UI_HDR)
 
 snapshots: $(OUT)/host/shell
 	tools/snapshots.sh
+
+# /data diskini o'chirib, toza holatdan boshlash
+reset-data:
+	rm -f $(OUT)/data.img
 
 clean:
 	rm -rf $(OUT)/target $(OUT)/host $(OUT)/rootfs $(OUT)/initramfs.cpio.gz $(OUT)/snapshots

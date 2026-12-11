@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "prefs.h"
 #include "sysinfo.h"
 
 float ui_scale = 1.0f;
@@ -67,7 +68,78 @@ int ui_pressed(rect_t r) {
 }
 
 int ui_tapped(const event_t *ev, rect_t r) {
-    return ev->type == EV_POINTER_UP && rect_contains(r, ptr.start_x, ptr.start_y) && rect_contains(r, ev->x, ev->y);
+    if (ev->type != EV_POINTER_UP) return 0;
+    /* Barmoq ancha surilgan bo'lsa — bu teginish emas, surish. */
+    int dx = ev->x - ptr.start_x, dy = ev->y - ptr.start_y;
+    if (dx * dx + dy * dy > DP(28) * DP(28)) return 0;
+    return rect_contains(r, ptr.start_x, ptr.start_y) && rect_contains(r, ev->x, ev->y);
+}
+
+void theme_toggle(void) {
+    theme_set(!theme.dark);
+    prefs_set_int("dark_mode", theme.dark);
+}
+
+int ui_animations(void) { return prefs_get_int("animations", 1); }
+void ui_set_animations(int on) { prefs_set_int("animations", on); }
+
+static double mono_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+void scroll_event(scroll_t *sc, const event_t *ev, rect_t area) {
+    sc->view_h = area.h;
+    switch (ev->type) {
+    case EV_POINTER_DOWN:
+        if (!rect_contains(area, ev->x, ev->y)) return;
+        sc->dragging = 1;
+        sc->moved = 0;
+        sc->velocity = 0;
+        sc->last_y = ev->y;
+        sc->last_t = mono_now();
+        break;
+    case EV_POINTER_MOVE:
+        if (!sc->dragging) return;
+        if (abs(ev->y - ptr.start_y) > DP(20)) sc->moved = 1;
+        if (sc->moved) {
+            double t = mono_now(), dt = t - sc->last_t;
+            float d = (float)(sc->last_y - ev->y);
+            sc->offset += d;
+            if (dt > 0) sc->velocity = 0.6f * sc->velocity + 0.4f * (float)(d / dt);
+            sc->last_y = ev->y;
+            sc->last_t = t;
+        }
+        break;
+    case EV_POINTER_UP:
+        sc->dragging = 0;
+        if (mono_now() - sc->last_t > 0.1) sc->velocity = 0;
+        break;
+    default:
+        break;
+    }
+}
+
+int scroll_tick(scroll_t *sc, int content_h) {
+    static double last;
+    double t = mono_now(), dt = last > 0 ? t - last : 0.016;
+    if (dt > 0.05) dt = 0.05;
+    last = t;
+    float max = (float)(content_h - sc->view_h);
+    if (max < 0) max = 0;
+    int moving = 0;
+    if (!sc->dragging && sc->velocity != 0) {
+        sc->offset += sc->velocity * (float)dt;
+        sc->velocity *= 0.94f;
+        if (sc->velocity > -20 && sc->velocity < 20) sc->velocity = 0;
+        moving = 1;
+    }
+    if (!sc->dragging) {
+        if (sc->offset < 0) { sc->offset *= 0.6f; if (sc->offset > -1) sc->offset = 0; else moving = 1; sc->velocity = 0; }
+        if (sc->offset > max) { sc->offset = max + (sc->offset - max) * 0.6f; if (sc->offset - max < 1) sc->offset = max; else moving = 1; sc->velocity = 0; }
+    }
+    return moving || sc->dragging;
 }
 
 void ui_button(surface_t *s, rect_t r, const char *label, uint32_t bg, uint32_t fg, int size) {

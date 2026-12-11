@@ -71,10 +71,25 @@ static void mount_filesystems(void) {
     do_mount("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777");
     do_mount("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777");
     do_mount("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755");
-    /* Hozircha /data xotirada; keyingi bosqichda doimiy diskka ko'chiriladi. */
-    do_mount("tmpfs", "/data", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771");
     /* Android binder IPC (kelajakdagi tizim xizmatlari uchun). */
     do_mount("binder", "/dev/binderfs", "binder", 0, NULL);
+}
+
+/* /data — foydalanuvchi ma'lumotlari. Birinchi virtio diskda (ext4) saqlanadi;
+ * disk bo'lmasa xotiradagi tmpfs ishlatiladi (qayta yuklashda o'chadi). */
+#define DATA_DEV "/dev/vda"
+
+static void mount_data(void) {
+    mkdir("/data", 0771);
+    for (int i = 0; i < 30 && access(DATA_DEV, F_OK) != 0; i++) usleep(100000);
+    if (mount(DATA_DEV, "/data", "ext4", MS_NOSUID | MS_NODEV | MS_NOATIME, NULL) == 0) {
+        klog("/data: %s (ext4) ulandi", DATA_DEV);
+    } else {
+        klog("/data: disk topilmadi (%s) — vaqtinchalik xotira ishlatiladi", strerror(errno));
+        do_mount("tmpfs", "/data", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771");
+    }
+    mkdir("/data/system", 0755);
+    mkdir("/data/notes", 0755);
 }
 
 static void on_signal(int sig) {
@@ -127,6 +142,8 @@ static void shutdown_system(int action) {
     }
     kill(-1, SIGKILL);
     sync();
+    if (umount("/data") < 0) umount2("/data", MNT_DETACH);
+    sync();
     reboot(action == 'r' ? RB_AUTOBOOT : RB_POWER_OFF);
     for (;;) pause();
 }
@@ -138,6 +155,7 @@ int main(void) {
     }
     umask(022);
     mount_filesystems();
+    mount_data();
 
     setenv("PATH", "/system/bin:/bin:/sbin:/usr/bin", 1);
     setenv("HOME", "/data", 1);

@@ -14,6 +14,15 @@ INITRD="$ROOT/out/initramfs.cpio.gz"
 WIDTH="${WIDTH:-720}"
 HEIGHT="${HEIGHT:-1440}"
 MEM="${MEM:-1024}"
+DATA_IMG="${DATA_IMG:-$ROOT/out/data.img}"
+
+# Foydalanuvchi ma'lumotlari uchun disk (/data). Bir marta yaratiladi va saqlanib qoladi.
+# Tozalash uchun: make reset-data
+if [ ! -f "$DATA_IMG" ]; then
+  echo ">> /data diski yaratilmoqda: $DATA_IMG (512 MB, ext4)"
+  truncate -s 512M "$DATA_IMG"
+  mkfs.ext4 -q -F -L nurdata "$DATA_IMG"
+fi
 
 DISPLAY_ARGS=(-display "${QEMU_DISPLAY:-gtk,zoom-to-fit=on}")
 if [ "${1:-}" = "--headless" ]; then
@@ -28,6 +37,7 @@ exec qemu-system-x86_64 \
   -kernel "$KERNEL" -initrd "$INITRD" \
   -append "console=ttyS0 quiet loglevel=3" \
   -vga none \
+  -drive file="$DATA_IMG",if=virtio,format=raw \
   -device virtio-gpu-pci,xres="$WIDTH",yres="$HEIGHT" \
   -device virtio-tablet-pci \
   -device virtio-keyboard-pci \

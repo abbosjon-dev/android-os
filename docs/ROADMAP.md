@@ -9,12 +9,15 @@
 - [x] Avtomatik test vositalari (snapshot, QEMU skrinshot va bosish)
 
 ## 2-bosqich: haqiqiy tizim qatlamlari
+- [x] Doimiy xotira: `/data` diskda (ext4), sozlamalarni saqlash
+- [x] Ekran klaviaturasi (o'zbek lotin)
+- [x] Bildirishnomalar va tezkor sozlamalar paneli (yuqoridan pastga surish)
+- [x] Surish (scroll) va inertsiya
+- [x] Eslatmalar ilovasi (matn kiritish va saqlash namunasi)
 - [ ] DRM/KMS backend (vsync, page flip) — fbdev o'rniga
-- [ ] Doimiy xotira: `/data` diskda (ext4/f2fs), sozlamalarni saqlash
 - [ ] Ilovalarni alohida jarayonlarga ajratish va IPC (binder yoki o'zimizning protokol)
-- [ ] Ekran klaviaturasi (o'zbekcha lotin/kirill)
-- [ ] Bildirishnomalar va tezkor sozlamalar paneli (yuqoridan pastga surish)
-- [ ] Bir nechta barmoq (multi-touch), surish (scroll) va inertsiya
+- [ ] Klaviatura: kirill alifbosi, matn ichida kursorni siljitish, nusxa olish/qo'yish
+- [ ] Bir nechta barmoq (multi-touch)
 
 ## 3-bosqich: tarmoq va ilovalar
 - [ ] Tarmoq: virtio-net, DHCP, DNS; keyin Wi-Fi

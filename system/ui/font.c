@@ -113,11 +113,12 @@ static glyph_t *glyph_get(int f, int size, uint32_t cp) {
     return g;
 }
 
-int text_width(font_weight_t f, int size, const char *s) {
+int text_width_n(font_weight_t f, int size, const char *s, int len) {
     if (!font_ok[f] || !s) return 0;
+    const char *end = s + len;
     float x = 0, sc = font_scale(f, size);
     uint32_t prev = 0;
-    while (*s) {
+    while (s < end && *s) {
         uint32_t cp = utf8_next(&s);
         if (prev) x += stbtt_GetCodepointKernAdvance(&fonts[f], (int)prev, (int)cp) * sc;
         glyph_t *g = glyph_get(f, size, cp);
@@ -127,8 +128,13 @@ int text_width(font_weight_t f, int size, const char *s) {
     return (int)(x + 0.5f);
 }
 
-void text_draw(surface_t *s, font_weight_t f, int size, int x, int y, uint32_t color, const char *str) {
+int text_width(font_weight_t f, int size, const char *s) {
+    return s ? text_width_n(f, size, s, (int)strlen(s)) : 0;
+}
+
+static void draw_n(surface_t *s, font_weight_t f, int size, int x, int y, uint32_t color, const char *str, int len) {
     if (!font_ok[f] || !str) return;
+    const char *end = str + len;
     float sc = font_scale(f, size);
     int ascent, descent, gap;
     stbtt_GetFontVMetrics(&fonts[f], &ascent, &descent, &gap);
@@ -137,7 +143,7 @@ void text_draw(surface_t *s, font_weight_t f, int size, int x, int y, uint32_t c
     int baseline = y + (int)((line_h - font_h) * 0.5f + ascent * sc + 0.5f);
     float pen = (float)x;
     uint32_t prev = 0;
-    while (*str) {
+    while (str < end && *str) {
         uint32_t cp = utf8_next(&str);
         if (prev) pen += stbtt_GetCodepointKernAdvance(&fonts[f], (int)prev, (int)cp) * sc;
         glyph_t *g = glyph_get(f, size, cp);
@@ -146,6 +152,61 @@ void text_draw(surface_t *s, font_weight_t f, int size, int x, int y, uint32_t c
         if (g) pen += g->advance;
         prev = cp;
     }
+}
+
+void text_draw(surface_t *s, font_weight_t f, int size, int x, int y, uint32_t color, const char *str) {
+    if (str) draw_n(s, f, size, x, y, color, str, (int)strlen(str));
+}
+
+/* UTF-8 belgining boshimi (davomi baytlari 10xxxxxx). */
+static int is_cont(char c) { return ((unsigned char)c & 0xC0) == 0x80; }
+
+int text_wrap(surface_t *s, font_weight_t f, int size, rect_t r, int line_h, uint32_t color, const char *str,
+              int max_lines, int *end_x, int *end_y) {
+    int y = r.y, lines = 0, last_w = 0;
+    const char *p = str ? str : "";
+    for (;;) {
+        if (max_lines > 0 && lines >= max_lines) break;
+        /* Joriy paragraf oxiri */
+        const char *nl = strchr(p, '\n');
+        int plen = nl ? (int)(nl - p) : (int)strlen(p);
+        /* Kenglikka sig'adigan eng uzun bo'lak */
+        int fit = plen;
+        if (text_width_n(f, size, p, plen) > r.w) {
+            int last_space = -1, i = 0, best = 0;
+            while (i < plen) {
+                int j = i + 1;
+                while (j < plen && is_cont(p[j])) j++;
+                if (text_width_n(f, size, p, j) > r.w) break;
+                if (p[i] == ' ') last_space = i;
+                best = j;
+                i = j;
+            }
+            if (best == 0) { /* bitta belgi ham sig'masa — baribir bitta belgini chiqaramiz */
+                best = 1;
+                while (best < plen && is_cont(p[best])) best++;
+            }
+            fit = last_space > 0 ? last_space : best;
+        }
+        int draw_len = fit;
+        if (s) draw_n(s, f, size, r.x, y, color, p, draw_len);
+        last_w = text_width_n(f, size, p, draw_len);
+        lines++;
+        if (fit < plen) {
+            p += fit;
+            if (*p == ' ') p++;
+            y += line_h;
+            continue;
+        }
+        if (!nl) break;
+        p = nl + 1;
+        y += line_h;
+        last_w = 0;
+        if (!*p) { lines++; break; }  /* oxirida bo'sh qator */
+    }
+    if (end_x) *end_x = r.x + last_w;
+    if (end_y) *end_y = y;
+    return lines * line_h;
 }
 
 void text_draw_in(surface_t *s, font_weight_t f, int size, rect_t r, text_align_t align, uint32_t color, const char *str) {

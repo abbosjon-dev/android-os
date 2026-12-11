@@ -7,6 +7,9 @@ BIN="$ROOT/out/host/shell"
 DIR="$ROOT/out/snapshots"
 mkdir -p "$DIR"
 export NUR_FONTS="$ROOT/assets/fonts"
+# Har safar toza "disk" (/data o'rniga)
+export NUR_DATA="$DIR/data"
+rm -rf "$NUR_DATA"
 
 shot() { # nom, argumentlar...
   local name="$1"; shift
@@ -17,7 +20,15 @@ shot() { # nom, argumentlar...
 }
 
 shot home
-for app in clock calculator monitor settings about; do shot "$app" --open "$app"; done
-shot settings-dark --open settings --dark
+for app in clock calculator notes monitor settings about; do shot "$app" --open "$app"; done
 # Kalkulyator: 12 × 3 = ni bosish (720x1440 koordinatalarida)
 shot calculator-12x3 --open calculator --tap 101,1056 --tap 268,1056 --tap 602,736 --tap 435,1056 --tap 602,1222
+# Eslatma: + tugmasi, matn yozish (klaviatura ochiq)
+shot notes-edit --open notes --tap 646,120 --text $'Xarid roʻyxati\nNon, sut, tuxum va olma. Ertaga ertalab bozorga borish kerak.'
+# Yozib, "‹ Eslatmalar" bilan saqlash; so'ng ro'yxat (diskdan o'qiladi)
+"$BIN" --snapshot /dev/null --open notes --tap 646,120 --text $'Xarid roʻyxati\nNon, sut, tuxum va olma.' --tap 142,104 >/dev/null
+"$BIN" --snapshot /dev/null --open notes --tap 646,120 --text $'Gʻoyalar\nOS uchun yangi ilovalar: ob-havo, kalendar.' --tap 142,104 >/dev/null
+shot notes-list --open notes
+shot settings-dark --open settings --tap 360,216
+shot panel --notify "Eslatma saqlandi" --panel
+shot home-dark --notify "Yangi eslatma saqlandi"

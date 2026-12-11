@@ -8,21 +8,25 @@ Android framework ham, Google xizmatlari ham yo'q.
 
 <p>
 <img src="docs/images/home.png" width="200">
-<img src="docs/images/settings.png" width="200">
-<img src="docs/images/calculator.png" width="200">
-<img src="docs/images/monitor.png" width="200">
+<img src="docs/images/notes-keyboard.png" width="200">
+<img src="docs/images/panel.png" width="200">
+<img src="docs/images/monitor-dark.png" width="200">
 </p>
 
 *(Rasmlar QEMU emulyatorida, Android Common Kernel 6.12 ustida ishlayotgan tizimdan olingan.)*
 
-## Hozir nima bor (1-bosqich)
+## Hozir nima bor (v0.2)
 
 | Qism | Tavsif |
 |---|---|
 | **Kernel** | Android Common Kernel `android16-6.12`, QEMU uchun sozlangan (virtio-gpu, virtio-input, binder) |
 | **init** | O'zimizning PID 1: fayl tizimlarini ulaydi, xizmatlarni ishga tushiradi va yiqilsa qayta ishga tushiradi, qayta yuklash va o'chirishni bajaradi |
 | **shell** | O'zimizning grafik qobiq: 2D renderer (anti-aliasing, gradient, soya), Inter shrifti, sensorli ekran, animatsiyalar |
-| **Ilovalar** | Soat (va sekundomer), Kalkulyator, Monitor (CPU, xotira, jarayonlar), Sozlamalar (tungi rejim, qurilma ma'lumoti, o'chirish), Haqida |
+| **Doimiy xotira** | `/data` alohida diskda (ext4). Sozlamalar va eslatmalar qayta yuklashdan keyin ham saqlanib qoladi |
+| **Ekran klaviaturasi** | O'zbek lotin alifbosi (`oʻ`, `gʻ` tugmalari bilan), katta harf, raqam/belgilar sahifasi |
+| **Tezkor panel** | Yuqoridan pastga surilganda ochiladi: tungi rejim, animatsiyalar, bildirishnomalar |
+| **Bildirishnomalar** | Ekran tepasida qisqa banner va paneldagi ro'yxat |
+| **Ilovalar** | Soat (sekundomer bilan), Kalkulyator, Eslatmalar, Monitor (CPU, xotira, jarayonlar), Sozlamalar, Haqida |
 
 ## Tez boshlash
 
@@ -36,7 +40,11 @@ make          # kernel (bir marta, 5–20 daqiqa) va rootfs
 make run      # QEMU oynasida ishga tushirish
 ```
 
-**Boshqarish:** sichqoncha — barmoq. `Esc` yoki pastdagi chiziqqa bosish (yoki pastdan yuqoriga surish) — bosh ekranga qaytish.
+**Boshqarish:** sichqoncha barmoq o'rnida ishlaydi.
+- Pastdagi chiziqqa bosish, pastdan yuqoriga surish yoki `Esc` — bosh ekranga qaytish.
+- Ekranning eng tepasidan pastga surish — tezkor panel.
+- Kompyuter klaviaturasida ham yozish mumkin (Eslatmalarda).
+
 Seriya konsolda (terminalda) debug uchun `busybox sh` ochiladi.
 
 Boshqa buyruqlar:
@@ -46,7 +54,8 @@ Boshqa buyruqlar:
 | `make snapshots` | UI'ni QEMU'siz render qiladi va `out/snapshots/*.png` ga yozadi. Dizaynni tez tekshirish uchun |
 | `make screenshot` | Tizimni ekransiz yuklaydi va `out/screenshot.png` ni oladi |
 | `make run-serial` | Faqat seriya konsol bilan ishga tushirish |
-| `tools/qemu_shot.py --tap X,Y` | Ekranga bosishni simulyatsiya qilib, rasm olish (avtomatik test) |
+| `tools/qemu_shot.py --tap X,Y --swipe X0,Y0,X1,Y1` | Bosish va surishni simulyatsiya qilib, rasm olish (avtomatik test) |
+| `make reset-data` | `/data` diskini (`out/data.img`) o'chirib, toza holatdan boshlash |
 
 ## Tuzilma
 
@@ -58,7 +67,10 @@ system/ui/            grafik qobiq
   font.c              matn (stb_truetype + glif keshi)
   display.c           ekran chiqishi (/dev/fb0)
   input.c             kiritish (evdev: sensor, sichqoncha, klaviatura)
-  main.c              bosh ekran, oynalar, animatsiyalar, hodisalar sikli
+  keyboard.c          ekran klaviaturasi
+  prefs.c             doimiy sozlamalar (/data/system/settings.conf)
+  notify.c            bildirishnomalar
+  main.c              bosh ekran, oynalar, tezkor panel, animatsiyalar, hodisalar sikli
   apps/               ichki ilovalar
 scripts/              kernel, rootfs, QEMU skriptlari
 tools/                test va skrinshot vositalari

@@ -7,12 +7,15 @@ typedef enum {
     EV_POINTER_MOVE,
     EV_POINTER_UP,
     EV_KEY_PRESS,
+    EV_KEY_RELEASE,
+    EV_TEXT,    /* matn kiritildi (ekran yoki jismoniy klaviaturadan) */
 } event_type_t;
 
 typedef struct {
     event_type_t type;
     int x, y;   /* ekran koordinatalari (pointer hodisalari uchun) */
-    int key;    /* Linux KEY_* kodi (EV_KEY_PRESS uchun) */
+    int key;    /* Linux KEY_* kodi (EV_KEY_PRESS/RELEASE uchun) */
+    char text[8]; /* UTF-8 matn (EV_TEXT uchun) */
 } event_t;
 
 #define INPUT_MAX_DEVICES 16

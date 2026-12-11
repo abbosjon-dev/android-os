@@ -99,6 +99,7 @@ static int push(event_t *out, int n, int max, event_type_t t, int key) {
     out[n].x = cur_x;
     out[n].y = cur_y;
     out[n].key = key;
+    out[n].text[0] = 0;
     return n + 1;
 }
 
@@ -128,6 +129,8 @@ int input_read(event_t *out, int max) {
                         else if (e->value == 0 && d->down) { d->down = 0; d->pending_up = 1; }
                     } else if (e->value == 1 || e->value == 2) {
                         n = push(out, n, max, EV_KEY_PRESS, e->code);
+                    } else if (e->value == 0) {
+                        n = push(out, n, max, EV_KEY_RELEASE, e->code);
                     }
                     break;
                 case EV_SYN:

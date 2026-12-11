@@ -7,7 +7,7 @@
 #include "input.h"
 
 #define OS_NAME     "Nur OS"
-#define OS_VERSION  "0.1 (1-bosqich)"
+#define OS_VERSION  "0.2"
 
 /* ---- O'lcham: dizayn 720 piksel kenglik uchun chizilgan ---- */
 extern float ui_scale;
@@ -20,6 +20,11 @@ typedef struct {
 } theme_t;
 extern theme_t theme;
 void theme_set(int dark);
+/* Mavzuni almashtirib, sozlamaga saqlaydi. */
+void theme_toggle(void);
+/* Animatsiyalar yoqilganmi (sozlama). */
+int ui_animations(void);
+void ui_set_animations(int on);
 
 /* ---- Bosish holati (tugmalarni "bosilgan" ko'rsatish uchun) ---- */
 typedef struct {
@@ -33,6 +38,18 @@ void ptr_update(const event_t *ev);
 int ui_pressed(rect_t r);
 /* Hodisa r ichidagi "teginish" (bosish va qo'yib yuborish r ichida). */
 int ui_tapped(const event_t *ev, rect_t r);
+
+/* ---- Aylantirish (scroll) — barmoq bilan surish va inertsiya ---- */
+typedef struct {
+    float offset, velocity;
+    int view_h;
+    int dragging, moved;
+    int last_y;
+    double last_t;
+} scroll_t;
+void scroll_event(scroll_t *sc, const event_t *ev, rect_t area);
+/* Inertsiya va chegaralarni qo'llaydi; harakatda bo'lsa 1 qaytaradi. */
+int scroll_tick(scroll_t *sc, int content_h);
 
 /* ---- Vidjetlar ---- */
 void ui_button(surface_t *s, rect_t r, const char *label, uint32_t bg, uint32_t fg, int font_size);
@@ -49,14 +66,16 @@ typedef struct app {
     uint32_t c1, c2;                       /* ikonka gradienti */
     void (*icon)(surface_t *s, rect_t r);  /* ikonka rasmi */
     void (*open)(void);
+    void (*close)(void);                   /* bosh ekranga qaytishda (ixtiyoriy) */
     void (*draw)(surface_t *s, rect_t r);
     void (*event)(const event_t *ev, rect_t r);
     int (*tick)(void);                     /* 1 qaytarsa — qayta chizish kerak */
+    int (*wants_keyboard)(void);           /* ekran klaviaturasi kerakmi (ixtiyoriy) */
 } app_t;
 
 void ui_app_icon(surface_t *s, const app_t *a, rect_t r);
 
-extern const app_t app_settings, app_clock, app_calculator, app_monitor, app_about;
+extern const app_t app_settings, app_clock, app_calculator, app_monitor, app_about, app_notes;
 
 /* Tizimga buyruq (init'ga signal). */
 void ui_request_reboot(void);

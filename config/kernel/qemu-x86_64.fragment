@@ -15,6 +15,11 @@ CONFIG_VIRTIO_INPUT=y
 CONFIG_VIRTIO_CONSOLE=y
 CONFIG_HW_RANDOM_VIRTIO=y
 
+# --- Disk: /data uchun (virtio-blk + ext4) ---
+CONFIG_BLK_DEV=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_EXT4_FS=y
+
 # --- Grafika: DRM + fbdev emulyatsiyasi (UI /dev/fb0 orqali chizadi) ---
 CONFIG_DRM=y
 CONFIG_DRM_VIRTIO_GPU=y
