@@ -90,7 +90,7 @@ static void mount_data(void) {
         do_mount("tmpfs", "/data", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771");
     }
     mkdir("/data/system", 0755);
-    mkdir("/data/notes", 0755);
+    mkdir("/data/app", 0711);  /* ilovalarning shaxsiy papkalari (shell yaratadi) */
 }
 
 static void on_signal(int sig) {

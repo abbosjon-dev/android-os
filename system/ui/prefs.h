@@ -7,6 +7,9 @@ const char *data_dir(void);
 /* data_dir() ichida yo'l yasaydi, kerakli papkalarni yaratadi. */
 void data_path(char *buf, int len, const char *rel);
 void mkdirs(const char *path);
+/* Ilovaning shaxsiy papkasidagi yo'l: $NUR_APP_DATA/<rel> (sandbox'da /data/app/<id>),
+ * aks holda data_dir()/app/<id>/<rel>. Kerakli papkalarni yaratadi. */
+void app_data_path(const char *app_id, char *buf, int len, const char *rel);
 
 void prefs_load(void);
 int prefs_get_int(const char *key, int def);

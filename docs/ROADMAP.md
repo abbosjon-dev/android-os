@@ -22,8 +22,10 @@
 ## 3-bosqich: tarmoq va ilovalar
 - [x] Tarmoq: virtio-net, DHCP, DNS, HTTP/1.1
 - [x] Ob-havo va Tarmoq ilovalari
-- [ ] HTTPS (TLS), Wi-Fi
-- [ ] Ilovalar uchun xavfsizlik: alohida foydalanuvchi (uid), seccomp, ruxsatlar
+- [x] HTTPS (TLS 1.3/1.2, sertifikat tekshiruvi)
+- [x] Ilovalar uchun xavfsizlik: alohida foydalanuvchi (uid), seccomp, ruxsatlar (Internet, Tizim)
+- [ ] Ruxsatni foydalanuvchidan so'rash (dialog) va o'chirib qo'yish
+- [ ] Wi-Fi
 - [ ] Ilovalar formati va o'rnatuvchi (paket menejeri)
 - [ ] Ilova SDK: ilovalarni qanday tilda yozish (C / Rust / skript tili)
 - [ ] Brauzer yoki WebView (masalan, WebKit asosida)

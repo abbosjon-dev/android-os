@@ -7,10 +7,10 @@
 #include "../net.h"
 #include "../ui.h"
 
-#define CHECK_URL "http://wttr.in/?format=%l"
+#define CHECK_URL "https://wttr.in/?format=%l"
 
 static fetch_t check;
-static char result[128];
+static char result[192];
 static int result_ok = -1;  /* -1 — tekshirilmagan */
 static time_t last_state;
 static net_state_t st;
@@ -43,7 +43,7 @@ static layout_t layout(rect_t c) {
     l.status = rect_make(x, c.y + DP(112), w, DP(150));
     l.info = rect_make(x, l.status.y + l.status.h + DP(56), w, 6 * DP(76));
     l.btn = rect_make(x, l.info.y + l.info.h + DP(32), w, DP(92));
-    l.res = rect_make(x, l.btn.y + l.btn.h + DP(20), w, DP(110));
+    l.res = rect_make(x, l.btn.y + l.btn.h + DP(20), w, DP(146));
     return l;
 }
 
@@ -81,8 +81,11 @@ static void draw(surface_t *s, rect_t c) {
     if (result_ok >= 0) {
         gfx_fill_rrect(s, l.res, DP(24), theme.surface);
         gfx_fill_circle(s, l.res.x + DP(44), l.res.y + l.res.h / 2.0f, DP(12), result_ok ? RGB(52, 199, 89) : theme.danger);
-        text_wrap(s, FONT_REGULAR, DP(25), rect_make(l.res.x + DP(76), l.res.y + DP(18), l.res.w - DP(96), l.res.h),
-                  DP(36), theme.text, result, 2, NULL, NULL);
+        /* Matnni avval o'lchab, kartochka markaziga joylaymiz. */
+        rect_t tr = rect_make(l.res.x + DP(76), l.res.y, l.res.w - DP(96), l.res.h);
+        int th = text_wrap(NULL, FONT_REGULAR, DP(25), tr, DP(36), theme.text, result, 3, NULL, NULL) - DP(36) + DP(25);
+        tr.y += (l.res.h - th) / 2 - DP(4);
+        text_wrap(s, FONT_REGULAR, DP(25), tr, DP(36), theme.text, result, 3, NULL, NULL);
     }
 }
 
@@ -98,7 +101,14 @@ static int tick(void) {
     if (fetch_poll(&check)) {
         if (check.status == 200) {
             result_ok = 1;
-            snprintf(result, sizeof(result), "Internet bor · javob %ld ms", check.elapsed_ms);
+            if (check.info.secure) {
+                const char *v = check.info.tls;
+                if (strncmp(v, "TLSv", 4) == 0) v += 4;
+                snprintf(result, sizeof(result), "Internet bor · javob %ld ms. Xavfsiz ulanish (TLS %.12s), sertifikat tasdiqlandi",
+                         check.elapsed_ms, v);
+            } else {
+                snprintf(result, sizeof(result), "Internet bor · javob %ld ms", check.elapsed_ms);
+            }
         } else {
             result_ok = 0;
             if (check.status > 0) snprintf(result, sizeof(result), "Server xatosi: HTTP %d", check.status);
@@ -113,4 +123,5 @@ const app_t app_network = {
     .id = "network", .title = "Tarmoq",
     .c1 = RGB(60, 200, 220), .c2 = RGB(20, 140, 190),
     .icon = icon, .open = open_app, .draw = draw, .event = event, .tick = tick,
+    .perms = PERM_INTERNET,
 };

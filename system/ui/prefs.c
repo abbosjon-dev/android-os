@@ -39,6 +39,18 @@ void data_path(char *buf, int len, const char *rel) {
     if (slash) { *slash = 0; mkdirs(dir); }
 }
 
+void app_data_path(const char *app_id, char *buf, int len, const char *rel) {
+    const char *d = getenv("NUR_APP_DATA");
+    if (d && *d) {
+        snprintf(buf, (size_t)len, "%s/%s", d, rel);
+        mkdirs(d);
+    } else {
+        char r[256];
+        snprintf(r, sizeof(r), "app/%s/%s", app_id, rel);
+        data_path(buf, len, r);
+    }
+}
+
 int write_file_atomic(const char *path, const char *data, int len) {
     char tmp[600];
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);

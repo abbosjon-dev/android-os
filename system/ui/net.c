@@ -1,5 +1,7 @@
-/* Nur OS — tarmoq mijozi: DNS (RFC 1035) va HTTP/1.0. */
+/* Nur OS — tarmoq mijozi: DNS (RFC 1035), HTTP/1.1 va HTTPS (mbedTLS). */
+#define _GNU_SOURCE
 #include "net.h"
+#include "ui.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -12,7 +14,17 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <time.h>
+#include <strings.h>
 #include <unistd.h>
+
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/net_sockets.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/x509_crt.h>
+#include <psa/crypto.h>
+
+#define NUR_NET_VERSION OS_VERSION
 
 #define STATE_FILE "/run/net/state"
 
@@ -80,6 +92,7 @@ static int skip_name(const unsigned char *p, int off, int len) {
 int dns_resolve(const char *host, char *ip_out, int len) {
     struct in_addr a;
     if (inet_pton(AF_INET, host, &a) == 1) { snprintf(ip_out, (size_t)len, "%s", host); return 0; }
+    if (strcmp(host, "localhost") == 0) { snprintf(ip_out, (size_t)len, "127.0.0.1"); return 0; }
     char server[16];
     if (dns_server(server, sizeof(server)) < 0) return -1;
 
@@ -156,17 +169,12 @@ static int connect_timeout(const char *ip, int port, int timeout_ms) {
     return s;
 }
 
+static int header_value(const char *headers, const char *name, char *out, int out_len);
+
 /* Sarlavhada "nom: ...qiymat..." bormi (katta-kichik harfsiz). */
 static int header_has(const char *headers, const char *name, const char *value) {
-    char low[4096];
-    int i;
-    for (i = 0; headers[i] && i < (int)sizeof(low) - 1; i++) low[i] = (char)tolower((unsigned char)headers[i]);
-    low[i] = 0;
-    char *h = strstr(low, name);
-    if (!h) return 0;
-    char *eol = strstr(h, "\r\n");
-    char *v = strstr(h, value);
-    return v && (!eol || v < eol);
+    char v[256];
+    return header_value(headers, name, v, sizeof(v)) && strcasestr(v, value) != NULL;
 }
 
 /* "Transfer-Encoding: chunked" tanasini oddiy matnga aylantiradi. */
@@ -190,15 +198,199 @@ static void dechunk(const char *in, char *out, int out_len) {
     out[o] = 0;
 }
 
-int http_get(const char *url, char *body, int body_len, int timeout_ms, char *err, int err_len) {
-    char host[128], path[256] = "/";
-    int port = 80;
-    body[0] = 0;
-    if (strncmp(url, "http://", 7) != 0) { snprintf(err, (size_t)err_len, "faqat http:// qo'llab-quvvatlanadi"); return -1; }
-    const char *h = url + 7, *slash = strchr(h, '/');
-    int hl = slash ? (int)(slash - h) : (int)strlen(h);
+/* ---------------- Ulanish: oddiy TCP yoki TLS ---------------- */
+
+typedef struct {
+    int fd;
+    int tls;
+    long deadline;
+    mbedtls_ssl_context ssl;
+    mbedtls_ssl_config conf;
+} conn_t;
+
+/* Ildiz sertifikatlar (CA) va tasodifiy sonlar generatori — bir marta yuklanadi. */
+static mbedtls_x509_crt g_ca;
+static mbedtls_entropy_context g_entropy;
+static mbedtls_ctr_drbg_context g_drbg;
+static int g_tls_ok;
+static int g_ca_count;
+static pthread_once_t g_tls_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t g_drbg_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void tls_global_init(void) {
+    if (psa_crypto_init() != PSA_SUCCESS) return;
+    mbedtls_x509_crt_init(&g_ca);
+    mbedtls_entropy_init(&g_entropy);
+    mbedtls_ctr_drbg_init(&g_drbg);
+    if (mbedtls_ctr_drbg_seed(&g_drbg, mbedtls_entropy_func, &g_entropy,
+                              (const unsigned char *)"nur-os", 6) != 0) return;
+    const char *paths[] = { getenv("NUR_CACERTS"), "/system/etc/security/cacerts.pem",
+                            "/etc/ssl/certs/ca-certificates.crt", NULL };
+    for (int i = 0; i < 3; i++) {
+        if (!paths[i]) continue;
+        /* Musbat natija — ba'zi sertifikatlar o'qilmadi, qolganlari yaroqli. */
+        if (mbedtls_x509_crt_parse_file(&g_ca, paths[i]) >= 0) break;
+    }
+    for (mbedtls_x509_crt *c = &g_ca; c && c->raw.len; c = c->next) g_ca_count++;
+    g_tls_ok = g_ca_count > 0;
+}
+
+int tls_ca_count(void) {
+    pthread_once(&g_tls_once, tls_global_init);
+    return g_ca_count;
+}
+
+/* Thread-safe RNG (bir nechta fon so'rovlari bir vaqtda bo'lishi mumkin). */
+static int drbg_random(void *p, unsigned char *out, size_t len) {
+    pthread_mutex_lock(&g_drbg_lock);
+    int r = mbedtls_ctr_drbg_random(p, out, len);
+    pthread_mutex_unlock(&g_drbg_lock);
+    return r;
+}
+
+static int wait_fd(conn_t *c, short ev) {
+    long left = c->deadline - now_ms();
+    if (left <= 0) return 0;
+    struct pollfd pf = { .fd = c->fd, .events = ev };
+    return poll(&pf, 1, (int)left) > 0;
+}
+
+static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
+    conn_t *c = ctx;
+    ssize_t n = send(c->fd, buf, len, MSG_NOSIGNAL);
+    if (n >= 0) return (int)n;
+    if (errno == EAGAIN || errno == EINTR) return MBEDTLS_ERR_SSL_WANT_WRITE;
+    return MBEDTLS_ERR_NET_SEND_FAILED;
+}
+
+static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
+    conn_t *c = ctx;
+    ssize_t n = recv(c->fd, buf, len, 0);
+    if (n >= 0) return (int)n;
+    if (errno == EAGAIN || errno == EINTR) return MBEDTLS_ERR_SSL_WANT_READ;
+    return MBEDTLS_ERR_NET_RECV_FAILED;
+}
+
+/* TLS qo'l berib ko'rishish (handshake) va sertifikatni tekshirish. */
+static int conn_tls_start(conn_t *c, const char *host, char *err, int err_len) {
+    pthread_once(&g_tls_once, tls_global_init);
+    if (!g_tls_ok) { snprintf(err, (size_t)err_len, "TLS: ildiz sertifikatlar topilmadi"); return -1; }
+    mbedtls_ssl_init(&c->ssl);
+    mbedtls_ssl_config_init(&c->conf);
+    c->tls = 1;
+    if (mbedtls_ssl_config_defaults(&c->conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
+                                    MBEDTLS_SSL_PRESET_DEFAULT) != 0) {
+        snprintf(err, (size_t)err_len, "TLS sozlanmadi");
+        return -1;
+    }
+    mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+    mbedtls_ssl_conf_ca_chain(&c->conf, &g_ca, NULL);
+    mbedtls_ssl_conf_rng(&c->conf, drbg_random, &g_drbg);
+    if (mbedtls_ssl_setup(&c->ssl, &c->conf) != 0 || mbedtls_ssl_set_hostname(&c->ssl, host) != 0) {
+        snprintf(err, (size_t)err_len, "TLS sozlanmadi");
+        return -1;
+    }
+    mbedtls_ssl_set_bio(&c->ssl, c, bio_send, bio_recv, NULL);
+    for (;;) {
+        int r = mbedtls_ssl_handshake(&c->ssl);
+        if (r == 0) break;
+        if (r == MBEDTLS_ERR_SSL_WANT_READ && wait_fd(c, POLLIN)) continue;
+        if (r == MBEDTLS_ERR_SSL_WANT_WRITE && wait_fd(c, POLLOUT)) continue;
+        uint32_t flags = mbedtls_ssl_get_verify_result(&c->ssl);
+        if (r == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED && flags) {
+            if (flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) snprintf(err, (size_t)err_len, "sertifikatga ishonib bo'lmaydi");
+            else if (flags & MBEDTLS_X509_BADCERT_EXPIRED) snprintf(err, (size_t)err_len, "sertifikat muddati o'tgan");
+            else if (flags & MBEDTLS_X509_BADCERT_FUTURE) snprintf(err, (size_t)err_len, "sertifikat hali kuchga kirmagan (soat noto'g'rimi?)");
+            else if (flags & MBEDTLS_X509_BADCERT_CN_MISMATCH) snprintf(err, (size_t)err_len, "sertifikat boshqa sayt uchun");
+            else snprintf(err, (size_t)err_len, "sertifikat tasdiqlanmadi");
+        } else if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            snprintf(err, (size_t)err_len, "TLS: vaqt tugadi");
+        } else {
+            snprintf(err, (size_t)err_len, "TLS xatosi -0x%04x", (unsigned)-r);
+        }
+        return -1;
+    }
+    return 0;
+}
+
+static int conn_write(conn_t *c, const char *buf, int len) {
+    int off = 0;
+    while (off < len) {
+        int n;
+        if (c->tls) {
+            n = mbedtls_ssl_write(&c->ssl, (const unsigned char *)buf + off, (size_t)(len - off));
+            if (n == MBEDTLS_ERR_SSL_WANT_WRITE && wait_fd(c, POLLOUT)) continue;
+            if (n == MBEDTLS_ERR_SSL_WANT_READ && wait_fd(c, POLLIN)) continue;
+        } else {
+            n = (int)send(c->fd, buf + off, (size_t)(len - off), MSG_NOSIGNAL);
+            if (n < 0 && errno == EAGAIN && wait_fd(c, POLLOUT)) continue;
+        }
+        if (n <= 0) return -1;
+        off += n;
+    }
+    return off;
+}
+
+/* 0 — ulanish yopildi, <0 — xato yoki vaqt tugadi. */
+static int conn_read(conn_t *c, char *buf, int len) {
+    for (;;) {
+        int n;
+        if (c->tls) {
+            n = mbedtls_ssl_read(&c->ssl, (unsigned char *)buf, (size_t)len);
+            if (n == MBEDTLS_ERR_SSL_WANT_READ && wait_fd(c, POLLIN)) continue;
+            if (n == MBEDTLS_ERR_SSL_WANT_WRITE && wait_fd(c, POLLOUT)) continue;
+            /* TLS 1.3: server yangi sessiya chiptasini yuborishi mumkin — e'tiborsiz qoldiramiz. */
+            if (n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
+            if (n == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) return 0;
+        } else {
+            n = (int)recv(c->fd, buf, (size_t)len, 0);
+            if (n < 0 && errno == EAGAIN && wait_fd(c, POLLIN)) continue;
+        }
+        return n;
+    }
+}
+
+static void conn_close(conn_t *c) {
+    if (c->tls) {
+        mbedtls_ssl_close_notify(&c->ssl);
+        mbedtls_ssl_free(&c->ssl);
+        mbedtls_ssl_config_free(&c->conf);
+    }
+    if (c->fd >= 0) close(c->fd);
+    c->fd = -1;
+}
+
+/* ---------------- HTTP ---------------- */
+
+/* "Location: ..." sarlavhasining qiymati. */
+static int header_value(const char *headers, const char *name, char *out, int out_len) {
+    size_t nl = strlen(name);
+    for (const char *p = headers; p && *p; ) {
+        if (strncasecmp(p, name, nl) == 0 && p[nl] == ':') {
+            p += nl + 1;
+            while (*p == ' ') p++;
+            int i = 0;
+            while (p[i] && p[i] != '\r' && p[i] != '\n' && i < out_len - 1) { out[i] = p[i]; i++; }
+            out[i] = 0;
+            return 1;
+        }
+        p = strstr(p, "\r\n");
+        if (p) p += 2;
+    }
+    return 0;
+}
+
+static int http_once(const char *url, char *body, int body_len, int timeout_ms, char *err, int err_len,
+                     char *location, int loc_len, http_info_t *info) {
+    char host[128], path[384] = "/";
+    int tls, port;
+    if (strncmp(url, "https://", 8) == 0) { tls = 1; port = 443; url += 8; }
+    else if (strncmp(url, "http://", 7) == 0) { tls = 0; port = 80; url += 7; }
+    else { snprintf(err, (size_t)err_len, "faqat http:// va https://"); return -1; }
+    const char *slash = strchr(url, '/');
+    int hl = slash ? (int)(slash - url) : (int)strlen(url);
     if (hl <= 0 || hl >= (int)sizeof(host)) { snprintf(err, (size_t)err_len, "noto'g'ri manzil"); return -1; }
-    memcpy(host, h, (size_t)hl);
+    memcpy(host, url, (size_t)hl);
     host[hl] = 0;
     if (slash) snprintf(path, sizeof(path), "%s", slash);
     char *colon = strchr(host, ':');
@@ -206,31 +398,35 @@ int http_get(const char *url, char *body, int body_len, int timeout_ms, char *er
 
     char ip[16];
     if (dns_resolve(host, ip, sizeof(ip)) < 0) { snprintf(err, (size_t)err_len, "DNS: %s topilmadi", host); return -2; }
-    int s = connect_timeout(ip, port, timeout_ms);
-    if (s < 0) { snprintf(err, (size_t)err_len, "ulanib bo'lmadi: %s", strerror(errno)); return -3; }
+    conn_t c = { .fd = connect_timeout(ip, port, timeout_ms), .deadline = now_ms() + timeout_ms };
+    if (c.fd < 0) { snprintf(err, (size_t)err_len, "ulanib bo'lmadi: %s", strerror(errno)); return -3; }
+    if (tls) {
+        if (conn_tls_start(&c, host, err, err_len) < 0) { conn_close(&c); return -8; }
+        if (info) {
+            info->secure = 1;
+            snprintf(info->tls, sizeof(info->tls), "%s", mbedtls_ssl_get_version(&c.ssl));
+            snprintf(info->cipher, sizeof(info->cipher), "%s", mbedtls_ssl_get_ciphersuite(&c.ssl));
+        }
+    }
 
-    char req[512];
+    char req[640];
     int rl = snprintf(req, sizeof(req),
-                      "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: NurOS/0.3\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-                      path, host);
-    if (send(s, req, (size_t)rl, MSG_NOSIGNAL) != rl) {
-        close(s);
+                      "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: NurOS/" NUR_NET_VERSION
+                      "\r\nAccept: */*\r\nConnection: close\r\n\r\n", path, host);
+    if (conn_write(&c, req, rl) != rl) {
+        conn_close(&c);
         snprintf(err, (size_t)err_len, "so'rov yuborilmadi");
         return -4;
     }
-    char *resp = malloc(65536);
+    const int cap = 256 * 1024;
+    char *resp = malloc((size_t)cap);
     int total = 0;
-    long deadline = now_ms() + timeout_ms;
-    while (resp && total < 65535) {
-        long left = deadline - now_ms();
-        if (left <= 0) break;
-        struct pollfd pf = { .fd = s, .events = POLLIN };
-        if (poll(&pf, 1, (int)left) <= 0) break;
-        ssize_t n = recv(s, resp + total, (size_t)(65535 - total), 0);
+    while (resp && total < cap - 1) {
+        int n = conn_read(&c, resp + total, cap - 1 - total);
         if (n <= 0) break;
-        total += (int)n;
+        total += n;
     }
-    close(s);
+    conn_close(&c);
     if (!resp || total == 0) { free(resp); snprintf(err, (size_t)err_len, "javob kelmadi"); return -5; }
     resp[total] = 0;
     int status = 0;
@@ -238,6 +434,7 @@ int http_get(const char *url, char *body, int body_len, int timeout_ms, char *er
     char *b = strstr(resp, "\r\n\r\n");
     if (b) {
         *b = 0;
+        if (location) header_value(resp, "location", location, loc_len);
         if (header_has(resp, "transfer-encoding", "chunked")) dechunk(b + 4, body, body_len);
         else snprintf(body, (size_t)body_len, "%s", b + 4);
     }
@@ -245,6 +442,38 @@ int http_get(const char *url, char *body, int body_len, int timeout_ms, char *er
     if (status == 0) { snprintf(err, (size_t)err_len, "noto'g'ri javob"); return -6; }
     err[0] = 0;
     return status;
+}
+
+int http_get_ex(const char *url, char *body, int body_len, int timeout_ms, char *err, int err_len,
+                http_info_t *info) {
+    char cur[384], loc[384];
+    snprintf(cur, sizeof(cur), "%s", url);
+    body[0] = 0;
+    if (info) memset(info, 0, sizeof(*info));
+    for (int hop = 0; hop < 4; hop++) {
+        loc[0] = 0;
+        if (info) info->secure = 0;
+        int st = http_once(cur, body, body_len, timeout_ms, err, err_len, loc, sizeof(loc), info);
+        if (st < 0 || st < 300 || st >= 400 || st == 304 || !loc[0]) return st;
+        /* Yo'naltirish (redirect): nisbiy yo'l bo'lsa, xostni saqlaymiz. */
+        if (loc[0] == '/') {
+            char base[384];
+            snprintf(base, sizeof(base), "%s", cur);
+            char *p = strstr(base, "://");
+            char *sl = p ? strchr(p + 3, '/') : NULL;
+            if (sl) *sl = 0;
+            snprintf(cur, sizeof(cur), "%.*s%.*s", 190, base, 190, loc);
+        } else {
+            snprintf(cur, sizeof(cur), "%s", loc);
+        }
+        if (info) snprintf(info->final_url, sizeof(info->final_url), "%s", cur);
+    }
+    snprintf(err, (size_t)err_len, "juda ko'p yo'naltirish");
+    return -9;
+}
+
+int http_get(const char *url, char *body, int body_len, int timeout_ms, char *err, int err_len) {
+    return http_get_ex(url, body, body_len, timeout_ms, err, err_len, NULL);
 }
 
 /* ---------------- Fon so'rovi ---------------- */
@@ -256,8 +485,10 @@ static void *fetch_thread(void *arg) {
     snprintf(url, sizeof(url), "%s", f->url);
     pthread_mutex_unlock(&f->lock);
     long t0 = now_ms();
-    int st = http_get(url, body, sizeof(body), 8000, err, sizeof(err));
+    http_info_t info;
+    int st = http_get_ex(url, body, sizeof(body), 10000, err, sizeof(err), &info);
     pthread_mutex_lock(&f->lock);
+    f->info = info;
     f->status = st;
     f->elapsed_ms = now_ms() - t0;
     snprintf(f->body, sizeof(f->body), "%s", body);

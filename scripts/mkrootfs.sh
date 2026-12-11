@@ -21,9 +21,18 @@ install -m 0755 "$OUT/target/netd" "$FS/system/bin/netd"
 install -m 0644 "$ROOT"/assets/fonts/*.otf "$FS/system/fonts/"
 install -m 0644 "$ROOT/assets/fonts/OFL.txt" "$FS/system/fonts/"
 
+# HTTPS uchun ildiz sertifikatlar (Mozilla CA to'plami, kompyuterning ca-certificates paketidan).
+CACERTS="${CACERTS:-/etc/ssl/certs/ca-certificates.crt}"
+if [ -f "$CACERTS" ]; then
+  mkdir -p "$FS/system/etc/security"
+  install -m 0644 "$CACERTS" "$FS/system/etc/security/cacerts.pem"
+else
+  echo "!! $CACERTS topilmadi — HTTPS ishlamaydi (apt install ca-certificates)"
+fi
+
 cat > "$FS/system/etc/os-release" <<EOF
 NAME="Nur OS"
-VERSION="0.3"
+VERSION="0.4"
 ID=nur
 EOF
 

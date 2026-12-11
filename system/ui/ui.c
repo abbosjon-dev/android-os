@@ -228,12 +228,16 @@ void ui_app_icon(surface_t *s, const app_t *a, rect_t r) {
     if (a->icon) a->icon(s, r);
 }
 
+void (*ui_system_hook)(int what);
+
 void ui_request_reboot(void) {
+    if (ui_system_hook) { ui_system_hook(SYS_REQ_REBOOT); return; }
     sync();
     if (getpid() != 1) kill(1, SIGUSR1);
 }
 
 void ui_request_poweroff(void) {
+    if (ui_system_hook) { ui_system_hook(SYS_REQ_POWEROFF); return; }
     sync();
     if (getpid() != 1) kill(1, SIGUSR2);
 }

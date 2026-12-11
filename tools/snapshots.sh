@@ -20,7 +20,7 @@ shot() { # nom, argumentlar...
 }
 
 shot home
-for app in clock calculator notes monitor settings about; do shot "$app" --open "$app"; done
+for app in clock calculator notes weather network monitor settings about; do shot "$app" --open "$app"; done
 # Kalkulyator: 12 × 3 = ni bosish (720x1440 koordinatalarida)
 shot calculator-12x3 --open calculator --tap 101,1056 --tap 268,1056 --tap 602,736 --tap 435,1056 --tap 602,1222
 # Eslatma: + tugmasi, matn yozish (klaviatura ochiq)
@@ -30,5 +30,6 @@ shot notes-edit --open notes --tap 646,120 --text $'Xarid roʻyxati\nNon, sut, t
 "$BIN" --snapshot /dev/null --open notes --tap 646,120 --text $'Gʻoyalar\nOS uchun yangi ilovalar: ob-havo, kalendar.' --tap 142,104 >/dev/null
 shot notes-list --open notes
 shot settings-dark --open settings --tap 360,216
+shot settings-apps --open settings --tap 360,420
 shot panel --notify "Eslatma saqlandi" --panel
 shot home-dark --notify "Yangi eslatma saqlandi"

@@ -29,6 +29,7 @@ enum {
     MSG_COMMIT = 100,   /* kadr tayyor; a = klaviatura kerakmi */
     MSG_NOTIFY,         /* bildirishnoma: text = ilova nomi, text2 = matn */
     MSG_SET_PREF,       /* sozlama: text = kalit, a = qiymat */
+    MSG_SYSTEM,         /* a = SYS_REQ_REBOOT / SYS_REQ_POWEROFF (PERM_SYSTEM kerak) */
 };
 
 typedef struct {

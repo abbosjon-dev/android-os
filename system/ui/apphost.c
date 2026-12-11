@@ -35,6 +35,11 @@ static void pref_hook(const char *key, int value) {
     send_msg(&m);
 }
 
+static void system_hook(int what) {
+    ipc_msg_t m = { .type = MSG_SYSTEM, .a = what };
+    send_msg(&m);
+}
+
 static void notify_hook(const char *app, const char *text) {
     ipc_msg_t m = { .type = MSG_NOTIFY };
     snprintf(m.text, sizeof(m.text), "%s", app);
@@ -60,6 +65,7 @@ int main(int argc, char **argv) {
     prefs_load();
     ui_pref_hook = pref_hook;
     notify_hook_fn = notify_hook;
+    ui_system_hook = system_hook;
 
     surface_t surf = { 0 };
     rect_t content = { 0 };

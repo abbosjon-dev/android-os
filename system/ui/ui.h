@@ -5,9 +5,10 @@
 #include "font.h"
 #include "gfx.h"
 #include "input.h"
+#include "sandbox.h"
 
 #define OS_NAME     "Nur OS"
-#define OS_VERSION  "0.3"
+#define OS_VERSION  "0.4"
 
 /* ---- O'lcham: dizayn 720 piksel kenglik uchun chizilgan ---- */
 extern float ui_scale;
@@ -75,6 +76,7 @@ typedef struct app {
     void (*event)(const event_t *ev, rect_t r);
     int (*tick)(void);                     /* 1 qaytarsa — qayta chizish kerak */
     int (*wants_keyboard)(void);           /* ekran klaviaturasi kerakmi (ixtiyoriy) */
+    unsigned perms;                        /* ruxsatlar: PERM_INTERNET, PERM_SYSTEM (sandbox.h) */
 } app_t;
 
 void ui_app_icon(surface_t *s, const app_t *a, rect_t r);
@@ -83,9 +85,12 @@ void draw_logo(surface_t *s, float cx, float cy, float size);
 
 extern const app_t app_settings, app_clock, app_calculator, app_monitor, app_about, app_notes, app_weather, app_network;
 
-/* Tizimga buyruq (init'ga signal). */
+/* Tizimga buyruq. shell'da — init'ga signal; ilova jarayonida — shell'ga so'rov
+ * (ui_system_hook orqali; shell ilovaning PERM_SYSTEM ruxsatini tekshiradi). */
+enum { SYS_REQ_REBOOT = 1, SYS_REQ_POWEROFF = 2 };
 void ui_request_reboot(void);
 void ui_request_poweroff(void);
+extern void (*ui_system_hook)(int what);
 
 /* Kun va oy nomlari (o'zbekcha). */
 extern const char *const uz_weekdays[7];

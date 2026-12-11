@@ -1,4 +1,4 @@
-/* Nur OS — Eslatmalar: matnli yozuvlar, /data/notes/ ichida saqlanadi. */
+/* Nur OS — Eslatmalar: matnli yozuvlar, ilovaning shaxsiy papkasida (/data/app/notes/) saqlanadi. */
 #include <dirent.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
@@ -32,8 +32,8 @@ static double opened_at;
 /* ---------- Saqlash ---------- */
 static void note_path(long id, char *out, int len) {
     char rel[64];
-    snprintf(rel, sizeof(rel), "notes/%ld.txt", id);
-    data_path(out, len, rel);
+    snprintf(rel, sizeof(rel), "%ld.txt", id);
+    app_data_path("notes", out, len, rel);
 }
 
 static char *read_all(const char *path) {
@@ -55,7 +55,7 @@ static void load_notes(void) {
     for (int i = 0; i < nnotes; i++) free(notes[i].text);
     nnotes = 0;
     char dir[512];
-    data_path(dir, sizeof(dir), "notes/.");
+    app_data_path("notes", dir, sizeof(dir), ".");
     dir[strlen(dir) - 2] = 0;
     DIR *d = opendir(dir);
     if (!d) return;
@@ -101,8 +101,8 @@ static void save_current(void) {
         note_path((long)time(NULL), path, sizeof(path));
         if (access(path, F_OK) == 0) { /* shu soniyada boshqasi bor */
             char rel[64];
-            snprintf(rel, sizeof(rel), "notes/%ld.txt", (long)time(NULL) * 10 + rand() % 10);
-            data_path(path, sizeof(path), rel);
+            snprintf(rel, sizeof(rel), "%ld.txt", (long)time(NULL) * 10 + rand() % 10);
+            app_data_path("notes", path, sizeof(path), rel);
         }
         if (write_file_atomic(path, buf, buf_len) == 0) notify_post("Eslatmalar", "Yangi eslatma saqlandi");
         else notify_post("Eslatmalar", "Xato: eslatma saqlanmadi");

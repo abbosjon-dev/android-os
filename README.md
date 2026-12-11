@@ -11,6 +11,7 @@ Android framework ham, Google xizmatlari ham yo'q.
 <img src="docs/images/weather.png" width="200">
 <img src="docs/images/network.png" width="200">
 <img src="docs/images/crash.png" width="200">
+<img src="docs/images/permissions.png" width="200">
 <img src="docs/images/notes-keyboard.png" width="200">
 <img src="docs/images/panel.png" width="200">
 <img src="docs/images/monitor-dark.png" width="200">
@@ -18,7 +19,7 @@ Android framework ham, Google xizmatlari ham yo'q.
 
 *(Rasmlar QEMU emulyatorida, Android Common Kernel 6.12 ustida ishlayotgan tizimdan olingan.)*
 
-## Hozir nima bor (v0.3)
+## Hozir nima bor (v0.4)
 
 | Qism | Tavsif |
 |---|---|
@@ -28,6 +29,8 @@ Android framework ham, Google xizmatlari ham yo'q.
 | **Ekran (DRM/KMS)** | To'g'ridan-to'g'ri DRM/KMS: dumb buffer, page flip, vsync. DRM bo'lmasa `/dev/fb0` ga qaytadi |
 | **Alohida jarayonlar** | Har bir ilova o'z jarayonida (`apphost`) ishlaydi. Ilova qulasa, faqat o'zi yopiladi: qobiq ishlashda davom etadi va "… kutilmaganda toʻxtadi" degan bildirishnoma chiqaradi |
 | **Tarmoq** | `netd`: o'zimizning DHCP klienti (IP, shlyuz, DNS). O'zimizning DNS resolver va HTTP/1.1 klienti |
+| **HTTPS** | TLS 1.3 / 1.2 (mbedTLS), sertifikatlar har doim tekshiriladi (Mozilla CA to'plami). Yo'naltirishlarga (301/302) ergashadi |
+| **Ilovalar xavfsizligi** | Har bir ilova o'z uid'i bilan (10000+), faqat o'z papkasiga (`/data/app/<id>`) yoza oladi. seccomp xavfli tizim chaqiruvlarini bloklaydi. Ruxsatlar: `Internet` (yo'q bo'lsa — ilova tarmoqdan butunlay uzilgan), `Tizim` (qayta yuklash/o'chirish) |
 | **Doimiy xotira** | `/data` alohida diskda (ext4). Sozlamalar va eslatmalar qayta yuklashdan keyin ham saqlanib qoladi |
 | **Ekran klaviaturasi** | O'zbek lotin alifbosi (`oʻ`, `gʻ` tugmalari bilan), katta harf, raqam/belgilar sahifasi |
 | **Tezkor panel** | Yuqoridan pastga surilganda ochiladi: tungi rejim, animatsiyalar, bildirishnomalar |
@@ -39,10 +42,10 @@ Android framework ham, Google xizmatlari ham yo'q.
 Linux (Ubuntu/Debian) kerak:
 
 ```bash
-sudo apt install build-essential flex bison bc libelf-dev libssl-dev cpio \
-                 qemu-system-x86 busybox-static python3-pil
+sudo apt install build-essential flex bison bc libelf-dev libssl-dev cpio curl \
+                 qemu-system-x86 busybox-static python3-pil ca-certificates
 
-make          # kernel (bir marta, 5–20 daqiqa) va rootfs
+make          # kernel (bir marta, 5–20 daqiqa), mbedTLS va rootfs
 make run      # QEMU oynasida ishga tushirish
 ```
 
@@ -61,6 +64,7 @@ Boshqa buyruqlar:
 | `make screenshot` | Tizimni ekransiz yuklaydi va `out/screenshot.png` ni oladi |
 | `make run-serial` | Faqat seriya konsol bilan ishga tushirish |
 | `tools/qemu_shot.py --tap X,Y --swipe X0,Y0,X1,Y1` | Bosish va surishni simulyatsiya qilib, rasm olish (avtomatik test) |
+| `tools/qemu_shot.py --keys "matn"` | Klaviaturada matn yozish (test uchun) |
 | `tools/qemu_shot.py --sh "buyruq"` | Test paytida seriya konsolda buyruq bajarish (masalan, `killall -SEGV calculator`) |
 | `make reset-data` | `/data` diskini (`out/data.img`) o'chirib, toza holatdan boshlash |
 
@@ -78,7 +82,8 @@ system/ui/            grafik qobiq va ilova xosti
   keyboard.c          ekran klaviaturasi
   prefs.c             doimiy sozlamalar (/data/system/settings.conf)
   notify.c            bildirishnomalar
-  net.c               tarmoq holati, DNS, HTTP klienti
+  net.c               tarmoq holati, DNS, HTTP/HTTPS klienti
+  sandbox.c           ilovalarni cheklash: uid, ruxsatlar, seccomp
   ipc.h               qobiq ↔ ilova protokoli
   apphost.c           bitta ilovani alohida jarayonda ishga tushiradi
   main.c              qobiq: bosh ekran, kompozitsiya, tezkor panel, jarayonlarni boshqarish
@@ -96,4 +101,6 @@ Batafsil: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/ROADMAP.md](docs
 - Kernel: GPL-2.0. Kernel'ga kiritilgan o'zgarishlar ochiq bo'lishi shart.
 - Inter shrifti: SIL Open Font License 1.1 (`assets/fonts/OFL.txt`).
 - stb_truetype: public domain / MIT.
+- mbedTLS: Apache-2.0 (build vaqtida yuklab olinadi, `scripts/build-mbedtls.sh`).
+- CA sertifikatlar: Mozilla CA to'plami (MPL-2.0), kompyuterning `ca-certificates` paketidan olinadi.
 - Loyihaning o'z kodi (init, UI): litsenziya hali tanlanmagan.

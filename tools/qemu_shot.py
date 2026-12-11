@@ -59,6 +59,17 @@ class QMP:
         time.sleep(0.15)
         self.button(False)
 
+    def keys(self, text):
+        """Matnni jismoniy klaviatura tugmalari sifatida yuboradi (lotin harflar, raqamlar, bo'sh joy, \\n)."""
+        names = {" ": "spc", "\n": "ret", ".": "dot", ",": "comma", "-": "minus"}
+        for ch in text:
+            keys = []
+            if ch.isupper():
+                keys.append({"type": "qcode", "data": "shift"})
+            keys.append({"type": "qcode", "data": names.get(ch, ch.lower())})
+            self.cmd("send-key", keys=keys)
+            time.sleep(0.08)
+
     def swipe(self, x0, y0, x1, y1, w, h, steps=12):
         self.move(x0, y0, w, h)
         time.sleep(0.1)
@@ -81,6 +92,8 @@ def main():
                     help="X0,Y0,X1,Y1 — barmoq bilan surish")
     ap.add_argument("--sh", action="append", dest="actions", type=lambda v: ("sh", v),
                     help="seriya konsolda buyruq bajarish (masalan: 'killall -SEGV calculator')")
+    ap.add_argument("--keys", action="append", dest="actions", type=lambda v: ("keys", v),
+                    help="klaviaturada matn yozish (\\n — Enter)")
     ap.add_argument("--sleep", action="append", dest="actions", type=lambda v: ("sleep", v),
                     help="soniya kutish")
     ap.add_argument("--after-tap", type=float, default=3.0)
@@ -126,6 +139,10 @@ def main():
                 continue
             if kind == "sleep":
                 time.sleep(float(val))
+                continue
+            if kind == "keys":
+                q.keys(val.encode().decode("unicode_escape"))
+                time.sleep(1.0)
                 continue
             nums = list(map(int, val.split(",")))
             if kind == "tap":

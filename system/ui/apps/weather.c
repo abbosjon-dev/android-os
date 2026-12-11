@@ -117,7 +117,7 @@ static void base_url(char *out, int len) {
         return;
     }
     if (f) fclose(f);
-    snprintf(out, (size_t)len, "http://wttr.in");
+    snprintf(out, (size_t)len, "https://wttr.in");
 }
 
 static void parse(const char *body) {
@@ -181,13 +181,18 @@ static void draw(surface_t *s, rect_t c) {
 
     rect_t rf = refresh_rect(c);
     gfx_fill_circle(s, rf.x + rf.w / 2.0f, rf.y + rf.h / 2.0f, rf.w / 2.0f, RGBA(255, 255, 255, ui_pressed(rf) ? 90 : 50));
-    float cx = rf.x + rf.w / 2.0f, cy = rf.y + rf.h / 2.0f, R = DP(18);
-    for (int i = 0; i < 10; i++) {
-        float a0 = (float)M_PI * (0.25f + 1.5f * i / 10), a1 = (float)M_PI * (0.25f + 1.5f * (i + 1) / 10);
-        gfx_line(s, cx + cosf(a0) * R, cy + sinf(a0) * R, cx + cosf(a1) * R, cy + sinf(a1) * R, DP(5), white);
+    /* Yangilash belgisi: 290° yoy va uchidagi o'q */
+    float cx = rf.x + rf.w / 2.0f, cy = rf.y + rf.h / 2.0f, R = DP(17);
+    const float A0 = 0.2f * (float)M_PI, A1 = 1.8f * (float)M_PI;
+    for (int i = 0; i < 24; i++) {
+        float a0 = A0 + (A1 - A0) * i / 24, a1 = A0 + (A1 - A0) * (i + 1) / 24;
+        gfx_line(s, cx + cosf(a0) * R, cy + sinf(a0) * R, cx + cosf(a1) * R, cy + sinf(a1) * R, DP(4.5f), white);
     }
-    gfx_line(s, cx + cosf(0.25f * (float)M_PI) * R, cy + sinf(0.25f * (float)M_PI) * R,
-             cx + cosf(0.25f * (float)M_PI) * R + DP(10), cy + sinf(0.25f * (float)M_PI) * R - DP(2), DP(5), white);
+    float px = cx + cosf(A1) * R, py = cy + sinf(A1) * R;
+    float tx = -sinf(A1), ty = cosf(A1), nx = cosf(A1), ny = sinf(A1), L = DP(9);
+    float hx = px + tx * DP(3), hy = py + ty * DP(3);
+    gfx_line(s, hx, hy, hx - tx * L + nx * L, hy - ty * L + ny * L, DP(4.5f), white);
+    gfx_line(s, hx, hy, hx - tx * L - nx * L, hy - ty * L - ny * L, DP(4.5f), white);
 
     text_draw_in(s, FONT_MEDIUM, DP(40), rect_make(c.x, c.y + DP(150), c.w, DP(60)), ALIGN_CENTER, white, cities[city].name);
     if (has_data) {
@@ -256,4 +261,5 @@ const app_t app_weather = {
     .id = "weather", .title = "Ob-havo",
     .c1 = RGB(90, 170, 255), .c2 = RGB(40, 110, 230),
     .icon = icon, .open = open_app, .draw = draw, .event = event, .tick = tick,
+    .perms = PERM_INTERNET,
 };

@@ -1,4 +1,4 @@
-/* Nur OS — tarmoq: holat, DNS va HTTP mijozi (tashqi kutubxonalarsiz). */
+/* Nur OS — tarmoq: holat, DNS, HTTP va HTTPS mijozi. */
 #ifndef NUR_NET_H
 #define NUR_NET_H
 
@@ -17,9 +17,23 @@ int net_get_state(net_state_t *st);
 /* Domen nomini IPv4 manzilga aylantiradi (o'zimizning DNS so'rovi). 0 — muvaffaqiyat. */
 int dns_resolve(const char *host, char *ip_out, int len);
 
-/* Oddiy HTTP GET (faqat http://). HTTP holat kodi yoki <0 (xato).
- * body — javob tanasi (NUL bilan tugaydi). err — xato matni. */
+/* Ulanish haqida ma'lumot (HTTPS bo'lsa TLS versiyasi va shifr). */
+typedef struct {
+    int secure;
+    char tls[16];
+    char cipher[64];
+    char final_url[384];  /* yo'naltirishdan keyingi manzil (bo'lsa) */
+} http_info_t;
+
+/* HTTP/HTTPS GET. HTTP holat kodi yoki <0 (xato). Yo'naltirishlarga (3xx) ergashadi.
+ * body — javob tanasi (NUL bilan tugaydi). err — xato matni.
+ * HTTPS'da sertifikat har doim tekshiriladi (/system/etc/security/cacerts.pem). */
 int http_get(const char *url, char *body, int body_len, int timeout_ms, char *err, int err_len);
+int http_get_ex(const char *url, char *body, int body_len, int timeout_ms, char *err, int err_len,
+                http_info_t *info);
+
+/* Yuklangan ildiz sertifikatlar soni (0 — HTTPS ishlamaydi). */
+int tls_ca_count(void);
 
 /* Fon oqimida HTTP so'rovi (UI qotib qolmasligi uchun). */
 typedef struct {
@@ -30,6 +44,7 @@ typedef struct {
     char url[256];
     char body[4096];
     char err[96];
+    http_info_t info;
 } fetch_t;
 
 void fetch_start(fetch_t *f, const char *url);

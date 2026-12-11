@@ -192,6 +192,8 @@ static int remote_start(const app_t *a, remote_t *r) {
         int s2 = fcntl(sv[1], F_DUPFD, 10), m2 = fcntl(mfd, F_DUPFD, 10);
         dup2(s2, IPC_SOCK_FD);
         dup2(m2, IPC_SHM_FD);
+        /* Cheklovlar: alohida uid, shaxsiy papka, ruxsatlar, seccomp (sandbox.c) */
+        if (sandbox_enter(a->id, app_index(a), a->perms) < 0) _exit(126);
         execl(APPHOST, a->id, a->id, (char *)NULL);
         _exit(127);
     }
@@ -249,6 +251,17 @@ static int remote_read(const app_t *a, remote_t *r) {
             prefs_set_int(m.text, m.a);
             if (!strcmp(m.text, "dark_mode")) theme_set(m.a);
             changed = 1;
+            break;
+        case MSG_SYSTEM:
+            if (!(a->perms & PERM_SYSTEM)) {
+                fprintf(stderr, "shell: %s ilovasida tizim ruxsati yo'q — so'rov rad etildi\n", a->id);
+                notify_post(a->title, "Bu amal uchun ruxsat yoʻq");
+                changed = 1;
+            } else if (m.a == SYS_REQ_REBOOT) {
+                ui_request_reboot();
+            } else if (m.a == SYS_REQ_POWEROFF) {
+                ui_request_poweroff();
+            }
             break;
         }
     }
@@ -644,6 +657,7 @@ static void boot_splash(display_t *d) {
 static void setup(int w, int h, const char *fonts) {
     W = w; H = h;
     ui_scale = W / 720.0f;
+    sandbox_migrate();
     prefs_load();
     theme_set(prefs_get_int("dark_mode", 0));
     if (font_init(fonts) < 0) fprintf(stderr, "shell: shriftlar yuklanmadi — matn ko'rinmaydi\n");
