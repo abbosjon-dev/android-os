@@ -1,4 +1,4 @@
-/* Nur OS — ekran chiqishi (Linux framebuffer /dev/fb0). */
+/* Nur OS — ekran chiqishi: DRM/KMS yoki (zaxira) Linux framebuffer. */
 #ifndef NUR_DISPLAY_H
 #define NUR_DISPLAY_H
 
@@ -6,8 +6,10 @@
 
 typedef struct display display_t;
 
-/* /dev/fb0 ni ochadi. Muvaffaqiyatsiz bo'lsa NULL. */
-display_t *display_open(const char *dev);
+/* Ekranni ochadi: avval DRM (/dev/dri/card0), bo'lmasa /dev/fb0.
+ * NUR_FBDEV muhit o'zgaruvchisi bo'lsa — faqat fbdev. Muvaffaqiyatsiz bo'lsa NULL. */
+display_t *display_open(void);
+const char *display_backend(const display_t *d);
 int display_width(const display_t *d);
 int display_height(const display_t *d);
 /* Tayyor kadrni ekranga chiqaradi. */

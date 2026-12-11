@@ -12,16 +12,18 @@ OUT="$ROOT/out"
 FS="$OUT/rootfs"
 
 rm -rf "$FS"
-mkdir -p "$FS"/{bin,sbin,dev,proc,sys,tmp,run,data,system/bin,system/fonts,system/etc}
+mkdir -p "$FS"/{bin,sbin,dev,proc,sys,tmp,run,data,etc,system/bin,system/fonts,system/etc}
 
 install -m 0755 "$OUT/target/init"  "$FS/init"
 install -m 0755 "$OUT/target/shell" "$FS/system/bin/shell"
+install -m 0755 "$OUT/target/apphost" "$FS/system/bin/apphost"
+install -m 0755 "$OUT/target/netd" "$FS/system/bin/netd"
 install -m 0644 "$ROOT"/assets/fonts/*.otf "$FS/system/fonts/"
 install -m 0644 "$ROOT/assets/fonts/OFL.txt" "$FS/system/fonts/"
 
 cat > "$FS/system/etc/os-release" <<EOF
 NAME="Nur OS"
-VERSION="0.1"
+VERSION="0.3"
 ID=nur
 EOF
 
@@ -29,7 +31,7 @@ EOF
 BUSYBOX="${BUSYBOX:-$(command -v busybox || true)}"
 if [ -n "$BUSYBOX" ] && file -L "$BUSYBOX" | grep -q "statically linked"; then
   install -m 0755 "$BUSYBOX" "$FS/bin/busybox"
-  for app in sh ls cat ps top free df mount dmesg uname poweroff reboot kill grep ip ifconfig vi; do
+  for app in sh ls cat ps top free df mount dmesg uname poweroff reboot kill killall pidof grep ip ifconfig route ping vi sleep echo; do
     ln -sf busybox "$FS/bin/$app"
   done
 else

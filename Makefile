@@ -11,8 +11,10 @@ CFLAGS  ?= -O2 -g0
 CFLAGS  += -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Ithird_party/stb
 OUT     := out
 
-UI_SRC  := $(wildcard system/ui/*.c system/ui/apps/*.c)
+# Umumiy UI kutubxonasi (shell ham, ilova jarayonlari ham ishlatadi)
+UI_LIB  := $(filter-out system/ui/main.c system/ui/apphost.c,$(wildcard system/ui/*.c)) $(wildcard system/ui/apps/*.c)
 UI_HDR  := $(wildcard system/ui/*.h)
+LIBS    := -lm -lpthread
 
 .PHONY: all kernel rootfs run run-serial screenshot snapshots host clean distclean reset-data
 
@@ -29,14 +31,24 @@ $(OUT)/target/init: system/init/init.c
 	$(CC) $(CFLAGS) -static -o $@ $<
 	strip $@
 
-$(OUT)/target/shell: $(UI_SRC) $(UI_HDR)
+$(OUT)/target/shell: system/ui/main.c $(UI_LIB) $(UI_HDR)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -static -o $@ $(UI_SRC) -lm
+	$(CC) $(CFLAGS) -static -o $@ system/ui/main.c $(UI_LIB) $(LIBS)
+	strip $@
+
+$(OUT)/target/apphost: system/ui/apphost.c $(UI_LIB) $(UI_HDR)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -static -o $@ system/ui/apphost.c $(UI_LIB) $(LIBS)
+	strip $@
+
+$(OUT)/target/netd: system/netd/netd.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -static -o $@ $<
 	strip $@
 
 # --- initramfs ---
 rootfs: $(OUT)/initramfs.cpio.gz
-$(OUT)/initramfs.cpio.gz: $(OUT)/target/init $(OUT)/target/shell scripts/mkrootfs.sh $(wildcard assets/fonts/*)
+$(OUT)/initramfs.cpio.gz: $(OUT)/target/init $(OUT)/target/shell $(OUT)/target/apphost $(OUT)/target/netd scripts/mkrootfs.sh $(wildcard assets/fonts/*)
 	scripts/mkrootfs.sh
 
 # --- Ishga tushirish ---
@@ -51,9 +63,9 @@ screenshot: all
 
 # --- Kompyuterda UI tekshiruvi (ekransiz) ---
 host: $(OUT)/host/shell
-$(OUT)/host/shell: $(UI_SRC) $(UI_HDR)
+$(OUT)/host/shell: system/ui/main.c $(UI_LIB) $(UI_HDR)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ $(UI_SRC) -lm
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ system/ui/main.c $(UI_LIB) $(LIBS)
 
 snapshots: $(OUT)/host/shell
 	tools/snapshots.sh

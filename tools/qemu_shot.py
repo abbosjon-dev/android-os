@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -78,6 +79,10 @@ def main():
                     help="X,Y — rasmdan oldin bosish")
     ap.add_argument("--swipe", action="append", dest="actions", type=lambda v: ("swipe", v),
                     help="X0,Y0,X1,Y1 — barmoq bilan surish")
+    ap.add_argument("--sh", action="append", dest="actions", type=lambda v: ("sh", v),
+                    help="seriya konsolda buyruq bajarish (masalan: 'killall -SEGV calculator')")
+    ap.add_argument("--sleep", action="append", dest="actions", type=lambda v: ("sleep", v),
+                    help="soniya kutish")
     ap.add_argument("--after-tap", type=float, default=3.0)
     ap.add_argument("--log", default=os.path.join(ROOT, "out", "serial.log"))
     args = ap.parse_args()
@@ -85,14 +90,43 @@ def main():
     w, h = int(os.environ.get("WIDTH", 720)), int(os.environ.get("HEIGHT", 1440))
     tmp = tempfile.mkdtemp()
     qmp_path = os.path.join(tmp, "qmp.sock")
-    env = dict(os.environ, QEMU_EXTRA=f"-qmp unix:{qmp_path},server=on,wait=off")
-    with open(args.log, "w") as log:
-        proc = subprocess.Popen([os.path.join(ROOT, "scripts", "run-qemu.sh"), "--headless"],
-                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env)
+    ser_path = os.path.join(tmp, "serial.sock")
+    env = dict(os.environ, QEMU_EXTRA=f"-qmp unix:{qmp_path},server=on,wait=off",
+               QEMU_SERIAL=f"unix:{ser_path},server=on,wait=off")
+    log = open(args.log, "wb")
+    proc = subprocess.Popen([os.path.join(ROOT, "scripts", "run-qemu.sh"), "--headless"],
+                            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env)
     try:
         q = QMP(qmp_path)
+        # Seriya konsol: chiqishni log faylga yozib boramiz
+        ser = socket.socket(socket.AF_UNIX)
+        for _ in range(100):
+            try:
+                ser.connect(ser_path)
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        def pump():
+            while True:
+                try:
+                    data = ser.recv(4096)
+                except OSError:
+                    break
+                if not data:
+                    break
+                log.write(data)
+                log.flush()
+        threading.Thread(target=pump, daemon=True).start()
         time.sleep(args.wait)
-        for kind, val in args.actions:
+        for kind, val in args.actions or []:
+            if kind == "sh":
+                ser.sendall(val.encode() + b"\n")
+                time.sleep(1.0)
+                continue
+            if kind == "sleep":
+                time.sleep(float(val))
+                continue
             nums = list(map(int, val.split(",")))
             if kind == "tap":
                 q.tap(*nums, w, h)

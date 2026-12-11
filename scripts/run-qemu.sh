@@ -39,9 +39,10 @@ exec qemu-system-x86_64 \
   -vga none \
   -drive file="$DATA_IMG",if=virtio,format=raw \
   -device virtio-gpu-pci,xres="$WIDTH",yres="$HEIGHT" \
+  -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
   -device virtio-tablet-pci \
   -device virtio-keyboard-pci \
-  -serial mon:stdio \
+  -serial "${QEMU_SERIAL:-mon:stdio}" \
   -no-reboot \
   "${DISPLAY_ARGS[@]}" \
   ${QEMU_EXTRA:-}

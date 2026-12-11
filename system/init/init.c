@@ -34,6 +34,7 @@ typedef struct {
 } service_t;
 
 static service_t services[] = {
+    { "netd",    { "/system/bin/netd", NULL },  "/dev/console", 1, 0, 0, 0 },
     { "shell",   { "/system/bin/shell", NULL }, "/dev/console", 0, 0, 0, 0 },
     { "console", { "/bin/sh", NULL },           "/dev/ttyS0",   1, 0, 0, 0 },
 };

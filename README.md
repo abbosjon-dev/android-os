@@ -8,6 +8,9 @@ Android framework ham, Google xizmatlari ham yo'q.
 
 <p>
 <img src="docs/images/home.png" width="200">
+<img src="docs/images/weather.png" width="200">
+<img src="docs/images/network.png" width="200">
+<img src="docs/images/crash.png" width="200">
 <img src="docs/images/notes-keyboard.png" width="200">
 <img src="docs/images/panel.png" width="200">
 <img src="docs/images/monitor-dark.png" width="200">
@@ -15,18 +18,21 @@ Android framework ham, Google xizmatlari ham yo'q.
 
 *(Rasmlar QEMU emulyatorida, Android Common Kernel 6.12 ustida ishlayotgan tizimdan olingan.)*
 
-## Hozir nima bor (v0.2)
+## Hozir nima bor (v0.3)
 
 | Qism | Tavsif |
 |---|---|
 | **Kernel** | Android Common Kernel `android16-6.12`, QEMU uchun sozlangan (virtio-gpu, virtio-input, binder) |
 | **init** | O'zimizning PID 1: fayl tizimlarini ulaydi, xizmatlarni ishga tushiradi va yiqilsa qayta ishga tushiradi, qayta yuklash va o'chirishni bajaradi |
-| **shell** | O'zimizning grafik qobiq: 2D renderer (anti-aliasing, gradient, soya), Inter shrifti, sensorli ekran, animatsiyalar |
+| **shell** | O'zimizning grafik qobiq va kompozitor: 2D renderer (anti-aliasing, gradient, soya), Inter shrifti, sensorli ekran, animatsiyalar |
+| **Ekran (DRM/KMS)** | To'g'ridan-to'g'ri DRM/KMS: dumb buffer, page flip, vsync. DRM bo'lmasa `/dev/fb0` ga qaytadi |
+| **Alohida jarayonlar** | Har bir ilova o'z jarayonida (`apphost`) ishlaydi. Ilova qulasa, faqat o'zi yopiladi: qobiq ishlashda davom etadi va "… kutilmaganda toʻxtadi" degan bildirishnoma chiqaradi |
+| **Tarmoq** | `netd`: o'zimizning DHCP klienti (IP, shlyuz, DNS). O'zimizning DNS resolver va HTTP/1.1 klienti |
 | **Doimiy xotira** | `/data` alohida diskda (ext4). Sozlamalar va eslatmalar qayta yuklashdan keyin ham saqlanib qoladi |
 | **Ekran klaviaturasi** | O'zbek lotin alifbosi (`oʻ`, `gʻ` tugmalari bilan), katta harf, raqam/belgilar sahifasi |
 | **Tezkor panel** | Yuqoridan pastga surilganda ochiladi: tungi rejim, animatsiyalar, bildirishnomalar |
 | **Bildirishnomalar** | Ekran tepasida qisqa banner va paneldagi ro'yxat |
-| **Ilovalar** | Soat (sekundomer bilan), Kalkulyator, Eslatmalar, Monitor (CPU, xotira, jarayonlar), Sozlamalar, Haqida |
+| **Ilovalar** | Soat (sekundomer bilan), Kalkulyator, Eslatmalar, **Ob-havo** (internetdan, 8 ta shahar), **Tarmoq** (holat va internetni tekshirish), Monitor (CPU, xotira, jarayonlar), Sozlamalar, Haqida |
 
 ## Tez boshlash
 
@@ -55,6 +61,7 @@ Boshqa buyruqlar:
 | `make screenshot` | Tizimni ekransiz yuklaydi va `out/screenshot.png` ni oladi |
 | `make run-serial` | Faqat seriya konsol bilan ishga tushirish |
 | `tools/qemu_shot.py --tap X,Y --swipe X0,Y0,X1,Y1` | Bosish va surishni simulyatsiya qilib, rasm olish (avtomatik test) |
+| `tools/qemu_shot.py --sh "buyruq"` | Test paytida seriya konsolda buyruq bajarish (masalan, `killall -SEGV calculator`) |
 | `make reset-data` | `/data` diskini (`out/data.img`) o'chirib, toza holatdan boshlash |
 
 ## Tuzilma
@@ -62,15 +69,19 @@ Boshqa buyruqlar:
 ```
 config/kernel/        kernel sozlamalari (defconfig ustiga fragment)
 system/init/          init — PID 1
-system/ui/            grafik qobiq
+system/netd/          tarmoq xizmati (DHCP klienti)
+system/ui/            grafik qobiq va ilova xosti
   gfx.c               2D grafika (SDF asosidagi anti-aliasing)
   font.c              matn (stb_truetype + glif keshi)
-  display.c           ekran chiqishi (/dev/fb0)
+  display.c           ekran chiqishi (DRM/KMS, zaxira: /dev/fb0)
   input.c             kiritish (evdev: sensor, sichqoncha, klaviatura)
   keyboard.c          ekran klaviaturasi
   prefs.c             doimiy sozlamalar (/data/system/settings.conf)
   notify.c            bildirishnomalar
-  main.c              bosh ekran, oynalar, tezkor panel, animatsiyalar, hodisalar sikli
+  net.c               tarmoq holati, DNS, HTTP klienti
+  ipc.h               qobiq ↔ ilova protokoli
+  apphost.c           bitta ilovani alohida jarayonda ishga tushiradi
+  main.c              qobiq: bosh ekran, kompozitsiya, tezkor panel, jarayonlarni boshqarish
   apps/               ichki ilovalar
 scripts/              kernel, rootfs, QEMU skriptlari
 tools/                test va skrinshot vositalari

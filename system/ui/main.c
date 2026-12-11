@@ -1,32 +1,42 @@
 /* Nur OS — "shell": tizimning grafik qobig'i.
  *
  * Bosh ekran, ilovalarni ochish/yopish, holat paneli va ishora (gesture)
- * boshqaruvi. Ekranga /dev/fb0 orqali chizadi, kiritishni /dev/input'dan oladi.
+ * boshqaruvi. Ekranga DRM/KMS orqali chizadi, kiritishni /dev/input'dan oladi.
+ *
+ * Kompozitor: har bir ilova alohida jarayonda (apphost) ishlaydi va umumiy
+ * xotiradagi buferga chizadi; shell tayyor kadrlarni ekranga joylaydi
+ * (protokol: ipc.h). Ilova yiqilsa — shell ishlashda davom etadi.
  *
  * Test rejimi (ekransiz):  shell --snapshot out.ppm [--open ID] [--tap X,Y] [--text MATN]
- *                          [--panel] [--notify MATN] [--dark]
+ *                          [--panel] [--notify MATN] [--dark] [--wait SONIYA]
  */
+#define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <math.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "apps.h"
 #include "display.h"
+#include "ipc.h"
 #include "keyboard.h"
 #include "notify.h"
 #include "prefs.h"
 #include "sysinfo.h"
 #include "ui.h"
 
-static const app_t *const apps[] = {
-    &app_clock, &app_calculator, &app_notes, &app_monitor, &app_settings, &app_about,
-};
-#define NAPPS ((int)(sizeof(apps) / sizeof(apps[0])))
+#define apps  nur_apps
+#define NAPPS nur_app_count
 
 static int W, H;
 static surface_t *frame, *wallpaper, *layer;
@@ -44,21 +54,6 @@ static double now_s(void) {
 
 static int status_h(void) { return DP(56); }
 static int gesture_h(void) { return DP(48); }
-
-/* ---------- Logotip: "nur" — yorug'lik ---------- */
-void draw_logo(surface_t *s, float cx, float cy, float size) {
-    rect_t r = rect_make((int)(cx - size / 2), (int)(cy - size / 2), (int)size, (int)size);
-    gfx_shadow(s, rect_make(r.x, r.y + (int)(size * 0.05f), r.w, r.h), (int)(size * 0.28f), (int)(size * 0.14f),
-               RGBA(255, 120, 60, 90));
-    gfx_rrect_vgradient(s, r, (int)(size * 0.28f), RGB(255, 196, 70), RGB(255, 96, 110));
-    float R = size * 0.17f;
-    for (int i = 0; i < 8; i++) {
-        float a = i * (float)M_PI / 4.0f;
-        gfx_line(s, cx + cosf(a) * R * 1.55f, cy + sinf(a) * R * 1.55f, cx + cosf(a) * R * 2.05f,
-                 cy + sinf(a) * R * 2.05f, size * 0.055f, RGB(255, 255, 255));
-    }
-    gfx_fill_circle(s, cx, cy, R, RGB(255, 255, 255));
-}
 
 /* ---------- Bosh ekran ---------- */
 static void build_wallpaper(void) {
@@ -137,8 +132,135 @@ static void draw_home(surface_t *s) {
     ui_status_bar(s, status_h(), white);
 }
 
+/* ---------- Ilova jarayonlari (kompozitor) ---------- */
+#define APPHOST "/system/bin/apphost"
+
+typedef struct {
+    pid_t pid;
+    int sock;
+    uint32_t *shm;
+    surface_t *cache;          /* oxirgi tayyor kadr */
+    int has_frame;
+    int wants_kbd, sent_kbd, sent_dark, sent_anim;
+    int done_pending;          /* FRAME_DONE yuborilmagan (ilova fonda) */
+} remote_t;
+
+static remote_t remotes[32];
+static int use_remote;          /* 1 — ilovalar alohida jarayonlarda */
+
+static int app_index(const app_t *a) {
+    for (int i = 0; i < NAPPS; i++)
+        if (apps[i] == a) return i;
+    return -1;
+}
+
+static remote_t *remote_of(const app_t *a) {
+    if (!use_remote || !a) return NULL;
+    int i = app_index(a);
+    return i >= 0 ? &remotes[i] : NULL;
+}
+
+static void remote_send(remote_t *r, ipc_msg_t *m) {
+    if (r->pid > 0) send(r->sock, m, sizeof(*m), MSG_NOSIGNAL | MSG_DONTWAIT);
+}
+
+static rect_t content_for(int kbd) {
+    return rect_make(0, status_h(), W, H - status_h() - gesture_h() - (kbd ? kbd_height() : 0));
+}
+
+static void remote_configure(remote_t *r) {
+    rect_t c = content_for(r->wants_kbd);
+    ipc_msg_t m = { .type = MSG_CONFIGURE, .a = W, .b = H, .rx = c.x, .ry = c.y, .rw = c.w, .rh = c.h,
+                    .dark = theme.dark, .anim = ui_animations() };
+    r->sent_kbd = r->wants_kbd;
+    r->sent_dark = theme.dark;
+    r->sent_anim = ui_animations();
+    remote_send(r, &m);
+}
+
+static int remote_start(const app_t *a, remote_t *r) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) < 0) return -1;
+    int mfd = memfd_create(a->id, MFD_CLOEXEC);
+    size_t size = (size_t)W * H * 4;
+    if (mfd < 0 || ftruncate(mfd, (off_t)size) < 0) { close(sv[0]); close(sv[1]); if (mfd >= 0) close(mfd); return -1; }
+    void *mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+    if (mem == MAP_FAILED) { close(sv[0]); close(sv[1]); close(mfd); return -1; }
+    pid_t pid = fork();
+    if (pid == 0) {
+        /* fd 3 — soket, fd 4 — umumiy xotira (avval yuqori raqamlarga ko'chiramiz) */
+        int s2 = fcntl(sv[1], F_DUPFD, 10), m2 = fcntl(mfd, F_DUPFD, 10);
+        dup2(s2, IPC_SOCK_FD);
+        dup2(m2, IPC_SHM_FD);
+        execl(APPHOST, a->id, a->id, (char *)NULL);
+        _exit(127);
+    }
+    close(sv[1]);
+    close(mfd);
+    if (pid < 0) { close(sv[0]); munmap(mem, size); return -1; }
+    r->pid = pid;
+    r->sock = sv[0];
+    r->shm = mem;
+    if (!r->cache) r->cache = surface_create(W, H);
+    r->has_frame = 0;
+    r->wants_kbd = 0;
+    r->done_pending = 0;
+    remote_configure(r);
+    fprintf(stderr, "shell: %s ilovasi ishga tushdi (pid %d)\n", a->id, pid);
+    return 0;
+}
+
+static void remote_stop(remote_t *r) {
+    if (r->sock > 0) close(r->sock);
+    if (r->shm) munmap(r->shm, (size_t)W * H * 4);
+    r->pid = 0;
+    r->sock = -1;
+    r->shm = NULL;
+    r->has_frame = 0;
+}
+
+/* Ilovadan kelgan xabarlarni o'qiydi. Ekran yangilanishi kerak bo'lsa 1. */
+static int remote_read(const app_t *a, remote_t *r) {
+    int changed = 0;
+    ipc_msg_t m;
+    while (r->pid > 0 && recv(r->sock, &m, sizeof(m), MSG_DONTWAIT) == (ssize_t)sizeof(m)) {
+        switch (m.type) {
+        case MSG_COMMIT: {
+            int y0 = status_h(), y1 = H - gesture_h();
+            memcpy(r->cache->px + (size_t)y0 * W, r->shm + (size_t)y0 * W, (size_t)(y1 - y0) * W * 4);
+            r->has_frame = 1;
+            r->wants_kbd = m.a;
+            if (r->wants_kbd != r->sent_kbd) remote_configure(r);
+            if (a == current) {
+                ipc_msg_t d = { .type = MSG_FRAME_DONE };
+                remote_send(r, &d);
+            } else {
+                r->done_pending = 1; /* fonda — keyingi kadr kerak emas */
+            }
+            changed = 1;
+            break;
+        }
+        case MSG_NOTIFY:
+            notify_post(m.text, m.text2);
+            changed = 1;
+            break;
+        case MSG_SET_PREF:
+            m.text[sizeof(m.text) - 1] = 0;
+            prefs_set_int(m.text, m.a);
+            if (!strcmp(m.text, "dark_mode")) theme_set(m.a);
+            changed = 1;
+            break;
+        }
+    }
+    return changed;
+}
+
 /* ---------- Ilova qatlami ---------- */
-static int kbd_on(void) { return current && current->wants_keyboard && current->wants_keyboard(); }
+static int kbd_on(void) {
+    remote_t *r = remote_of(current);
+    if (r) return r->wants_kbd;
+    return current && current->wants_keyboard && current->wants_keyboard();
+}
 static rect_t kbd_rect(void) { return rect_make(0, H - gesture_h() - kbd_height(), W, kbd_height()); }
 static uint32_t kbd_bg(void) { return theme.dark ? RGB(22, 24, 31) : RGB(214, 217, 226); }
 
@@ -151,8 +273,20 @@ static void draw_app(surface_t *s, const app_t *a) {
     gfx_reset_clip(s);
     gfx_fill_rect(s, rect_make(0, 0, W, H), theme.bg);
     rect_t c = a == current ? app_content() : rect_make(0, status_h(), W, H - status_h() - gesture_h());
-    gfx_set_clip(s, c);
-    a->draw(s, c);
+    remote_t *r = remote_of(a);
+    if (r) {
+        /* Ilova jarayonining oxirgi kadri */
+        if (r->has_frame) {
+            int y0 = status_h(), y1 = H - gesture_h() - (a == current && kbd_on() ? kbd_height() : 0);
+            for (int y = y0; y < y1; y++)
+                memcpy(s->px + (size_t)y * s->stride, r->cache->px + (size_t)y * W, (size_t)W * 4);
+        } else {
+            text_draw_in(s, FONT_REGULAR, DP(28), c, ALIGN_CENTER, theme.text2, "Yuklanmoqda...");
+        }
+    } else {
+        gfx_set_clip(s, c);
+        a->draw(s, c);
+    }
     gfx_reset_clip(s);
     if (a == current && kbd_on()) {
         gfx_fill_rect(s, rect_make(0, H - gesture_h(), W, gesture_h()), kbd_bg());
@@ -192,7 +326,22 @@ static float ease_out(float t) { return 1.0f - (1.0f - t) * (1.0f - t) * (1.0f -
 static int animating(void) { return anim_start >= 0; }
 
 static void open_app(const app_t *a) {
-    if (a->open) a->open();
+    remote_t *r = remote_of(a);
+    if (r) {
+        if (r->pid <= 0 && remote_start(a, r) < 0) {
+            notify_post(a->title, "Ilovani ishga tushirib boʻlmadi");
+            return;
+        }
+        ipc_msg_t m = { .type = MSG_OPEN };
+        remote_send(r, &m);
+        if (r->done_pending) {
+            ipc_msg_t d = { .type = MSG_FRAME_DONE };
+            remote_send(r, &d);
+            r->done_pending = 0;
+        }
+    } else if (a->open) {
+        a->open();
+    }
     kbd_reset();
     current = a;
     closing = NULL;
@@ -202,7 +351,16 @@ static void open_app(const app_t *a) {
 
 static void go_home(void) {
     if (!current) return;
-    if (current->close) current->close();
+    remote_t *r = remote_of(current);
+    if (r) {
+        /* Bosilgan tugmalar "osilib" qolmasligi uchun bosishni bekor qilamiz */
+        ipc_msg_t m = { .type = MSG_EVENT, .ev = { .type = EV_POINTER_UP, .x = -10000, .y = -10000 } };
+        remote_send(r, &m);
+        ipc_msg_t c = { .type = MSG_CLOSE };
+        remote_send(r, &c);
+    } else if (current->close) {
+        current->close();
+    }
     kbd_reset();
     closing = ui_animations() ? current : NULL;
     current = NULL;
@@ -377,7 +535,40 @@ static int render(void) {
 static int shift_down;
 
 static void deliver(const event_t *ev) {
-    if (current && !animating()) current->event(ev, app_content());
+    if (!current || animating()) return;
+    remote_t *r = remote_of(current);
+    if (r) {
+        ipc_msg_t m = { .type = MSG_EVENT, .ev = *ev };
+        remote_send(r, &m);
+    } else {
+        current->event(ev, app_content());
+    }
+}
+
+/* Yiqilgan ilova jarayonlarini aniqlaydi. */
+static int reap_children(void) {
+    int changed = 0, status;
+    pid_t pid;
+    while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+        for (int i = 0; i < NAPPS; i++) {
+            if (remotes[i].pid != pid) continue;
+            int crashed = !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+            fprintf(stderr, "shell: %s ilovasi to'xtadi (holat %d)\n", apps[i]->id, status);
+            remote_stop(&remotes[i]);
+            if (crashed) {
+                char msg[96];
+                snprintf(msg, sizeof(msg), "%s kutilmaganda toʻxtadi", apps[i]->title);
+                notify_post("Tizim", msg);
+            }
+            if (current == apps[i]) {
+                current = NULL;
+                closing = NULL;
+                anim_start = -1;
+            }
+            changed = 1;
+        }
+    }
+    return changed;
 }
 
 static void handle(const event_t *ev) {
@@ -492,6 +683,13 @@ static int run_snapshot(int argc, char **argv, const char *fonts) {
             int x = 0, y = 0;
             sscanf(argv[++i], "%d,%d", &x, &y);
             tap(x, y);
+        } else if (!strcmp(argv[i], "--wait") && i + 1 < argc) {
+            /* Ilova fon ishlarini (masalan, tarmoq so'rovi) kutish */
+            double until = now_s() + atof(argv[++i]);
+            while (now_s() < until) {
+                if (current && current->tick) current->tick();
+                usleep(50000);
+            }
         } else if (!strcmp(argv[i], "--text") && i + 1 < argc) {
             /* Matnni ekran klaviaturasidan kiritilgandek yuboradi */
             const char *p = argv[++i];
@@ -516,12 +714,15 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--snapshot")) return run_snapshot(argc, argv, fonts);
 
     display_t *d = NULL;
-    for (int tries = 0; tries < 50 && !(d = display_open("/dev/fb0")); tries++) usleep(100000);
+    for (int tries = 0; tries < 50 && !(d = display_open()); tries++) usleep(100000);
     if (!d) {
         fprintf(stderr, "shell: ekran topilmadi\n");
         return 1;
     }
     setup(display_width(d), display_height(d), fonts);
+    use_remote = !getenv("NUR_INPROC") && access(APPHOST, X_OK) == 0;
+    fprintf(stderr, "shell: ilovalar %s\n", use_remote ? "alohida jarayonlarda" : "shell ichida");
+    signal(SIGPIPE, SIG_IGN);
     int n = input_open(W, H);
     fprintf(stderr, "shell: %d ta kiritish qurilmasi\n", n);
 
@@ -533,7 +734,16 @@ int main(int argc, char **argv) {
         time_t sec = time(NULL);
         if (sec != last_sec) { dirty = 1; last_sec = sec; }
         if (busy) dirty = 1;
-        if (current && !animating() && current->tick && current->tick()) dirty = 1;
+        if (current && !remote_of(current) && !animating() && current->tick && current->tick()) dirty = 1;
+        if (use_remote) {
+            if (reap_children()) dirty = 1;
+            for (int i = 0; i < NAPPS; i++) {
+                remote_t *r = &remotes[i];
+                if (r->pid <= 0) continue;
+                if (r->sent_dark != theme.dark || r->sent_anim != ui_animations()) remote_configure(r);
+                if (remote_read(apps[i], r)) dirty = 1;
+            }
+        }
         if (dirty) {
             busy = render();
             draw_cursor(frame);
@@ -543,14 +753,20 @@ int main(int argc, char **argv) {
 
         int timeout = 1000;
         if (busy) timeout = 12;
-        else if (current && current->tick) timeout = 33;
+        else if (current && !remote_of(current) && current->tick) timeout = 33;
+        else if (use_remote) timeout = 250; /* yiqilgan ilovalarni tekshirish uchun */
 
-        struct pollfd pfd[INPUT_MAX_DEVICES];
+        struct pollfd pfd[INPUT_MAX_DEVICES + 32];
         int fds[INPUT_MAX_DEVICES];
         int nf = input_fds(fds, INPUT_MAX_DEVICES);
         for (int i = 0; i < nf; i++) { pfd[i].fd = fds[i]; pfd[i].events = POLLIN; pfd[i].revents = 0; }
+        int ninput = nf;
+        for (int i = 0; use_remote && i < NAPPS; i++)
+            if (remotes[i].pid > 0) { pfd[nf].fd = remotes[i].sock; pfd[nf].events = POLLIN; pfd[nf].revents = 0; nf++; }
         int r = poll(pfd, (nfds_t)nf, timeout);
         if (r < 0 && errno != EINTR) break;
+        for (int i = ninput; r > 0 && i < nf; i++)
+            if (pfd[i].revents) dirty = 1;
         if (r > 0) {
             event_t evs[64];
             int ne = input_read(evs, 64);

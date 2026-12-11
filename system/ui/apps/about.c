@@ -12,8 +12,6 @@ static void icon(surface_t *s, rect_t r) {
 
 static void open_app(void) {}
 
-void draw_logo(surface_t *s, float cx, float cy, float size);
-
 static void draw(surface_t *s, rect_t c) {
     gfx_fill_rect(s, c, theme.bg);
     float cy = c.y + c.h * 0.28f;

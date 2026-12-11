@@ -1,12 +1,14 @@
 /* Nur OS — mavzu va umumiy vidjetlar. */
 #include "ui.h"
 
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "net.h"
 #include "prefs.h"
 #include "sysinfo.h"
 
@@ -75,13 +77,24 @@ int ui_tapped(const event_t *ev, rect_t r) {
     return rect_contains(r, ptr.start_x, ptr.start_y) && rect_contains(r, ev->x, ev->y);
 }
 
+void (*ui_pref_hook)(const char *key, int value);
+
+void ui_set_pref(const char *key, int value) {
+    if (ui_pref_hook) {
+        prefs_set_local(key, value);
+        ui_pref_hook(key, value);
+    } else {
+        prefs_set_int(key, value);
+    }
+}
+
 void theme_toggle(void) {
     theme_set(!theme.dark);
-    prefs_set_int("dark_mode", theme.dark);
+    ui_set_pref("dark_mode", theme.dark);
 }
 
 int ui_animations(void) { return prefs_get_int("animations", 1); }
-void ui_set_animations(int on) { prefs_set_int("animations", on); }
+void ui_set_animations(int on) { ui_set_pref("animations", on); }
 
 static double mono_now(void) {
     struct timespec ts;
@@ -192,12 +205,21 @@ void ui_status_bar(surface_t *s, int h, uint32_t fg) {
     fill.w = fill.w * pct / 100;
     gfx_fill_rrect(s, fill, DP(2), fg);
 
-    int bx = body.x - DP(16);
-    for (int i = 0; i < 4; i++) {
-        int bar_h = DP(6) + i * DP(4);
-        gfx_fill_rrect(s, rect_make(bx - (3 - i) * DP(8) - DP(5), by + bh - bar_h, DP(5), bar_h), DP(2),
-                       i < 3 ? fg : WITH_ALPHA(fg, 90));
+    /* Tarmoq belgisi (netd holati bo'yicha) */
+    static net_state_t ns;
+    static time_t last_check;
+    if (now != last_check) { net_get_state(&ns); last_check = now; }
+    float cx = body.x - DP(34), base = by + bh + DP(1);
+    uint32_t c = ns.up ? fg : WITH_ALPHA(fg, 80);
+    for (int k = 1; k <= 3; k++) {
+        float R = DP(7) * k;
+        for (int i = 0; i < 6; i++) {
+            float a0 = (float)M_PI * (1.25f + 0.5f * i / 6), a1 = (float)M_PI * (1.25f + 0.5f * (i + 1) / 6);
+            gfx_line(s, cx + cosf(a0) * R, base + sinf(a0) * R, cx + cosf(a1) * R, base + sinf(a1) * R, DP(3), c);
+        }
     }
+    gfx_fill_circle(s, cx, base - DP(1), DP(2.5f), c);
+    if (!ns.up) gfx_line(s, cx - DP(14), base - DP(20), cx + DP(14), base + DP(2), DP(3), fg);
 }
 
 void ui_app_icon(surface_t *s, const app_t *a, rect_t r) {
@@ -214,4 +236,19 @@ void ui_request_reboot(void) {
 void ui_request_poweroff(void) {
     sync();
     if (getpid() != 1) kill(1, SIGUSR2);
+}
+
+/* ---------- Logotip: "nur" — yorug'lik ---------- */
+void draw_logo(surface_t *s, float cx, float cy, float size) {
+    rect_t r = rect_make((int)(cx - size / 2), (int)(cy - size / 2), (int)size, (int)size);
+    gfx_shadow(s, rect_make(r.x, r.y + (int)(size * 0.05f), r.w, r.h), (int)(size * 0.28f), (int)(size * 0.14f),
+               RGBA(255, 120, 60, 90));
+    gfx_rrect_vgradient(s, r, (int)(size * 0.28f), RGB(255, 196, 70), RGB(255, 96, 110));
+    float R = size * 0.17f;
+    for (int i = 0; i < 8; i++) {
+        float a = i * (float)M_PI / 4.0f;
+        gfx_line(s, cx + cosf(a) * R * 1.55f, cy + sinf(a) * R * 1.55f, cx + cosf(a) * R * 2.05f,
+                 cy + sinf(a) * R * 2.05f, size * 0.055f, RGB(255, 255, 255));
+    }
+    gfx_fill_circle(s, cx, cy, R, RGB(255, 255, 255));
 }

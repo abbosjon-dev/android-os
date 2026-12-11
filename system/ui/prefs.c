@@ -58,6 +58,15 @@ int write_file_atomic(const char *path, const char *data, int len) {
     fsync(fd);
     close(fd);
     if (rename(tmp, path) < 0) { unlink(tmp); return -1; }
+    /* Papkani ham fsync qilamiz — aks holda rename tok o'chganda yo'qolishi mumkin. */
+    char dir[600];
+    snprintf(dir, sizeof(dir), "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash) {
+        *slash = 0;
+        int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dfd >= 0) { fsync(dfd); close(dfd); }
+    }
     return 0;
 }
 
@@ -95,17 +104,20 @@ int prefs_get_int(const char *key, int def) {
     return def;
 }
 
-void prefs_set_int(const char *key, int value) {
+static void set_value(const char *key, int value, int save) {
     for (int i = 0; i < nprefs; i++)
         if (!strcmp(prefs[i].key, key)) {
             if (prefs[i].value == value) return;
             prefs[i].value = value;
-            prefs_save();
+            if (save) prefs_save();
             return;
         }
     if (nprefs >= MAX_PREFS) return;
     snprintf(prefs[nprefs].key, sizeof(prefs[0].key), "%s", key);
     prefs[nprefs].value = value;
     nprefs++;
-    prefs_save();
+    if (save) prefs_save();
 }
+
+void prefs_set_int(const char *key, int value) { set_value(key, value, 1); }
+void prefs_set_local(const char *key, int value) { set_value(key, value, 0); }

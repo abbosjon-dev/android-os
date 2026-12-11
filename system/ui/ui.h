@@ -7,7 +7,7 @@
 #include "input.h"
 
 #define OS_NAME     "Nur OS"
-#define OS_VERSION  "0.2"
+#define OS_VERSION  "0.3"
 
 /* ---- O'lcham: dizayn 720 piksel kenglik uchun chizilgan ---- */
 extern float ui_scale;
@@ -25,6 +25,10 @@ void theme_toggle(void);
 /* Animatsiyalar yoqilganmi (sozlama). */
 int ui_animations(void);
 void ui_set_animations(int on);
+/* Ilova jarayonida sozlama o'zgarishini shell'ga yuborish uchun (aks holda NULL — to'g'ridan-to'g'ri saqlanadi). */
+extern void (*ui_pref_hook)(const char *key, int value);
+/* Sozlamani saqlash (ilova jarayonida — shell orqali). */
+void ui_set_pref(const char *key, int value);
 
 /* ---- Bosish holati (tugmalarni "bosilgan" ko'rsatish uchun) ---- */
 typedef struct {
@@ -74,8 +78,10 @@ typedef struct app {
 } app_t;
 
 void ui_app_icon(surface_t *s, const app_t *a, rect_t r);
+/* Tizim logotipi (yorug'lik — "nur"). */
+void draw_logo(surface_t *s, float cx, float cy, float size);
 
-extern const app_t app_settings, app_clock, app_calculator, app_monitor, app_about, app_notes;
+extern const app_t app_settings, app_clock, app_calculator, app_monitor, app_about, app_notes, app_weather, app_network;
 
 /* Tizimga buyruq (init'ga signal). */
 void ui_request_reboot(void);

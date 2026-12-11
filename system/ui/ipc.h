@@ -1,0 +1,44 @@
+/* Nur OS — shell (kompozitor) va ilova jarayonlari orasidagi protokol.
+ *
+ * Har bir ilova alohida jarayonda ishlaydi (/system/bin/apphost <id>).
+ * shell uni ishga tushirganda ikki fayl deskriptor beradi:
+ *   fd 3 — SOCK_SEQPACKET juftligi (xabarlar chegarasi saqlanadi);
+ *   fd 4 — umumiy xotira (memfd), ekran o'lchamidagi XRGB8888 bufer.
+ *
+ * Kadr sikli:  ilova buferga chizadi → MSG_COMMIT → shell kadrni nusxalaydi
+ *              → MSG_FRAME_DONE → ilova keyingi kadrni chizishi mumkin.
+ */
+#ifndef NUR_IPC_H
+#define NUR_IPC_H
+
+#include <stdint.h>
+
+#include "input.h"
+
+#define IPC_SOCK_FD 3
+#define IPC_SHM_FD  4
+
+enum {
+    /* shell → ilova */
+    MSG_CONFIGURE = 1,  /* a=w b=h; rect = ilova sohasi; dark, anim */
+    MSG_OPEN,           /* ilova ekranga chiqdi */
+    MSG_CLOSE,          /* bosh ekranga qaytildi */
+    MSG_EVENT,          /* kiritish hodisasi (ekran koordinatalarida) */
+    MSG_FRAME_DONE,     /* oldingi kadr olindi, yangisini chizish mumkin */
+    /* ilova → shell */
+    MSG_COMMIT = 100,   /* kadr tayyor; a = klaviatura kerakmi */
+    MSG_NOTIFY,         /* bildirishnoma: text = ilova nomi, text2 = matn */
+    MSG_SET_PREF,       /* sozlama: text = kalit, a = qiymat */
+};
+
+typedef struct {
+    uint32_t type;
+    int32_t a, b;
+    int32_t rx, ry, rw, rh;   /* ilova sohasi */
+    int32_t dark, anim;
+    event_t ev;
+    char text[32];
+    char text2[96];
+} ipc_msg_t;
+
+#endif

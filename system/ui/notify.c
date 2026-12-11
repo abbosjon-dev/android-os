@@ -17,7 +17,10 @@ static double mono(void) {
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
+void (*notify_hook_fn)(const char *app, const char *text);
+
 void notify_post(const char *app, const char *text) {
+    if (notify_hook_fn) { notify_hook_fn(app, text); return; }
     if (count == NOTIFY_MAX) count--;
     memmove(&items[1], &items[0], sizeof(items[0]) * (size_t)count);
     snprintf(items[0].app, sizeof(items[0].app), "%s", app);

@@ -14,6 +14,8 @@ typedef struct {
 
 /* Yangi bildirishnoma: tezkor panelga qo'shiladi va ekran tepasida qisqa ko'rinadi. */
 void notify_post(const char *app, const char *text);
+/* Ilova jarayonida: bildirishnomani shell'ga yuborish (NULL bo'lsa — mahalliy). */
+extern void (*notify_hook_fn)(const char *app, const char *text);
 int notify_count(void);
 /* 0 — eng yangisi. */
 const notification_t *notify_get(int i);

@@ -14,13 +14,16 @@
 - [x] Bildirishnomalar va tezkor sozlamalar paneli (yuqoridan pastga surish)
 - [x] Surish (scroll) va inertsiya
 - [x] Eslatmalar ilovasi (matn kiritish va saqlash namunasi)
-- [ ] DRM/KMS backend (vsync, page flip) — fbdev o'rniga
-- [ ] Ilovalarni alohida jarayonlarga ajratish va IPC (binder yoki o'zimizning protokol)
+- [x] DRM/KMS backend (vsync, page flip) — fbdev o'rniga
+- [x] Ilovalarni alohida jarayonlarga ajratish va IPC (o'zimizning protokol: socketpair + memfd)
 - [ ] Klaviatura: kirill alifbosi, matn ichida kursorni siljitish, nusxa olish/qo'yish
 - [ ] Bir nechta barmoq (multi-touch)
 
 ## 3-bosqich: tarmoq va ilovalar
-- [ ] Tarmoq: virtio-net, DHCP, DNS; keyin Wi-Fi
+- [x] Tarmoq: virtio-net, DHCP, DNS, HTTP/1.1
+- [x] Ob-havo va Tarmoq ilovalari
+- [ ] HTTPS (TLS), Wi-Fi
+- [ ] Ilovalar uchun xavfsizlik: alohida foydalanuvchi (uid), seccomp, ruxsatlar
 - [ ] Ilovalar formati va o'rnatuvchi (paket menejeri)
 - [ ] Ilova SDK: ilovalarni qanday tilda yozish (C / Rust / skript tili)
 - [ ] Brauzer yoki WebView (masalan, WebKit asosida)
