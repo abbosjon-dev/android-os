@@ -351,7 +351,8 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
         bit = CP_ALIGN;
     } else if (!strcmp(prop, "display")) {
         if (word_eq(v, vl, "none")) d->display = CSS_DISP_NONE;
-        else if (has_word(v, vl, "inline") || has_word(v, vl, "inline-block") || has_word(v, vl, "inline-flex") ||
+        else if (has_word(v, vl, "flex") || has_word(v, vl, "inline-flex")) d->display = CSS_DISP_FLEX;
+        else if (has_word(v, vl, "inline") || has_word(v, vl, "inline-block") ||
                  word_eq(v, vl, "contents") || word_eq(v, vl, "table-cell"))
             d->display = CSS_DISP_INLINE;
         else d->display = CSS_DISP_BLOCK;
@@ -453,6 +454,109 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
             } else if (length_px(tok[0], pl, &px)) bit = CP_RADIUS;
             if (bit) d->radius = (int16_t)(px < 0 ? 0 : px > 999 ? 999 : px);
         }
+    } else if (!strcmp(prop, "flex-direction")) {
+        d->fdir = (uint8_t)(word_eq(v, vl, "column") || word_eq(v, vl, "column-reverse"));
+        bit = CP_FDIR;
+    } else if (!strcmp(prop, "flex-wrap")) {
+        d->fwrap = (uint8_t)(word_eq(v, vl, "wrap") || word_eq(v, vl, "wrap-reverse"));
+        bit = CP_FWRAP;
+    } else if (!strcmp(prop, "flex-flow")) {
+        const char *tok[2];
+        int tl[2], k = split_tokens(v, vl, tok, tl, 2);
+        for (int i = 0; i < k; i++) {
+            if (word_eq(tok[i], tl[i], "column") || word_eq(tok[i], tl[i], "column-reverse")) { d->fdir = 1; bit |= CP_FDIR; }
+            else if (word_eq(tok[i], tl[i], "row") || word_eq(tok[i], tl[i], "row-reverse")) { d->fdir = 0; bit |= CP_FDIR; }
+            else if (word_eq(tok[i], tl[i], "wrap")) { d->fwrap = 1; bit |= CP_FWRAP; }
+            else if (word_eq(tok[i], tl[i], "nowrap")) { d->fwrap = 0; bit |= CP_FWRAP; }
+        }
+    } else if (!strcmp(prop, "justify-content")) {
+        static const struct { const char *k; int v; } jc[] = {
+            { "center", CSS_JC_CENTER }, { "flex-end", CSS_JC_END }, { "end", CSS_JC_END }, { "right", CSS_JC_END },
+            { "space-between", CSS_JC_BETWEEN }, { "space-around", CSS_JC_AROUND }, { "space-evenly", CSS_JC_EVENLY },
+        };
+        d->justify = CSS_JC_START;
+        for (size_t i = 0; i < sizeof(jc) / sizeof(jc[0]); i++)
+            if (has_word(v, vl, jc[i].k)) d->justify = (uint8_t)jc[i].v;
+        bit = CP_JUSTIFY;
+    } else if (!strcmp(prop, "align-items")) {
+        if (has_word(v, vl, "center")) d->aligni = CSS_AI_CENTER;
+        else if (has_word(v, vl, "flex-start") || has_word(v, vl, "start") || has_word(v, vl, "baseline")) d->aligni = CSS_AI_START;
+        else if (has_word(v, vl, "flex-end") || has_word(v, vl, "end")) d->aligni = CSS_AI_END;
+        else d->aligni = CSS_AI_STRETCH;
+        bit = CP_ALIGNI;
+    } else if (!strcmp(prop, "gap") || !strcmp(prop, "grid-gap") || !strcmp(prop, "row-gap") || !strcmp(prop, "column-gap")) {
+        const char *tok[2];
+        int tl[2], k = split_tokens(v, vl, tok, tl, 2);
+        float a, b;
+        if (k > 0 && length_px(tok[0], tl[0], &a)) {
+            b = a;
+            if (k > 1 && !length_px(tok[1], tl[1], &b)) b = a;
+            if (prop[0] == 'r') d->gap_r = clamp_margin(a);
+            else if (prop[0] == 'c') d->gap_c = clamp_margin(a);
+            else { d->gap_r = clamp_margin(a); d->gap_c = clamp_margin(b); }
+            bit = CP_GAP;
+        }
+    } else if (!strcmp(prop, "flex-grow")) {
+        char buf[16];
+        if (vl > 0 && vl < 16) {
+            memcpy(buf, v, (size_t)vl);
+            buf[vl] = 0;
+            float g = strtof(buf, NULL);
+            d->grow = g < 0 ? 0 : g > 100 ? 100 : g;
+            bit = CP_GROW;
+        }
+    } else if (!strcmp(prop, "flex-basis") || !strcmp(prop, "width")) {
+        int is_w = prop[0] == 'w';
+        uint8_t unit = CSS_LEN_AUTO;
+        int16_t val = 0;
+        float px;
+        if (vl > 1 && v[vl - 1] == '%') {
+            char buf[16];
+            if (vl < 16) {
+                memcpy(buf, v, (size_t)vl - 1);
+                buf[vl - 1] = 0;
+                float p = strtof(buf, NULL);
+                unit = CSS_LEN_PCT;
+                val = (int16_t)(p < 0 ? 0 : p > 100 ? 100 : p);
+            }
+        } else if (length_px(v, vl, &px)) {
+            unit = CSS_LEN_PX;
+            val = (int16_t)(px < 0 ? 0 : px > 30000 ? 30000 : px);
+        }
+        if (is_w) { d->width_unit = unit; d->width = val; bit = CP_WIDTH; }
+        else { d->basis_unit = unit; d->basis = val; bit = CP_BASIS; }
+    } else if (!strcmp(prop, "flex")) {
+        /* flex: none | auto | <grow> [<shrink>] [<basis>] */
+        const char *tok[3];
+        int tl[3], k = split_tokens(v, vl, tok, tl, 3);
+        if (k == 1 && word_eq(tok[0], tl[0], "none")) { d->grow = 0; d->basis_unit = CSS_LEN_AUTO; }
+        else if (k == 1 && word_eq(tok[0], tl[0], "auto")) { d->grow = 1; d->basis_unit = CSS_LEN_AUTO; }
+        else if (k >= 1) {
+            /* birliksiz sonlar: grow, shrink; uzunlik/foiz/auto — basis. Faqat grow berilsa basis 0. */
+            int nums = 0, has_basis = 0;
+            d->grow = 1;
+            for (int i = 0; i < k; i++) {
+                char buf[16];
+                float px;
+                if (tl[i] > 15) continue;
+                memcpy(buf, tok[i], (size_t)tl[i]);
+                buf[tl[i]] = 0;
+                char *end;
+                float x = strtof(buf, &end);
+                if (end != buf && !*end) {
+                    if (nums == 0) d->grow = x < 0 ? 0 : x > 100 ? 100 : x;
+                    nums++;
+                } else if (end != buf && !strcmp(end, "%")) {
+                    d->basis_unit = CSS_LEN_PCT; d->basis = (int16_t)(x < 0 ? 0 : x > 100 ? 100 : x); has_basis = 1;
+                } else if (length_px(tok[i], tl[i], &px)) {
+                    d->basis_unit = CSS_LEN_PX; d->basis = (int16_t)(px < 0 ? 0 : px > 30000 ? 30000 : px); has_basis = 1;
+                } else if (word_eq(tok[i], tl[i], "auto")) {
+                    d->basis_unit = CSS_LEN_AUTO; has_basis = 1;
+                }
+            }
+            if (!has_basis) { d->basis_unit = CSS_LEN_PX; d->basis = 0; }
+        }
+        if (k >= 1) bit = CP_GROW | CP_BASIS;
     } else if (!strcmp(prop, "max-width")) {
         float px;
         if (word_eq(v, vl, "none")) { d->maxw = 0; bit = CP_MAXW; }
@@ -764,6 +868,14 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
     if (m & CP_RADIUS) o->radius = d->radius;
     if (m & CP_MAXW) o->maxw = d->maxw;
     if (m & CP_MAUTO) o->mauto = d->mauto;
+    if (m & CP_FDIR) o->fdir = d->fdir;
+    if (m & CP_FWRAP) o->fwrap = d->fwrap;
+    if (m & CP_JUSTIFY) o->justify = d->justify;
+    if (m & CP_ALIGNI) o->aligni = d->aligni;
+    if (m & CP_GAP) { o->gap_r = d->gap_r; o->gap_c = d->gap_c; }
+    if (m & CP_GROW) o->grow = d->grow;
+    if (m & CP_BASIS) { o->basis_unit = d->basis_unit; o->basis = d->basis; }
+    if (m & CP_WIDTH) { o->width_unit = d->width_unit; o->width = d->width; }
     o->set |= m;
 }
 

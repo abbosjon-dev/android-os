@@ -595,7 +595,24 @@ typedef struct {
     int list_ord, list_n;   /* ol uchun hisoblagich */
     int quote_box;          /* blockquote chizig'i */
     int y0;
+    int flex;               /* flex konteyner: L->flex indeksi + 1 (0 — emas) */
+    int fitem;              /* flex element: reja indeksi + 1, -1 — rejadan tashqari, 0 — emas */
+    int fwr;                /* flex element yopilganda L->width ga qaytariladi */
+    int anon;               /* flex ichidagi matn uchun yasalgan "anonim" element */
 } st_t;
+
+/* Flexbox rejasi: konteyner ochilganda bevosita bolalar oldindan o'lchanadi va har biriga
+ * ustun (x, kenglik) beriladi; keyin har bola o'z ustunida odatdagidek joylashtiriladi. */
+#define FLEX_ITEMS 64
+#define FLEX_DEPTH 16
+typedef struct {
+    int dir, justify, align, gap_c, gap_r;
+    int n, next, placed;
+    int x[FLEX_ITEMS], w[FLEX_ITEMS], line[FLEX_ITEMS];
+    int box0[FLEX_ITEMS], box1[FLEX_ITEMS], bgbox[FLEX_ITEMS], bottom[FLEX_ITEMS];
+    int cont_lx, cont_w;
+    int line_y, cur_line, line_first, line_last, max_bottom;
+} flex_t;
 
 typedef struct {
     hdoc_t *d;
@@ -604,6 +621,8 @@ typedef struct {
     int sp;
     int x, y, line_start, line_h, space, last_margin;
     int lx;                 /* joriy qator boshlanadigan x (indent) */
+    flex_t flex[FLEX_DEPTH];
+    int nflex;
 } lay_t;
 
 static st_t *top(lay_t *L) { return &L->st[L->sp]; }
@@ -668,14 +687,20 @@ static void block_break(lay_t *L, int margin) {
     L->line_h = line_height(top(L)->size);
 }
 
+static int utf8_len1(const char *w, int n) { /* birinchi belgining baytlari */
+    int k = 1;
+    while (k < n && ((unsigned char)w[k] & 0xC0) == 0x80) k++;
+    return k;
+}
+
 static void place_text(lay_t *L, const char *w, int n, int add_space) {
     st_t *s = top(L);
     if (s->hidden || n <= 0) return;
     int ww = text_width_n((font_weight_t)s->font, s->size, w, n);
     int sw = add_space && L->x > L->lx ? text_width((font_weight_t)s->font, s->size, " ") : 0;
     if (L->x + sw + ww > L->width && L->x > L->lx) { finish_line(L); sw = 0; }
-    /* juda uzun so'z — bo'laklarga */
-    if (ww > L->width - L->lx) {
+    /* juda uzun so'z — bo'laklarga (bitta belgi ustundan keng bo'lsa ham joylanadi) */
+    if (ww > L->width - L->lx && n > 1 && utf8_len1(w, n) < n) {
         int i = 0;
         while (i < n) {
             int j = i, best = i;
@@ -856,6 +881,7 @@ static void push(lay_t *L, int tag) {
     s->mb = -1;
     s->id = s->cls = -1;
     s->block = is_block(tag);
+    s->flex = s->fitem = s->fwr = s->anon = 0;
 }
 
 /* ---------- CSS ---------- */
@@ -918,6 +944,362 @@ static int leaf_hidden(lay_t *L, const hop_t *o) {
 }
 
 static void pop_to(lay_t *L, int tag);
+static void close_top(lay_t *L);
+
+/* ---------- Flexbox ---------- */
+static int is_void_tag(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT; }
+
+static int blank_text(const char *t, int n) {
+    for (int i = 0; i < n; i++)
+        if (!isspace((unsigned char)t[i])) return 0;
+    return 1;
+}
+
+/* ops[i, end) dagi mazmunning tabiiy (bir qatorli) va eng kichik (eng uzun so'z) kengligi. */
+static void flex_measure(lay_t *L, int i, int end, int size0, const css_decl_t *root, int *nat, int *mn) {
+    hdoc_t *d = L->d;
+    int cur = 0, best = 0, minw = 0;
+    int ssz[64], sfn[64], sp = 0, size = size0, font = FONT_REGULAR;
+    for (int k = i; k < end && k < d->nops; k++) {
+        const hop_t *o = &d->ops[k];
+        if (o->kind == OP_TEXT) {
+            const char *t = d->pool + o->a;
+            int n = o->b, q = 0, space = text_width((font_weight_t)font, size, " ");
+            while (q < n) {
+                int ws = 0;
+                while (q < n && isspace((unsigned char)t[q])) { q++; ws = 1; }
+                int e = q;
+                while (e < n && !isspace((unsigned char)t[e])) e++;
+                if (e > q) {
+                    int w = text_width_n((font_weight_t)font, size, t + q, e - q);
+                    if (cur > 0 && ws) cur += space;
+                    cur += w;
+                    if (w > minw) minw = w;
+                }
+                q = e;
+            }
+            continue;
+        }
+        int t = o->tag;
+        if (o->kind == OP_OPEN) {
+            if (t == T_BR || t == T_HR || (is_block(t) && k > i)) { if (cur > best) best = cur; cur = 0; }
+            if (t == T_IMG && o->a >= 0) {
+                himg_t *im = &d->imgs[o->a];
+                int w = im->attr_w > 0 ? CSS(im->attr_w) : im->nat_w > 0 ? CSS(im->nat_w) : 0;
+                cur += w;
+                if (w > minw) minw = w;
+            } else if (t == T_INPUT && o->a >= 0) {
+                hfield_t *f = &d->fields[o->a];
+                int w = f->type == HF_HIDDEN ? 0 :
+                        (f->type == HF_SUBMIT || f->type == HF_BUTTON) ? text_width(FONT_MEDIUM, html_base_size(), f->value) + CSS(28)
+                                                                     : CSS(180);
+                cur += w + CSS(6);
+                if (w > minw) minw = w;
+            } else if (!is_void_tag(t) && sp < 64) {
+                ssz[sp] = size; sfn[sp] = font; sp++;
+                switch (t) {
+                case T_H1: size = CSS(27); font = FONT_SEMIBOLD; break;
+                case T_H2: size = CSS(22); font = FONT_SEMIBOLD; break;
+                case T_H3: size = CSS(19); font = FONT_SEMIBOLD; break;
+                case T_H4: case T_H5: case T_H6: size = CSS(17); font = FONT_SEMIBOLD; break;
+                case T_B: case T_STRONG: case T_TH: case T_BUTTON: font = FONT_SEMIBOLD; break;
+                case T_SMALL: size = size * 82 / 100; break;
+                }
+                if (t == T_BUTTON) cur += CSS(28);
+                if (k == i && root) { /* elementning o'z shrifti */
+                    if (root->set & CP_FSIZE) size = root->fsize_unit == CSS_FS_PX ? CSS(root->fsize) : (int)(ssz[sp - 1] * root->fsize);
+                    if (size < CSS(8)) size = CSS(8);
+                    if (root->set & CP_WEIGHT) font = root->bold ? FONT_SEMIBOLD : FONT_REGULAR;
+                }
+            }
+        } else {
+            if (sp > 0) { sp--; size = ssz[sp]; font = sfn[sp]; }
+            if (is_block(t)) { if (cur > best) best = cur; cur = 0; }
+        }
+    }
+    if (cur > best) best = cur;
+    *nat = best;
+    *mn = minw;
+}
+
+typedef struct { int op, end, anon; } fchild_t;
+
+static int in_stack(lay_t *L, int tag) {
+    for (int i = L->sp; i > 0; i--)
+        if (L->st[i].tag == tag) return 1;
+    return 0;
+}
+
+/* ops[ci] da ochilgan konteynerning bevosita bolalari (open_tag'dagi avtomatik yopish qoidalari bilan). */
+static int flex_children(lay_t *L, int ci, fchild_t *ch, int max) {
+    hdoc_t *d = L->d;
+    int stk[256], sp = 0, n = 0;
+    int lim = ci + 1 + 50000 < d->nops ? ci + 1 + 50000 : d->nops; /* yopilmagan konteyner — kvadratik vaqt bo'lmasin */
+    for (int k = ci + 1; k < lim; k++) {
+        const hop_t *o = &d->ops[k];
+        if (o->kind == OP_TEXT) {
+            if (sp == 0 && !blank_text(d->pool + o->a, o->b)) {
+                if (n > 0 && ch[n - 1].anon && ch[n - 1].end == k) ch[n - 1].end = k + 1;
+                else if (n < max) ch[n++] = (fchild_t){ k, k + 1, 1 };
+            }
+            continue;
+        }
+        int t = o->tag;
+        if (o->kind == OP_OPEN) {
+            int was = sp;
+            if (t == T_LI || t == T_DT || t == T_DD) {
+                for (int j = sp - 1; j >= 0; j--) {
+                    if (stk[j] == T_UL || stk[j] == T_OL || stk[j] == T_DL) break;
+                    if (stk[j] == T_LI || stk[j] == T_DT || stk[j] == T_DD) { sp = j; break; }
+                }
+            } else if (t == T_TD || t == T_TH || t == T_TR) {
+                for (int j = sp - 1; j >= 0; j--) {
+                    if (stk[j] == T_TABLE || (t != T_TR && stk[j] == T_TR)) break;
+                    if (stk[j] == t || (t != T_TR && (stk[j] == T_TD || stk[j] == T_TH))) { sp = j; break; }
+                }
+            }
+            if (is_block(t) && sp > 0 && stk[sp - 1] == T_P) sp--;
+            if (was > 0 && sp == 0 && n > 0) ch[n - 1].end = k;
+            if (sp == 0) {
+                if (t == T_BR || t == T_HR) continue;
+                if (n < max) ch[n++] = (fchild_t){ k, k + 1, 0 };
+            }
+            if (!is_void_tag(t) && sp < 256) stk[sp++] = t;
+            continue;
+        }
+        int j = sp - 1;
+        while (j >= 0 && stk[j] != t) j--;
+        if (j < 0) {
+            if (t == d->ops[ci].tag || in_stack(L, t)) break; /* konteyner (yoki ajdod) yopildi */
+            continue;
+        }
+        sp = j;
+        if (sp == 0 && n > 0) ch[n - 1].end = k + 1;
+    }
+    return n;
+}
+
+static int css_len(int unit, int v, int avail) {
+    return unit == CSS_LEN_PCT ? (int)((long long)avail * v / 100) : CSS(v);
+}
+
+/* Bitta flex qatoridagi [a, b) elementlarning kengligi va x o'rni. */
+static void flex_line(flex_t *f, int a, int b, const int *basis, const int *minw, const float *grow, int avail) {
+    int cnt = b - a, sum = f->gap_c * (cnt - 1);
+    float gs = 0;
+    for (int k = a; k < b; k++) { f->w[k] = basis[k]; sum += basis[k]; gs += grow[k]; }
+    int free = avail - sum;
+    if (free > 0 && gs > 0) {
+        int given = 0, lastg = -1;
+        for (int k = a; k < b; k++)
+            if (grow[k] > 0) { int add = (int)(free * grow[k] / gs); f->w[k] += add; given += add; lastg = k; }
+        if (lastg >= 0) f->w[lastg] += free - given;
+    } else if (free < 0) {
+        int shrinkable = 0;
+        for (int k = a; k < b; k++) shrinkable += basis[k] > minw[k] ? basis[k] - minw[k] : 0;
+        if (shrinkable > 0) {
+            int take = -free < shrinkable ? -free : shrinkable;
+            for (int k = a; k < b; k++)
+                if (basis[k] > minw[k]) f->w[k] -= (int)((long long)take * (basis[k] - minw[k]) / shrinkable);
+        }
+    }
+    int used = f->gap_c * (cnt - 1);
+    for (int k = a; k < b; k++) { if (f->w[k] < CSS(4)) f->w[k] = CSS(4); used += f->w[k]; }
+    free = avail - used;
+    if (free < 0) free = 0;
+    int x = 0, between = f->gap_c;
+    switch (f->justify) {
+    case CSS_JC_CENTER: x = free / 2; break;
+    case CSS_JC_END: x = free; break;
+    case CSS_JC_BETWEEN: if (cnt > 1) between += free / (cnt - 1); else x = 0; break;
+    case CSS_JC_AROUND: x = free / cnt / 2; between += free / cnt; break;
+    case CSS_JC_EVENLY: x = free / (cnt + 1); between += free / (cnt + 1); break;
+    }
+    for (int k = a; k < b; k++) { f->x[k] = x; x += f->w[k] + between; }
+}
+
+/* Konteyner ochildi (apply_box'dan keyin): bolalarni o'lchab, reja tuzadi. */
+static void flex_plan(lay_t *L, st_t *s, const hop_t *o, const css_decl_t *cs) {
+    if (L->nflex >= FLEX_DEPTH) return;
+    hdoc_t *d = L->d;
+    static fchild_t ch[FLEX_ITEMS];
+    int nc = flex_children(L, (int)(o - d->ops), ch, FLEX_ITEMS);
+    flex_t *f = &L->flex[L->nflex];
+    memset(f, 0, sizeof(*f));
+    f->dir = (cs->set & CP_FDIR) ? cs->fdir : 0;
+    f->justify = (cs->set & CP_JUSTIFY) ? cs->justify : CSS_JC_START;
+    f->align = (cs->set & CP_ALIGNI) ? cs->aligni : CSS_AI_STRETCH;
+    f->gap_c = (cs->set & CP_GAP) ? CSS(cs->gap_c) : 0;
+    f->gap_r = (cs->set & CP_GAP) ? CSS(cs->gap_r) : 0;
+    f->cont_lx = L->lx;
+    f->cont_w = L->width - L->lx;
+    int avail = f->cont_w > 1 ? f->cont_w : 1;
+    int basis[FLEX_ITEMS], minw[FLEX_ITEMS], nat[FLEX_ITEMS], expl[FLEX_ITEMS];
+    float grow[FLEX_ITEMS];
+    int m = 0;
+    for (int i = 0; i < nc && m < FLEX_ITEMS; i++) {
+        const hop_t *co = &d->ops[ch[i].op];
+        const css_decl_t *ccs = NULL;
+        if (!ch[i].anon) {
+            if (!is_void_tag(co->tag) && (co->b & F_HIDDEN)) continue;
+            ccs = style_of(L, co, 1);
+            if (ccs && (((ccs->set & CP_DISPLAY) && ccs->display == CSS_DISP_NONE) || ((ccs->set & CP_VIS) && ccs->hidden)))
+                continue;
+        }
+        int nw, mn;
+        flex_measure(L, ch[i].op, ch[i].end, s->size, ccs, &nw, &mn);
+        int extra = 0;
+        if (ccs && (ccs->set & CP_DISPLAY) && ccs->display == CSS_DISP_FLEX && !((ccs->set & CP_FDIR) && ccs->fdir) &&
+            (ccs->set & CP_GAP) && ccs->gap_c > 0) {
+            /* ichki flex qatori: bolalar orasidagi gap ham kenglikka kiradi */
+            static fchild_t sub[FLEX_ITEMS];
+            int ns = flex_children(L, ch[i].op, sub, FLEX_ITEMS);
+            if (ns > 1) nw += CSS(ccs->gap_c) * (ns - 1);
+        }
+        if (ccs) {
+            extra = CSS(ccs->pad[1] + ccs->pad[3] + ccs->bw[1] + ccs->bw[3]);
+            if (!(ccs->set & CP_PAD) && (ccs->set & CP_BG) && adapt_bg(ccs->bg)) extra += CSS(16);
+        }
+        nw += extra + CSS(1);
+        mn += extra;
+        int b = nw, ex = 0;
+        float g = 0;
+        if (ccs && (ccs->set & CP_GROW)) g = ccs->grow;
+        if (ccs && (ccs->set & CP_BASIS) && ccs->basis_unit != CSS_LEN_AUTO) { b = css_len(ccs->basis_unit, ccs->basis, avail); ex = 1; }
+        else if (ccs && (ccs->set & CP_WIDTH) && ccs->width_unit != CSS_LEN_AUTO) { b = css_len(ccs->width_unit, ccs->width, avail); ex = 1; }
+        if (ccs && (ccs->set & CP_MAXW) && ccs->maxw > 0 && b > CSS(ccs->maxw)) b = CSS(ccs->maxw);
+        if (b > avail) b = avail;
+        if (mn > avail) mn = avail;
+        if (ex && mn > b && (ccs->set & CP_WIDTH)) mn = b; /* aniq kenglik — so'z bo'linadi */
+        basis[m] = b; minw[m] = mn; grow[m] = g; nat[m] = nw > avail ? avail : nw; expl[m] = ex;
+        m++;
+    }
+    f->n = m;
+    if (f->dir == 1) {
+        for (int k = 0; k < m; k++) {
+            int w = expl[k] ? basis[k] : f->align == CSS_AI_STRETCH ? avail : nat[k];
+            if (w > avail) w = avail;
+            f->w[k] = w;
+            f->x[k] = f->align == CSS_AI_CENTER ? (avail - w) / 2 : f->align == CSS_AI_END ? avail - w : 0;
+            f->line[k] = k;
+        }
+    } else {
+        /* telefon ekrani tor: elementlar eng kichik kengligida ham sig'masa, keyingi qatorga o'tkaziladi */
+        int summin = f->gap_c * (m > 0 ? m - 1 : 0);
+        for (int k = 0; k < m; k++) summin += minw[k];
+        int wrap = ((cs->set & CP_FWRAP) && cs->fwrap) || summin > avail;
+        int start = 0, used = 0, line = 0;
+        for (int k = 0; k < m; k++) {
+            int need = basis[k] > minw[k] ? basis[k] : minw[k];
+            if (k > start && wrap && used + f->gap_c + need > avail) {
+                flex_line(f, start, k, basis, minw, grow, avail);
+                start = k;
+                used = 0;
+                line++;
+            }
+            used += (k > start ? f->gap_c : 0) + need;
+            f->line[k] = line;
+        }
+        if (m > start) flex_line(f, start, m, basis, minw, grow, avail);
+    }
+    f->line_y = f->max_bottom = L->y;
+    f->cur_line = -1;
+    s->flex = ++L->nflex;
+}
+
+/* Flex qatori tugadi: elementlarni vertikal tekislash (align-items) va fonlarni cho'zish. */
+static void flex_end_line(lay_t *L, flex_t *f) {
+    if (f->cur_line < 0 || f->line_first < 0) return;
+    int line_h = 0;
+    for (int k = f->line_first; k <= f->line_last; k++)
+        if (f->bottom[k] - f->line_y > line_h) line_h = f->bottom[k] - f->line_y;
+    for (int k = f->line_first; k <= f->line_last; k++) {
+        int h = f->bottom[k] - f->line_y, dy = 0;
+        if (f->align == CSS_AI_CENTER) dy = (line_h - h) / 2;
+        else if (f->align == CSS_AI_END) dy = line_h - h;
+        if (dy > 0)
+            for (int i = f->box0[k]; i < f->box1[k] && i < L->d->nbox; i++) L->d->box[i].y += dy;
+        if (f->align == CSS_AI_STRETCH && f->bgbox[k] >= 0 && f->bgbox[k] < L->d->nbox) L->d->box[f->bgbox[k]].h = line_h;
+    }
+}
+
+/* Element flex konteyner ichida ochildi: o'z ustuniga joylanadi. */
+static void flex_item_begin(lay_t *L, st_t *s) {
+    st_t *par = &L->st[L->sp - 1];
+    flex_t *f = &L->flex[par->flex - 1];
+    finish_line(L);
+    int k = f->next < f->n ? f->next : -1;
+    f->next++;
+    if (f->dir == 1 || k < 0) {
+        L->y = f->placed ? f->max_bottom + (k >= 0 ? f->gap_r : 0) : f->line_y;
+        f->line_y = L->y;
+    } else {
+        if (f->line[k] != f->cur_line) {
+            if (f->cur_line >= 0) {
+                flex_end_line(L, f);
+                f->line_y = f->max_bottom + f->gap_r;
+            }
+            f->cur_line = f->line[k];
+            f->line_first = k;
+        }
+        f->line_last = k;
+        L->y = f->line_y;
+    }
+    f->placed++;
+    int left = f->cont_lx + (k >= 0 ? f->x[k] : 0), w = k >= 0 ? f->w[k] : f->cont_w;
+    s->fitem = k >= 0 ? k + 1 : -1;
+    s->block = 1;
+    s->fwr = L->width - (left + w);
+    L->width = left + w;
+    s->indent = left;
+    L->lx = L->x = left;
+    L->line_start = L->d->nbox;
+    L->line_h = line_height(s->size);
+    L->last_margin = 0;
+    L->space = 0;
+    if (k >= 0) { f->box0[k] = L->d->nbox; f->bgbox[k] = -1; f->bottom[k] = L->y; }
+}
+
+/* Flex element yopilmoqda (close_top ichida, deco'dan keyin). */
+static void flex_item_end(lay_t *L, st_t *s) {
+    finish_line(L);
+    st_t *par = &L->st[L->sp - 1];
+    flex_t *f = &L->flex[par->flex - 1];
+    int k = s->fitem - 1, bottom = L->y;
+    if (bottom > f->max_bottom) f->max_bottom = bottom;
+    if (k >= 0) {
+        f->bottom[k] = bottom;
+        f->box1[k] = L->d->nbox;
+        f->bgbox[k] = s->bg_box;
+    }
+    L->width += s->fwr;
+    if (L->sp > 0) L->sp--;
+    L->y = f->dir == 1 || k < 0 ? bottom : f->line_y;
+    L->lx = L->x = top(L)->indent;
+    L->line_start = L->d->nbox;
+    L->line_h = line_height(top(L)->size);
+    L->last_margin = 0;
+    L->space = 0;
+}
+
+/* Flex konteyner yopilmoqda: oxirgi qatorni tekislab, y'ni eng pastki elementga qo'yadi. */
+static void flex_close(lay_t *L, st_t *s) {
+    flex_t *f = &L->flex[s->flex - 1];
+    if (f->dir == 0) flex_end_line(L, f);
+    if (f->placed) L->y = f->max_bottom;
+    L->x = L->lx;
+    L->line_start = L->d->nbox;
+    if (L->nflex == s->flex) L->nflex--;
+    s->flex = 0;
+}
+
+/* Flex konteyner ichidagi yalang'och matn yoki rasm — anonim element. */
+static void flex_anon_begin(lay_t *L) {
+    push(L, T_SPAN);
+    st_t *s = top(L);
+    s->anon = 1;
+    flex_item_begin(L, s);
+}
 
 /* CSS blok qutisi: max-width (+ margin: auto), chegara, padding va fon. */
 static void apply_box(lay_t *L, st_t *s, const css_decl_t *cs, int t) {
@@ -1016,6 +1398,16 @@ static void open_tag(lay_t *L, const hop_t *o) {
         L->last_margin = CSS(10);
         return;
     }
+    int in_flex = top(L)->flex && !top(L)->hidden;
+    if (in_flex && (t == T_BR || t == T_HR)) return;
+    if (in_flex && (t == T_IMG || t == T_INPUT)) {
+        if (leaf_hidden(L, o) || (t == T_INPUT && o->a < 0)) return;
+        flex_anon_begin(L);
+        if (t == T_IMG) place_img(L, o->a, o->c);
+        else place_field(L, o->a);
+        close_top(L);
+        return;
+    }
     if (t == T_IMG) { if (!leaf_hidden(L, o)) place_img(L, o->a, o->c); return; }
     if (t == T_INPUT) { if (o->a >= 0 && !leaf_hidden(L, o)) place_field(L, o->a); return; }
     if (t == T_TEXTAREA) { if (o->a >= 0) place_field(L, o->a); push(L, t); top(L)->hidden = 1; return; }
@@ -1059,7 +1451,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
         st_t *par = &L->st[L->sp - 1];
         if (cs->set & CP_DISPLAY) {
             if (cs->display == CSS_DISP_NONE) s->hidden = 1;
-            else if (t != T_TD && t != T_TH) s->block = cs->display == CSS_DISP_BLOCK;
+            else if (t != T_TD && t != T_TH) s->block = cs->display != CSS_DISP_INLINE;
         }
         if ((cs->set & CP_VIS) && cs->hidden) s->hidden = 1;
         if (cs->set & CP_BG) { /* o'z foni — matn rangi shunga nisbatan tekshiriladi */
@@ -1087,7 +1479,10 @@ static void open_tag(lay_t *L, const hop_t *o) {
         if (cs->set & CP_MB) s->mb = CSS(cs->mb);
         if ((cs->set & CP_ML) && s->block) s->indent += CSS(cs->ml);
     }
-    if (s->block) {
+    if (in_flex && !s->hidden) {
+        flex_item_begin(L, s);
+        if (cs) apply_box(L, s, cs, t);
+    } else if (s->block) {
         int margin = 0;
         switch (t) {
         case T_P: case T_UL: case T_OL: case T_DL: case T_PRE: case T_BLOCKQUOTE: case T_TABLE: case T_FIGURE:
@@ -1139,11 +1534,13 @@ static void open_tag(lay_t *L, const hop_t *o) {
         }
         if (cs && (cs->set & CP_BG) && !s->hidden) s->ibg = adapt_bg(cs->bg);
     }
+    if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_FLEX && !s->hidden && s->block) flex_plan(L, s, o, cs);
 }
 
 static void close_top(lay_t *L) {
     st_t *s = top(L);
     int t = s->tag;
+    if (s->flex) flex_close(L, s);
     if (t == T_BLOCKQUOTE && s->quote_box >= 0 && s->quote_box < L->d->nbox) {
         finish_line(L);
         L->d->box[s->quote_box].h = L->y - s->y0;
@@ -1155,6 +1552,7 @@ static void close_top(lay_t *L) {
         L->last_margin = 0;
         L->width += s->wrestore;
     }
+    if (s->fitem) { flex_item_end(L, s); return; }
     int block = s->block;
     int margin = 0;
     switch (t) {
@@ -1189,6 +1587,7 @@ void html_layout(hdoc_t *d, int width) {
     static lay_t L;
     memset(&L, 0, sizeof(L));
     L.d = d;
+    L.nflex = 0;
     L.width = width;
     d->bg = 0;
     st_t *s = &L.st[0];
@@ -1202,8 +1601,14 @@ void html_layout(hdoc_t *d, int width) {
     L.line_h = line_height(s->size);
     for (int i = 0; i < d->nops; i++) {
         const hop_t *o = &d->ops[i];
-        if (o->kind == OP_TEXT) layout_text(&L, d->pool + o->a, o->b);
-        else if (o->kind == OP_OPEN) open_tag(&L, o);
+        if (L.st[L.sp].anon && o->kind != OP_TEXT) close_top(&L);
+        if (o->kind == OP_TEXT) {
+            if (L.st[L.sp].flex && !L.st[L.sp].hidden) {
+                if (blank_text(d->pool + o->a, o->b)) continue;
+                flex_anon_begin(&L);
+            }
+            layout_text(&L, d->pool + o->a, o->b);
+        } else if (o->kind == OP_OPEN) open_tag(&L, o);
         else pop_to(&L, o->tag);
         if (d->nbox >= MAX_BOXES) break;
     }

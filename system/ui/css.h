@@ -8,7 +8,8 @@
  *   xususiyatlar — color, background(-color), font-size, font-weight, font-style, font (qisman),
  *                  text-align, display, visibility, text-decoration, margin(-top/-bottom/-left, auto),
  *                  padding(-*), border(-top/-right/-bottom/-left/-width/-color/-style), border-radius,
- *                  max-width.
+ *                  max-width, width; flexbox: display:flex, flex-direction, flex-wrap, justify-content,
+ *                  align-items, gap (row-gap/column-gap), flex (flex-grow/flex-basis).
  * Rangga oid qiymatlar meros bo'yicha o'tadi (color, font-*, text-align); boshqalari — yo'q.
  */
 #ifndef NUR_CSS_H
@@ -22,11 +23,16 @@ enum {
     CP_ML = 1 << 10, CP_VIS = 1 << 11, CP_PT = 1 << 12, CP_PR = 1 << 13, CP_PB = 1 << 14, CP_PL = 1 << 15,
     CP_BT = 1 << 16, CP_BR = 1 << 17, CP_BB = 1 << 18, CP_BL = 1 << 19, CP_BCOLOR = 1 << 20, CP_RADIUS = 1 << 21,
     CP_MAXW = 1 << 22, CP_MAUTO = 1 << 23,
+    CP_FDIR = 1 << 24, CP_FWRAP = 1 << 25, CP_JUSTIFY = 1 << 26, CP_ALIGNI = 1 << 27, CP_GAP = 1 << 28,
+    CP_GROW = 1 << 29, CP_BASIS = 1 << 30, CP_WIDTH = 1u << 31,
 };
 #define CP_PAD (CP_PT | CP_PR | CP_PB | CP_PL)
 #define CP_BORDER (CP_BT | CP_BR | CP_BB | CP_BL)
 enum { CSS_ALIGN_LEFT, CSS_ALIGN_CENTER, CSS_ALIGN_RIGHT };
-enum { CSS_DISP_NONE, CSS_DISP_BLOCK, CSS_DISP_INLINE };
+enum { CSS_DISP_NONE, CSS_DISP_BLOCK, CSS_DISP_INLINE, CSS_DISP_FLEX };
+enum { CSS_JC_START, CSS_JC_CENTER, CSS_JC_END, CSS_JC_BETWEEN, CSS_JC_AROUND, CSS_JC_EVENLY };
+enum { CSS_AI_STRETCH, CSS_AI_START, CSS_AI_CENTER, CSS_AI_END };
+enum { CSS_LEN_AUTO, CSS_LEN_PX, CSS_LEN_PCT };   /* width / flex-basis birligi */
 enum { CSS_FS_PX, CSS_FS_EM }; /* font-size: CSS px yoki ota-onaga nisbatan */
 
 typedef struct {
@@ -42,6 +48,12 @@ typedef struct {
     int16_t radius;      /* border-radius (CSS px) */
     int16_t maxw;        /* max-width (CSS px) */
     uint8_t mauto;       /* margin-left/right: auto — markazlash */
+    /* flexbox */
+    uint8_t fdir, fwrap, justify, aligni;  /* fdir: 0 — row, 1 — column */
+    int16_t gap_r, gap_c;                  /* qatorlar va ustunlar orasidagi masofa (CSS px) */
+    float grow;
+    uint8_t basis_unit, width_unit;        /* CSS_LEN_* */
+    int16_t basis, width;                  /* CSS px yoki foiz */
 } css_decl_t;
 
 typedef struct css_sheet css_sheet_t;
