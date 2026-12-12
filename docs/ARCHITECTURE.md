@@ -177,6 +177,12 @@ MIC — AES-128-CMAC, GTK bilan birga IGTK (BIP-CMAC) ham o'rnatiladi. Element t
 
 Kalit almashinuvi tugamay tarmoq uzsa (yoki 12 s ichida tugamasa) — "Parol notoʻgʻri".
 
+**Yashirin tarmoqlar**: beacon'da SSID bo'sh bo'ladi, shuning uchun ro'yxatda ko'rinmaydi.
+Sozlamalar `hidden\t<ssid hex>\t<parol>` buyrug'ini yuboradi; wifid `TRIGGER_SCAN` ga
+`NL80211_ATTR_SCAN_SSIDS` (yo'naltirilgan probe so'rovi) qo'shadi va AP javobidan tarmoqni
+topgach odatdagidek ulanadi (25 s ichida topilmasa — "Yashirin tarmoq topilmadi"). Saqlangan
+yashirin tarmoqlar konfiguratsiyada `H` belgisi bilan turadi va har qidiruvda probe qilinadi.
+
 ### Brauzer
 
 `html.c` — kichik HTML dvigateli: tokenizer (entitylar, UTF-8 / windows-1251 / latin-1),
@@ -189,13 +195,21 @@ yuklanadi (`image.c`, stb_image), brauzer ham boshqa ilovalar kabi sandbox ichid
 ≤1 MB) va `style=""`. Qoidalar o'ng chekkadagi selektor (id/class/teg) bo'yicha xesh-jadvalga
 joylanadi, shuning uchun minglab qoidali sahifada ham hisoblash ~1 ms. Spetsifiklik, manba
 tartibi, `!important`, `@media` (400px ekran deb hisoblanadi). Tungi rejimda muallif ranglari
-kontrast saqlanadigan qilib moslashtiriladi. `html_zoom` — pinch zoom koeffitsienti
+kontrast saqlanadigan qilib moslashtiriladi (matn rangi eng yaqin fonga nisbatan tekshiriladi).
+Blok modeli: `padding`, `border` (tomonlar alohida, `border-radius`), `max-width` + `margin: auto`
+(markazlash); fon yoki chegara bo'lsa blok `HB_RECT` qutisi sifatida chiziladi. `html_zoom` — pinch zoom koeffitsienti
 (0.5–3×), qayta joylashtirish 80 ms dan tez-tez bajarilmaydi.
+
+Varaqlar (`browser.c`): har varaqda o'z hujjati, tarixi va manzili; faqat faol varaq xotirada
+joylashtirilgan holda turadi, boshqalari "muzlatiladi" va qaytilganda tiklanadi.
 
 ## Paketlar va Do'kon
 
-**Format** (`system/pkg/pkgfmt.c`): `NURPKG01` + manifest + ilova (statik ELF) + imzo + ochiq kalit.
-Imzo ECDSA P-256 / SHA-256. Paketni kompyuterda `tools/nurpkg.c` yasaydi.
+**Format** (`system/pkg/pkgfmt.c`): `NURPKG02` + manifest + ilova (statik ELF) + resurslar + imzo +
+ochiq kalit. Imzo ECDSA P-256 / SHA-256 (imzodan oldingi hamma narsa ustidan). Eski `NURPKG01`
+(resurslarsiz) ham qabul qilinadi. Resurslar arxivi `NRES`: nomlar faqat `[a-z0-9_.-/]`, `..`,
+boshidagi `/` yoki `.` va takrorlar rad etiladi, ≤512 fayl, ≤16 MB. O'rnatuvchi ularni
+`/data/pkg/<id>/res/` ga `O_EXCL|O_NOFOLLOW` bilan yozadi; ilova `NUR_APP_RES` orqali topadi. Paketni kompyuterda `tools/nurpkg.c` yasaydi.
 
 **O'rnatuvchi** `/system/bin/pkg` (root sifatida, faqat shell ishga tushiradi):
 
@@ -226,8 +240,11 @@ qayta yuborish hujumidan himoya). Ombor kaliti `/system/etc/pkg/repos` ro'yxatid
 shart; imzo noto'g'ri bo'lsa Do'kon ro'yxatni ko'rsatmaydi, qobiq yangilanish bildirishnomasini
 chiqarmaydi. Indeksni `nurpkg index <papka> <ombor_kaliti.pem> [kun]` imzolaydi.
 
-**Yangilanishlar**: qobiq yuklangandan 90 s keyin va har 6 soatda indeksni tekshiradi; yangi
-versiyalar bo'lsa "N ta ilova uchun yangilanish bor" bildirishnomasini chiqaradi.
+**Yangilanishlar**: qobiq yuklangandan 90 s keyin va har 6 soatda indeksni tekshiradi.
+"Avtomatik yangilash" (`sec_auto_update`, standart yoqilgan) bo'lsa paketlarni
+`/data/system/updates/` ga birma-bir yuklaydi, SHA-256'ni tekshiradi va `pkg install` qiladi
+(hozir ochiq turgan ilova keyingi safarga qoldiriladi). O'chirilgan bo'lsa faqat
+"N ta ilova uchun yangilanish bor" bildirishnomasi chiqadi.
 
 ## Arxitekturalar
 

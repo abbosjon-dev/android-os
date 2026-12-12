@@ -92,10 +92,10 @@ berib bo'lmaydi.
 ## Paket (`.nurpkg`)
 
 ```
-"NURPKG01" | u32 manifest | u32 ilova ELF | u32 imzo | u32 ochiq kalit   (little-endian)
+"NURPKG02" | u32 manifest | u32 ilova ELF | u32 resurslar | u32 imzo | u32 ochiq kalit   (little-endian)
 ```
 
-Imzo: ECDSA P-256, magic + manifest + ilova ustidan SHA-256. O'rnatuvchi (`/system/bin/pkg`)
+Imzo: ECDSA P-256, imzodan oldingi hamma narsa (magic, manifest, ilova, resurslar) ustidan SHA-256. O'rnatuvchi (`/system/bin/pkg`)
 quyidagilarni tekshiradi:
 
 - imzo to'g'ri;
@@ -105,12 +105,37 @@ quyidagilarni tekshiradi:
 
 ```bash
 out/host/nurpkg keygen  kalit.pem                 # bir marta; kalitni saqlang!
-out/host/nurpkg build   manifest app kalit.pem salom.nurpkg [arm64]
+out/host/nurpkg build   manifest app kalit.pem salom.nurpkg [arm64] [res/]
 out/host/nurpkg info    salom.nurpkg
 out/host/nurpkg index   papka/                    # Do'kon uchun index.txt
 ```
 
 Kalit yo'qolsa, ilovani yangilab bo'lmaydi: faqat o'chirib, qaytadan o'rnatish mumkin.
+
+## Resurslar (rasmlar va boshqa fayllar)
+
+Ilova papkasidagi `res/` paketga qo'shiladi (`make repo` buni o'zi qiladi). Fayl nomlari kichik
+lotin harflari, raqamlar va `_ . - /` dan iborat bo'lishi kerak. `res/icon.png` — bosh ekrandagi
+ikonka (kvadrat, 192×192 tavsiya etiladi; burchaklari qobiq tomonidan yumaloqlanadi).
+
+```c
+#include "res.h"
+#include "image.h"
+
+int w, h;
+uint32_t *px = res_image("flags/usd.png", 0, &w, &h);   // 0xAARRGGBB
+if (px) {
+    uint32_t *s = image_scale(px, w, h, 48, 32);          // kerakli o'lchamga
+    ...
+    free(px); free(s);
+}
+
+size_t n;
+unsigned char *data = res_load("data/shaharlar.txt", &n); // istalgan fayl
+```
+
+Resurslar faqat o'qish uchun. Kompyuterda sinashda papkani `NUR_APP_RES=sdk/examples/<nom>/res` bilan bering.
+Namuna: `sdk/examples/valyuta/res/` (ikonka va valyuta bayroqlari).
 
 ## Omborda e'lon qilish va sinash
 

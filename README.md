@@ -7,6 +7,12 @@ Android framework ham, Google xizmatlari ham yo'q.
 > "Nur OS" — vaqtinchalik nom. Uni `system/ui/ui.h` (`OS_NAME`) va `system/init/init.c` ichida almashtirish mumkin.
 
 <p>
+<img src="docs/images/home-icons.png" width="200">
+<img src="docs/images/browser-box.png" width="200">
+<img src="docs/images/browser-tabs.png" width="200">
+<img src="docs/images/wifi-hidden.png" width="200">
+<img src="docs/images/valyuta-flags.png" width="200">
+<img src="docs/images/auto-update.png" width="200">
 <img src="docs/images/home.png" width="200">
 <img src="docs/images/browser.png" width="200">
 <img src="docs/images/browser-css.png" width="200">
@@ -33,7 +39,7 @@ Android framework ham, Google xizmatlari ham yo'q.
 
 *(Rasmlar QEMU emulyatorida (x86_64 va arm64), Android Common Kernel 6.12 ustida ishlayotgan tizimdan olingan.)*
 
-## Hozir nima bor (v0.7)
+## Hozir nima bor (v0.8)
 
 | Qism | Tavsif |
 |---|---|
@@ -43,14 +49,14 @@ Android framework ham, Google xizmatlari ham yo'q.
 | **Ekran (DRM/KMS)** | To'g'ridan-to'g'ri DRM/KMS: dumb buffer, page flip, vsync. DRM bo'lmasa `/dev/fb0` ga qaytadi |
 | **Alohida jarayonlar** | Har bir ilova o'z jarayonida (`apphost`) ishlaydi. Ilova qulasa, faqat o'zi yopiladi: qobiq ishlashda davom etadi va "… kutilmaganda toʻxtadi" degan bildirishnoma chiqaradi |
 | **Tarmoq** | `netd`: o'zimizning DHCP klienti (IP, shlyuz, DNS). O'zimizning DNS resolver (`/etc/hosts` bilan) va HTTP/1.1 klienti (GET/POST) |
-| **Wi-Fi** | `wifid`: o'zimizning nl80211 klienti (libnl'siz), tarmoqlarni qidirish, **WPA2-PSK** va **WPA3-SAE** (SAE "Dragonfly" va 4 bosqichli kalit almashinuvi o'zimizniki, PMF majburiy, mbedTLS kriptografiyasi), ochiq tarmoqlar, DHCP, saqlangan tarmoqlarga avtomatik ulanish, noto'g'ri parolni aniqlash. Sozlamalar → Wi-Fi |
-| **Brauzer** | O'zimizning HTML dvigateli: matn, sarlavhalar, ro'yxatlar, havolalar, rasmlar (PNG/JPEG/GIF), formalar (qidiruv, GET/POST), tarix, HTTPS qulfi. **CSS**: `<style>`, tashqi `<link>` jadvallar, `style=""`; selektorlar (teg, `.class`, `#id`, avlod/bola), spetsifiklik, `!important`, `@media`; rang, fon, shrift, tekislash, `display`, chekinishlar. **Ikki barmoq bilan kattalashtirish** (pinch zoom). JavaScript hozircha yo'q |
+| **Wi-Fi** | `wifid`: o'zimizning nl80211 klienti (libnl'siz), tarmoqlarni qidirish, **WPA2-PSK** va **WPA3-SAE** (SAE "Dragonfly" va 4 bosqichli kalit almashinuvi o'zimizniki, PMF majburiy, mbedTLS kriptografiyasi), ochiq tarmoqlar, DHCP, saqlangan tarmoqlarga avtomatik ulanish, **yashirin tarmoqlar** (nomi bilan qo'shish, yo'naltirilgan qidiruv), noto'g'ri parolni aniqlash. Sozlamalar → Wi-Fi |
+| **Brauzer** | O'zimizning HTML dvigateli: matn, sarlavhalar, ro'yxatlar, havolalar, rasmlar (PNG/JPEG/GIF), formalar (qidiruv, GET/POST), tarix, HTTPS qulfi. **CSS**: `<style>`, tashqi `<link>` jadvallar, `style=""`; selektorlar (teg, `.class`, `#id`, avlod/bola), spetsifiklik, `!important`, `@media`; rang, fon, shrift, tekislash, `display`, chekinishlar, **`padding`, `border` (har tomon alohida), `border-radius`, `max-width`, `margin: auto`**. **Varaqlar** (8 tagacha, har biri o'z tarixi bilan), havolani uzoq bosib "Yangi varaqda ochish" / "Havolani nusxalash". **Ikki barmoq bilan kattalashtirish** (pinch zoom). JavaScript hozircha yo'q |
 | **HTTPS** | TLS 1.3 / 1.2 (mbedTLS), sertifikatlar har doim tekshiriladi (Mozilla CA to'plami). Yo'naltirishlarga (301/302) ergashadi |
 | **Ilovalar xavfsizligi** | Har bir ilova o'z uid'i bilan (10000+), faqat o'z papkasiga (`/data/app/<id>`) yoza oladi. seccomp xavfli tizim chaqiruvlarini bloklaydi. Ruxsatlar: `Internet` (yo'q bo'lsa — ilova tarmoqdan butunlay uzilgan), `Tizim` (qayta yuklash/o'chirish) |
 | **Ruxsat so'rash** | Ilova birinchi ochilganda Internet ruxsati so'raladi. Sozlamalar → Ilovalar va ruxsatlar: ruxsatni o'chirib qo'yish va ilovani o'chirish |
 | **Paketlar** | `.nurpkg` — ECDSA P-256 bilan imzolangan paket. `pkg` o'rnatuvchisi imzo, arxitektura, kalit mosligi, versiyani va **muallif kaliti ishonchli ro'yxatda** (`/system/etc/pkg/trusted`) ekanini tekshiradi. Boshqa mualliflar — faqat Sozlamalarda "Nomaʼlum mualliflar" yoqilsa |
-| **Do'kon** | HTTPS ombordan (`index.txt`) ilovalar ro'yxatini oladi, **indeks imzosini** (ECDSA, `index.txt.sig`, muddati bilan) ishonchli ombor kalitlari (`/system/etc/pkg/repos`) bo'yicha tekshiradi, muallif nomini ko'rsatadi, yuklangan paketning SHA-256'ini tekshiradi, o'rnatadi/yangilaydi, **"Hammasini yangilash"**. Qobiq fonda yangilanishlarni tekshirib bildirishnoma chiqaradi |
-| **SDK** | `libnur.a` + sarlavhalar, `nurpkg` vositasi va namuna ilova **Valyuta** (Markaziy bank kurslari). Qarang: [sdk/README.md](sdk/README.md) |
+| **Do'kon** | HTTPS ombordan (`index.txt`) ilovalar ro'yxatini oladi, **indeks imzosini** (ECDSA, `index.txt.sig`, muddati bilan) ishonchli ombor kalitlari (`/system/etc/pkg/repos`) bo'yicha tekshiradi, muallif nomini ko'rsatadi, yuklangan paketning SHA-256'ini tekshiradi, o'rnatadi/yangilaydi, **"Hammasini yangilash"**. Qobiq fonda yangilanishlarni tekshiradi va **avtomatik o'rnatadi** (Sozlamalar → "Avtomatik yangilash"; o'chirilsa — faqat bildirishnoma). Ochiq turgan ilova yangilanmaydi |
+| **SDK** | `libnur.a` + sarlavhalar, `nurpkg` vositasi va namuna ilova **Valyuta** (Markaziy bank kurslari, bayroqlar bilan). **Ilova resurslari**: paket ichida rasmlar va boshqa fayllar (`res.h`), `icon.png` — bosh ekrandagi ikonka. Qarang: [sdk/README.md](sdk/README.md) |
 | **Multi-touch** | Bir nechta barmoq (MT protokol B), ikki barmoq bilan kattalashtirish hodisasi (`EV_PINCH`) ilovalarga yetkaziladi |
 | **Doimiy xotira** | `/data` alohida diskda (ext4). Sozlamalar va eslatmalar qayta yuklashdan keyin ham saqlanib qoladi |
 | **Ekran klaviaturasi** | O'zbek lotin (`oʻ`, `gʻ`) va **kirill** (`ў`, `қ`, `ғ`, `ҳ`) alifbolari, katta harf, raqam/belgilar sahifasi, kursor strelkalari |
@@ -99,7 +105,8 @@ avtomatik yoziladi; boshqa mualliflarni `config/pkg-trusted` ga qo'shish mumkin
 sudo apt install hostapd                       # sinov tasviriga nusxalanadi
 NUR_TEST_WIFI=1 make -B out/initramfs.cpio.gz  # wlan1: "NurTest" (WPA2, parol: nurparol123), wlan2: "Ochiq Kafe",
                                                # wlan3: "Nur WPA3" (WPA3-SAE, parol: uchinchiavlod)
-KERNEL_ARGS="mac80211_hwsim.radios=4" make run # Sozlamalar → Wi-Fi
+                                               # wlan4: yashirin "Maxfiy Nur" (WPA2, parol: yashirin123)
+KERNEL_ARGS="mac80211_hwsim.radios=5" make run # Sozlamalar → Wi-Fi → "+ Yashirin tarmoq qoʻshish"
 ```
 
 **Boshqarish:** sichqoncha barmoq o'rnida ishlaydi.

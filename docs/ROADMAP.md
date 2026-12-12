@@ -27,16 +27,19 @@
 - [x] Ruxsatni foydalanuvchidan so'rash (dialog) va o'chirib qo'yish
 - [x] Wi-Fi: nl80211, WPA2-PSK, DHCP, saqlangan tarmoqlar (QEMU `mac80211_hwsim` bilan sinalgan)
 - [x] Wi-Fi: WPA3-SAE (PMF bilan)
-- [ ] Wi-Fi: WPA2/WPA3 aralash rejim sinovi, yashirin tarmoqlar, Enterprise (802.1X)
+- [x] Wi-Fi: yashirin tarmoqlar
+- [ ] Wi-Fi: WPA2/WPA3 aralash rejim sinovi, Enterprise (802.1X)
 - [x] Ilovalar formati va o'rnatuvchi (imzolangan `.nurpkg`, `pkg`), Do'kon
 - [x] Ilova SDK (C, `libnur.a`) va namuna ilova (Valyuta)
-- [ ] SDK: boshqa tillar (Rust yoki skript tili), ilovalar uchun o'z resurslari (rasmlar)
+- [x] SDK: ilovalar uchun o'z resurslari (rasmlar, ikonka)
+- [ ] SDK: boshqa tillar (Rust yoki skript tili)
 - [x] Do'kon: HTTPS ombor, ishonchli ishlab chiquvchi kalitlari ro'yxati, yangilanish bildirishnomasi va "Hammasini yangilash"
 - [x] Do'kon: indeksning o'zini imzolash (muddati bilan, ishonchli ombor kalitlari)
-- [ ] Do'kon: fonda avtomatik o'rnatish
+- [x] Do'kon: fonda avtomatik o'rnatish
 - [x] Brauzer: o'zimizning HTML dvigateli (matn, rasmlar, formalar, tarix)
 - [x] Brauzer: CSS (kaskad, spetsifiklik, `@media`, tashqi jadvallar), pinch zoom
-- [ ] Brauzer: CSS layout (flex/grid, padding/border), JavaScript (masalan, QuickJS), bir nechta varaq
+- [x] Brauzer: `padding`/`border`/`border-radius`/`max-width`, bir nechta varaq
+- [ ] Brauzer: CSS layout (flex/grid), JavaScript (masalan, QuickJS)
 
 ## 4-bosqich: haqiqiy telefon
 - [x] arm64 yig'ish (`qemu-system-aarch64` bilan sinov: UI, tarmoq, HTTPS, sandbox, Do'kon)
