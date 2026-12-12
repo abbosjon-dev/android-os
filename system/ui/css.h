@@ -6,8 +6,9 @@
  *   kaskad       — o'ziga xoslik (specificity), manba tartibi, !important, style="" atributi;
  *   @media       — min-width / max-width (telefon kengligi deb ~400px olinadi), print chiqarib tashlanadi;
  *   xususiyatlar — color, background(-color), font-size, font-weight, font-style, font (qisman),
- *                  text-align, display, visibility, text-decoration, margin(-top/-bottom/-left),
- *                  padding-left.
+ *                  text-align, display, visibility, text-decoration, margin(-top/-bottom/-left, auto),
+ *                  padding(-*), border(-top/-right/-bottom/-left/-width/-color/-style), border-radius,
+ *                  max-width.
  * Rangga oid qiymatlar meros bo'yicha o'tadi (color, font-*, text-align); boshqalari — yo'q.
  */
 #ifndef NUR_CSS_H
@@ -18,8 +19,12 @@
 enum {
     CP_COLOR = 1 << 0, CP_BG = 1 << 1, CP_FSIZE = 1 << 2, CP_WEIGHT = 1 << 3, CP_ITALIC = 1 << 4,
     CP_ALIGN = 1 << 5, CP_DISPLAY = 1 << 6, CP_DECO = 1 << 7, CP_MT = 1 << 8, CP_MB = 1 << 9,
-    CP_ML = 1 << 10, CP_VIS = 1 << 11,
+    CP_ML = 1 << 10, CP_VIS = 1 << 11, CP_PT = 1 << 12, CP_PR = 1 << 13, CP_PB = 1 << 14, CP_PL = 1 << 15,
+    CP_BT = 1 << 16, CP_BR = 1 << 17, CP_BB = 1 << 18, CP_BL = 1 << 19, CP_BCOLOR = 1 << 20, CP_RADIUS = 1 << 21,
+    CP_MAXW = 1 << 22, CP_MAUTO = 1 << 23,
 };
+#define CP_PAD (CP_PT | CP_PR | CP_PB | CP_PL)
+#define CP_BORDER (CP_BT | CP_BR | CP_BB | CP_BL)
 enum { CSS_ALIGN_LEFT, CSS_ALIGN_CENTER, CSS_ALIGN_RIGHT };
 enum { CSS_DISP_NONE, CSS_DISP_BLOCK, CSS_DISP_INLINE };
 enum { CSS_FS_PX, CSS_FS_EM }; /* font-size: CSS px yoki ota-onaga nisbatan */
@@ -31,6 +36,12 @@ typedef struct {
     float fsize;
     uint8_t fsize_unit, bold, italic, align, display, underline, hidden;
     int16_t mt, mb, ml;  /* CSS px */
+    int16_t pad[4];      /* padding: yuqori, o'ng, past, chap (CSS px) */
+    uint8_t bw[4];       /* border kengligi: yuqori, o'ng, past, chap (CSS px) */
+    uint32_t bcolor;     /* border rangi (alfa 0 — currentColor) */
+    int16_t radius;      /* border-radius (CSS px) */
+    int16_t maxw;        /* max-width (CSS px) */
+    uint8_t mauto;       /* margin-left/right: auto — markazlash */
 } css_decl_t;
 
 typedef struct css_sheet css_sheet_t;

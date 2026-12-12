@@ -584,7 +584,11 @@ typedef struct {
     uint32_t ibg;           /* qatordagi matn foni (CSS, inline element) */
     int right;              /* text-align: right */
     int block;              /* blok element (CSS display hisobga olingan) */
-    int bg_box, bg_y0;      /* blok foni: HB_RECT indeksi va boshlanish y */
+    int bg_box, bg_y0;      /* blok foni/chegarasi: HB_RECT indeksi va boshlanish y */
+    int deco;               /* padding/border/max-width qo'llangan */
+    int deco_pb;            /* yopilganda qo'shiladigan past chekinish (padding + border) */
+    int wrestore;           /* yopilganda L->width ga qaytariladigan qiymat */
+    uint32_t pbg;           /* eng yaqin fon rangi (matn kontrasti uchun, 0 — sahifa foni) */
     int mb;                 /* CSS margin-bottom (-1 — standart) */
     int id, cls;            /* selektorlar uchun (pool ofseti, -1 — yo'q) */
     int indent;
@@ -640,7 +644,7 @@ static void finish_line(lay_t *L) {
             for (int i = L->line_start; i < d->nbox; i++) d->box[i].x += shift;
     }
     if (center && maxx > minx) {
-        int shift = (L->width - (maxx - minx)) / 2 - minx;
+        int shift = L->lx + (L->width - L->lx - (maxx - minx)) / 2 - minx;
         if (shift > 0)
             for (int i = L->line_start; i < d->nbox; i++) d->box[i].x += shift;
     }
@@ -848,6 +852,7 @@ static void push(lay_t *L, int tag) {
     s->tag = tag;
     s->list_n = 0;
     s->bg_box = -1;
+    s->deco = s->deco_pb = s->wrestore = 0;
     s->mb = -1;
     s->id = s->cls = -1;
     s->block = is_block(tag);
@@ -859,9 +864,15 @@ static int css_active(const hdoc_t *d) { return (d->css && css_rule_count(d->css
 static int luma(uint32_t c) { return (int)((((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000); }
 
 /* Muallif rangini mavzuga moslash: tungi rejimda qora matn o'qilmaydi. */
-static uint32_t adapt_fg(uint32_t c) {
+/* bg — matn ostidagi fon (0 — sahifa foni). Kontrast yetarli bo'lmasa mavzu rangiga yaqinlashtiriladi. */
+static uint32_t adapt_fg(uint32_t c, uint32_t bg) {
     if ((c >> 24) < 40) return 0;
     c |= 0xFF000000u;
+    if (bg >> 24) {
+        int d = luma(c) - luma(bg);
+        if (d < 0) d = -d;
+        return d >= 70 ? c : color_mix(c, luma(bg) > 128 ? RGB(0, 0, 0) : RGB(255, 255, 255), 170);
+    }
     if (theme.dark && luma(c) < 150) return color_mix(c, theme.text, 160);
     if (!theme.dark && luma(c) > 225) return color_mix(c, theme.text, 160);
     return c;
@@ -907,6 +918,65 @@ static int leaf_hidden(lay_t *L, const hop_t *o) {
 }
 
 static void pop_to(lay_t *L, int tag);
+
+/* CSS blok qutisi: max-width (+ margin: auto), chegara, padding va fon. */
+static void apply_box(lay_t *L, st_t *s, const css_decl_t *cs, int t) {
+    uint32_t bg = (cs->set & CP_BG) ? adapt_bg(cs->bg) : 0;
+    int root = t == T_BODY || t == T_HTML;
+    if (bg && root) { L->d->bg = bg; bg = 0; }
+    int any = cs->set & (CP_PAD | CP_BORDER | CP_MAXW);
+    if (!bg && !any) return;
+    /* max-width: o'ng tomondan toraytirish, margin: auto bo'lsa — markazlash */
+    if ((cs->set & CP_MAXW) && cs->maxw > 0) {
+        int avail = L->width - L->lx, mw = CSS(cs->maxw);
+        if (mw > 0 && mw < avail) {
+            int extra = avail - mw, left = cs->mauto ? extra / 2 : 0;
+            s->indent += left;
+            L->width -= extra - left;
+            s->wrestore += extra - left;
+            L->lx = L->x = s->indent;
+        }
+    }
+    int bw[4], pad[4], has_border = 0;
+    for (int i = 0; i < 4; i++) {
+        bw[i] = cs->bw[i] ? CSS(cs->bw[i]) : 0;
+        if (cs->bw[i] && bw[i] < 1) bw[i] = 1;
+        has_border |= bw[i];
+        pad[i] = CSS(cs->pad[i]);
+    }
+    if (!(cs->set & CP_PAD) && bg) { /* fonli blok: matn chetga yopishmasin */
+        pad[0] = pad[2] = CSS(6);
+        pad[1] = pad[3] = CSS(8);
+    }
+    if ((bg || has_border) && !root) {
+        hbox_t *b = add_box(L, HB_RECT);
+        if (b) {
+            b->x = L->lx; b->y = L->y; b->w = L->width - L->lx; b->h = 0; b->color = bg;
+            uint32_t bc = (cs->bcolor >> 24) ? cs->bcolor | 0xFF000000u : s->color;
+            if (theme.dark && luma(bc) > 150) bc = color_mix(bc, theme.divider, 200); /* och chiziqlar xira */
+            b->bcolor = bc;
+            for (int i = 0; i < 4; i++) b->bw[i] = (uint8_t)(bw[i] > 255 ? 255 : bw[i]);
+            b->radius = (cs->set & CP_RADIUS) ? CSS(cs->radius) : 0;
+            s->bg_box = L->d->nbox - 1;
+        }
+    }
+    s->bg_y0 = L->y;
+    s->deco = 1;
+    L->y += bw[0] + pad[0];
+    s->indent += bw[3] + pad[3];
+    L->width -= bw[1] + pad[1];
+    s->wrestore += bw[1] + pad[1];
+    s->deco_pb = bw[2] + pad[2];
+    /* juda tor bo'lib qolmasin */
+    if (L->width - s->indent < CSS(60)) {
+        int fix = CSS(60) - (L->width - s->indent);
+        L->width += fix;
+        s->wrestore -= fix;
+    }
+    L->lx = L->x = s->indent;
+    L->line_start = L->d->nbox;
+    L->last_margin = 0;
+}
 
 static void open_tag(lay_t *L, const hop_t *o) {
     int t = o->tag;
@@ -992,8 +1062,12 @@ static void open_tag(lay_t *L, const hop_t *o) {
             else if (t != T_TD && t != T_TH) s->block = cs->display == CSS_DISP_BLOCK;
         }
         if ((cs->set & CP_VIS) && cs->hidden) s->hidden = 1;
+        if (cs->set & CP_BG) { /* o'z foni — matn rangi shunga nisbatan tekshiriladi */
+            uint32_t ob = adapt_bg(cs->bg);
+            if (ob) s->pbg = ob;
+        }
         if (cs->set & CP_COLOR) {
-            uint32_t c = adapt_fg(cs->color);
+            uint32_t c = adapt_fg(cs->color, s->pbg ? s->pbg : L->d->bg);
             if (c) s->color = c;
         }
         if (cs->set & CP_FSIZE) {
@@ -1024,6 +1098,15 @@ static void open_tag(lay_t *L, const hop_t *o) {
         }
         if ((t == T_UL || t == T_OL) && L->sp >= 2 && (L->st[L->sp - 1].tag == T_LI)) margin = 0;
         if (css_mt >= 0) margin = css_mt;
+        /* oldingi (ota-ona) qatori ota-onaning tekislanishi bilan yakunlanadi */
+        if (L->sp > 0) {
+            int c0 = s->center, r0 = s->right;
+            s->center = L->st[L->sp - 1].center;
+            s->right = L->st[L->sp - 1].right;
+            finish_line(L);
+            s->center = c0;
+            s->right = r0;
+        }
         /* indent o'zgarishi block_break'da hisobga olinishi uchun */
         block_break(L, margin);
         if (t == T_BLOCKQUOTE) {
@@ -1033,23 +1116,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
             s->y0 = L->y;
             L->line_start = L->d->nbox;
         }
-        if (cs && (cs->set & CP_BG) && !s->hidden) {
-            uint32_t bg = adapt_bg(cs->bg);
-            if (bg && (t == T_BODY || t == T_HTML)) L->d->bg = bg;
-            else if (bg) { /* blok foni: yopilganda balandligi aniqlanadi */
-                hbox_t *b = add_box(L, HB_RECT);
-                if (b) {
-                    b->x = L->lx; b->y = L->y; b->w = L->width - L->lx; b->h = 0; b->color = bg;
-                    s->bg_box = L->d->nbox - 1;
-                    s->bg_y0 = L->y;
-                    L->y += CSS(6);
-                    s->indent += CSS(8);
-                    L->width -= CSS(8); /* o'ng ichki chekinish; yopilganda qaytadi */
-                    L->lx = L->x = s->indent;
-                    L->line_start = L->d->nbox;
-                }
-            }
-        }
+        if (cs && !s->hidden) apply_box(L, s, cs, t);
         if (t == T_LI && !s->hidden) {
             st_t *par = L->sp >= 1 ? &L->st[L->sp - 1] : NULL;
             char mark[16];
@@ -1081,12 +1148,12 @@ static void close_top(lay_t *L) {
         finish_line(L);
         L->d->box[s->quote_box].h = L->y - s->y0;
     }
-    if (s->bg_box >= 0 && s->bg_box < L->d->nbox) {
+    if (s->deco) {
         finish_line(L);
-        L->y += CSS(6);
-        L->d->box[s->bg_box].h = L->y - s->bg_y0;
+        L->y += s->deco_pb;
+        if (s->bg_box >= 0 && s->bg_box < L->d->nbox) L->d->box[s->bg_box].h = L->y - s->bg_y0;
         L->last_margin = 0;
-        L->width += CSS(8);
+        L->width += s->wrestore;
     }
     int block = s->block;
     int margin = 0;

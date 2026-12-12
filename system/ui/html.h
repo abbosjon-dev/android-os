@@ -26,6 +26,10 @@ typedef struct {
     int link;          /* doc->links indeksi yoki -1 */
     int img;           /* HB_IMG: doc->imgs indeksi */
     int field;         /* HB_FIELD yoki tugma: doc->fields indeksi, yo'q bo'lsa -1 */
+    /* HB_RECT (CSS blok qutisi): color — fon (alfa 0 — yo'q), chegara va burchak radiusi */
+    uint32_t bcolor;
+    uint8_t bw[4];     /* yuqori, o'ng, past, chap (piksel) */
+    int radius;
 } hbox_t;
 
 typedef struct {

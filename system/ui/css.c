@@ -242,6 +242,7 @@ static int length_px(const char *v, int n, float *out) {
 }
 
 static int16_t clamp_margin(float px) { return (int16_t)(px < 0 ? 0 : px > 120 ? 120 : px); }
+static uint8_t clamp_bw(float px) { return (uint8_t)(px < 0 ? 0 : px > 20 ? 20 : px + 0.5f); }
 
 /* ---------- E'lonlar ---------- */
 static int word_eq(const char *v, int n, const char *w) { return (int)strlen(w) == n && !strncasecmp(v, w, (size_t)n); }
@@ -361,6 +362,101 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
     } else if (!strcmp(prop, "text-decoration") || !strcmp(prop, "text-decoration-line")) {
         d->underline = (uint8_t)has_word(v, vl, "underline");
         bit = CP_DECO;
+    } else if (!strcmp(prop, "padding")) {
+        const char *tok[4];
+        int tl[4], k = split_tokens(v, vl, tok, tl, 4);
+        float px[4];
+        int ok[4];
+        for (int i = 0; i < k; i++) ok[i] = length_px(tok[i], tl[i], &px[i]);
+        /* 1 qiymat: hammasi; 2: vertikal gorizontal; 3: yuqori gorizontal past; 4: soat yo'nalishida */
+        static const int map[5][4] = { { 0 }, { 0, 0, 0, 0 }, { 0, 1, 0, 1 }, { 0, 1, 2, 1 }, { 0, 1, 2, 3 } };
+        if (k >= 1 && k <= 4) {
+            int all = 1;
+            for (int i = 0; i < k; i++) all &= ok[i];
+            if (all) {
+                for (int sd = 0; sd < 4; sd++) d->pad[sd] = clamp_margin(px[map[k][sd]]);
+                bit = CP_PAD;
+            }
+        }
+    } else if (!strncmp(prop, "padding-", 8)) {
+        float px;
+        int sd = !strcmp(prop + 8, "top") ? 0 : !strcmp(prop + 8, "right") ? 1 : !strcmp(prop + 8, "bottom") ? 2
+               : !strcmp(prop + 8, "left") ? 3 : -1;
+        if (sd >= 0 && length_px(v, vl, &px)) { d->pad[sd] = clamp_margin(px); bit = (uint32_t)CP_PT << sd; }
+    } else if (!strcmp(prop, "border") || !strcmp(prop, "border-top") || !strcmp(prop, "border-right") ||
+               !strcmp(prop, "border-bottom") || !strcmp(prop, "border-left")) {
+        /* "1px solid #ccc" — kenglik, uslub, rang istalgan tartibda */
+        const char *tok[6];
+        int tl[6], k = split_tokens(v, vl, tok, tl, 6);
+        float w = 3; /* medium */
+        int none = 0, style = 0;
+        uint32_t c, col = 0;
+        int has_col = 0;
+        for (int i = 0; i < k; i++) {
+            float px;
+            if (word_eq(tok[i], tl[i], "none") || word_eq(tok[i], tl[i], "hidden")) none = 1;
+            else if (word_eq(tok[i], tl[i], "thin")) w = 1;
+            else if (word_eq(tok[i], tl[i], "medium")) w = 3;
+            else if (word_eq(tok[i], tl[i], "thick")) w = 5;
+            else if (length_px(tok[i], tl[i], &px)) w = px;
+            else if (word_eq(tok[i], tl[i], "solid") || word_eq(tok[i], tl[i], "dashed") ||
+                     word_eq(tok[i], tl[i], "dotted") || word_eq(tok[i], tl[i], "double") ||
+                     word_eq(tok[i], tl[i], "groove") || word_eq(tok[i], tl[i], "ridge") ||
+                     word_eq(tok[i], tl[i], "inset") || word_eq(tok[i], tl[i], "outset"))
+                style = 1;
+            else if (css_color(tok[i], tl[i], &c)) { col = c; has_col = 1; }
+        }
+        if (k == 1 && word_eq(tok[0], tl[0], "0")) none = 1;
+        uint8_t bw = none || !style ? 0 : clamp_bw(w);
+        if (k > 0) {
+            int sd = prop[6] == 0 ? -1 : prop[7] == 't' ? 0 : prop[7] == 'r' ? 1 : prop[7] == 'b' ? 2 : 3;
+            if (sd < 0) {
+                for (int i = 0; i < 4; i++) d->bw[i] = bw;
+                bit = CP_BORDER;
+            } else {
+                d->bw[sd] = bw;
+                bit = (uint32_t)CP_BT << sd;
+            }
+            d->bcolor = has_col ? col : 0;
+            bit |= CP_BCOLOR;
+        }
+    } else if (!strcmp(prop, "border-width")) {
+        const char *tok[4];
+        int tl[4], k = split_tokens(v, vl, tok, tl, 4);
+        static const int map[5][4] = { { 0 }, { 0, 0, 0, 0 }, { 0, 1, 0, 1 }, { 0, 1, 2, 1 }, { 0, 1, 2, 3 } };
+        float px[4];
+        int all = k >= 1 && k <= 4;
+        for (int i = 0; i < k && all; i++) all = length_px(tok[i], tl[i], &px[i]);
+        if (all) {
+            for (int sd = 0; sd < 4; sd++) d->bw[sd] = clamp_bw(px[map[k][sd]]);
+            bit = CP_BORDER;
+        }
+    } else if (!strcmp(prop, "border-color")) {
+        uint32_t c;
+        const char *tok[4];
+        int tl[4], k = split_tokens(v, vl, tok, tl, 4);
+        if (k > 0 && css_color(tok[0], tl[0], &c)) { d->bcolor = c; bit = CP_BCOLOR; }
+    } else if (!strcmp(prop, "border-style")) {
+        if (word_eq(v, vl, "none") || word_eq(v, vl, "hidden")) {
+            memset(d->bw, 0, sizeof(d->bw));
+            bit = CP_BORDER;
+        }
+    } else if (!strcmp(prop, "border-radius")) {
+        const char *tok[4];
+        int tl[4], k = split_tokens(v, vl, tok, tl, 4);
+        float px;
+        if (k > 0) {
+            int pl = tl[0];
+            if (pl > 1 && tok[0][pl - 1] == '%') { /* 50% — doira; katta radius sifatida */
+                px = 999;
+                bit = CP_RADIUS;
+            } else if (length_px(tok[0], pl, &px)) bit = CP_RADIUS;
+            if (bit) d->radius = (int16_t)(px < 0 ? 0 : px > 999 ? 999 : px);
+        }
+    } else if (!strcmp(prop, "max-width")) {
+        float px;
+        if (word_eq(v, vl, "none")) { d->maxw = 0; bit = CP_MAXW; }
+        else if (length_px(v, vl, &px)) { d->maxw = (int16_t)(px < 0 ? 0 : px > 30000 ? 30000 : px); bit = CP_MAXW; }
     } else if (!strcmp(prop, "margin")) {
         const char *tok[4];
         int tl[4], k = split_tokens(v, vl, tok, tl, 4);
@@ -371,6 +467,11 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
         if (k > 0 && ok[it]) { d->mt = clamp_margin(px[it]); bit |= CP_MT; }
         if (k > 0 && ok[ib]) { d->mb = clamp_margin(px[ib]); bit |= CP_MB; }
         if (k > 0 && ok[il]) { d->ml = clamp_margin(px[il]); bit |= CP_ML; }
+        if (k > 0) { /* "0 auto" — gorizontal markazlash */
+            int ir = k >= 2 ? 1 : 0;
+            d->mauto = (uint8_t)(word_eq(tok[il], tl[il], "auto") && word_eq(tok[ir], tl[ir], "auto"));
+            bit |= CP_MAUTO;
+        }
     } else if (!strcmp(prop, "margin-top") || !strcmp(prop, "margin-bottom") || !strcmp(prop, "margin-left")) {
         float px;
         if (length_px(v, vl, &px)) {
@@ -655,6 +756,14 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
     if (m & CP_MB) o->mb = d->mb;
     if (m & CP_ML) o->ml = d->ml;
     if (m & CP_VIS) o->hidden = d->hidden;
+    for (int i = 0; i < 4; i++) {
+        if (m & ((uint32_t)CP_PT << i)) o->pad[i] = d->pad[i];
+        if (m & ((uint32_t)CP_BT << i)) o->bw[i] = d->bw[i];
+    }
+    if (m & CP_BCOLOR) o->bcolor = d->bcolor;
+    if (m & CP_RADIUS) o->radius = d->radius;
+    if (m & CP_MAXW) o->maxw = d->maxw;
+    if (m & CP_MAUTO) o->mauto = d->mauto;
     o->set |= m;
 }
 

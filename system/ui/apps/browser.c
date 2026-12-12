@@ -1,8 +1,8 @@
 /* Nur OS — Brauzer: o'zimizning HTML dvijogi (system/ui/html.c) asosida.
  *
- * HTML va matnni ko'rsatadi, havolalar, rasmlar (PNG/JPEG/GIF), formalar (GET/POST),
- * orqaga qaytish va qidiruv. JavaScript va CSS bajarilmaydi — sahifalar "o'qish rejimi"
- * ko'rinishida chiqadi. Ilova sandbox ichida, faqat Internet ruxsati bilan ishlaydi.
+ * HTML va matnni ko'rsatadi, CSS uslublari, havolalar, rasmlar (PNG/JPEG/GIF), formalar (GET/POST),
+ * orqaga qaytish, qidiruv, bir nechta varaq (tab) va chimdib kattalashtirish. JavaScript bajarilmaydi.
+ * Ilova sandbox ichida, faqat Internet ruxsati bilan ishlaydi.
  */
 #include <linux/input-event-codes.h>
 #include <pthread.h>
@@ -24,6 +24,7 @@
 #define MAX_HIST   64
 #define MAX_PAGE   (4u << 20)
 #define MAX_IMGS   80
+#define MAX_TABS   8
 
 static double now_s(void) {
     struct timespec ts;
@@ -96,15 +97,31 @@ static int focus = -1;  /* -1 yo'q, -2 manzil satri, >=0 maydon */
 static char addr_buf[2048];
 static textedit_t addr;
 
-/* Uzoq bosish (havolani nusxalash) */
+/* Uzoq bosish (havola menyusi) */
 static int lp_down, lp_moved, lp_done, lp_x, lp_y;
 static double lp_t;
+static int menu_link = -1, menu_x, menu_y; /* havola menyusi: doc->links indeksi */
+static int menu_armed; /* uzoq bosgan barmoq ko'tarilgach menyu tanlovni qabul qiladi */
+
+/* Varaqlar. Joriy varaqning holati yuqoridagi global o'zgaruvchilarda; qolganlari shu yerda
+ * (hujjat xotirada saqlanadi, rasmlar qaytilganda qayta yuklanadi). */
+typedef struct {
+    hist_t hist[MAX_HIST];
+    int nhist;
+    hdoc_t *doc;
+    char url[2048];
+    int secure;
+    char title[160];
+} tab_t;
+static tab_t tabs[MAX_TABS];
+static int ntabs = 1, cur_tab, tab_view;
 
 /* ---------- Yordamchilar ---------- */
 static rect_t bar_rect(rect_t c) { return rect_make(c.x, c.y, c.w, DP(112)); }
 static rect_t back_btn(rect_t c) { return rect_make(c.x + DP(16), c.y + DP(20), DP(72), DP(72)); }
 static rect_t reload_btn(rect_t c) { return rect_make(c.x + c.w - DP(88), c.y + DP(20), DP(72), DP(72)); }
-static rect_t addr_rect(rect_t c) { return rect_make(c.x + DP(100), c.y + DP(20), c.w - DP(200), DP(72)); }
+static rect_t tabs_btn(rect_t c) { return rect_make(c.x + c.w - DP(168), c.y + DP(20), DP(72), DP(72)); }
+static rect_t addr_rect(rect_t c) { return rect_make(c.x + DP(100), c.y + DP(20), c.w - DP(280), DP(72)); }
 static rect_t page_rect(rect_t c) { return rect_make(c.x, c.y + DP(112), c.w, c.h - DP(112)); }
 static int margin(void) { return DP(24); }
 
@@ -351,6 +368,8 @@ static void submit_address(void) {
     navigate(url, NULL);
 }
 
+static void install_doc(hdoc_t *d, const char *fu, int secure, int st);
+
 /* Yuklangan sahifani qabul qilish */
 static void adopt_page(void) {
     pthread_mutex_lock(&mu);
@@ -368,10 +387,18 @@ static void adopt_page(void) {
         else snprintf(status_msg, sizeof(status_msg), "%s", err[0] ? err : "Sahifani ochib boʻlmadi");
         return;
     }
+    install_doc(d, fu, secure, st);
+}
+
+/* Hujjatni joriy qilish: maydonlar va rasmlar shu hujjat uchun qayta tuziladi. */
+static void install_doc(hdoc_t *d, const char *fu, int secure, int st) {
     free_images();
     free_fields();
-    html_free(doc);
+    pthread_mutex_lock(&mu);
+    hdoc_t *old = doc;
     doc = d;
+    pthread_mutex_unlock(&mu);
+    html_free(old);
     doc_gen++;
     snprintf(doc_url, sizeof(doc_url), "%s", fu);
     if (nhist > 0) snprintf(hist[nhist - 1].url, sizeof(hist[nhist - 1].url), "%s", fu);
@@ -426,6 +453,107 @@ static void submit_form(int form, int submitter) {
     navigate(url, NULL);
 }
 
+static void set_focus(int f);
+
+/* ---------- Varaqlar ---------- */
+static void tab_title(int i, char *out, int n) {
+    const char *t = "", *u;
+    if (i == cur_tab) { t = doc ? doc->title : ""; u = doc_url; }
+    else { t = tabs[i].title; u = tabs[i].url; }
+    if (t[0]) { snprintf(out, (size_t)n, "%s", t); return; }
+    if (!strcmp(u, HOME_URL)) { snprintf(out, (size_t)n, "Yangi varaq"); return; }
+    const char *h = strstr(u, "://");
+    h = h ? h + 3 : u;
+    int l = (int)strlen(h);
+    if (l > n - 1) l = n - 1;
+    memcpy(out, h, (size_t)l);
+    out[l] = 0;
+}
+
+/* Joriy varaqni tabs[cur_tab] ga saqlab, global holatni bo'shatadi. */
+static void stash_tab(void) {
+    tab_t *t = &tabs[cur_tab];
+    if (nhist > 0) hist[nhist - 1].scroll = sc.offset;
+    pthread_mutex_lock(&mu);
+    pg.gen++; /* tugallanmagan yuklash bekor */
+    pg.busy = 0;
+    pg.done = 0;
+    hdoc_t *pd = pg.doc;
+    pg.doc = NULL;
+    pthread_mutex_unlock(&mu);
+    html_free(pd);
+    memcpy(t->hist, hist, sizeof(hist_t) * (size_t)nhist);
+    t->nhist = nhist;
+    snprintf(t->url, sizeof(t->url), "%s", doc ? doc_url : (nhist > 0 ? hist[nhist - 1].url : HOME_URL));
+    snprintf(t->title, sizeof(t->title), "%s", doc ? doc->title : "");
+    t->secure = doc_secure;
+    free_images();
+    free_fields();
+    pthread_mutex_lock(&mu);
+    t->doc = doc;
+    doc = NULL;
+    pthread_mutex_unlock(&mu);
+    status_msg[0] = 0;
+    menu_link = -1;
+    set_focus(-1);
+}
+
+static void restore_tab(int i) {
+    tab_t *t = &tabs[i];
+    cur_tab = i;
+    memcpy(hist, t->hist, sizeof(hist_t) * (size_t)t->nhist);
+    nhist = t->nhist;
+    if (t->doc) {
+        hdoc_t *d = t->doc;
+        t->doc = NULL;
+        install_doc(d, t->url, t->secure, 200);
+    } else {
+        snprintf(doc_url, sizeof(doc_url), "%s", HOME_URL);
+        load(nhist > 0 ? hist[nhist - 1].url : HOME_URL, NULL);
+    }
+}
+
+static void switch_tab(int i) {
+    if (i == cur_tab || i < 0 || i >= ntabs) return;
+    stash_tab();
+    restore_tab(i);
+}
+
+static void new_tab(const char *url) {
+    if (ntabs >= MAX_TABS) { notify_post("Brauzer", "Varaqlar soni 8 tadan oshmaydi"); return; }
+    stash_tab();
+    tab_t *t = &tabs[ntabs];
+    memset(t, 0, sizeof(*t));
+    cur_tab = ntabs++;
+    nhist = 0;
+    memset(&sc, 0, sizeof(sc));
+    navigate(url ? url : HOME_URL, NULL);
+}
+
+static void close_tab(int i) {
+    if (i < 0 || i >= ntabs) return;
+    if (i == cur_tab) {
+        stash_tab();
+        html_free(tabs[i].doc);
+        memmove(&tabs[i], &tabs[i + 1], sizeof(tab_t) * (size_t)(ntabs - i - 1));
+        ntabs--;
+        if (ntabs == 0) { /* oxirgisi yopildi — bo'sh varaq */
+            ntabs = 1;
+            memset(&tabs[0], 0, sizeof(tabs[0]));
+            cur_tab = 0;
+            nhist = 0;
+            navigate(HOME_URL, NULL);
+            return;
+        }
+        restore_tab(i < ntabs ? i : ntabs - 1);
+        return;
+    }
+    html_free(tabs[i].doc);
+    memmove(&tabs[i], &tabs[i + 1], sizeof(tab_t) * (size_t)(ntabs - i - 1));
+    ntabs--;
+    if (cur_tab > i) cur_tab--;
+}
+
 /* ---------- Chizish ---------- */
 static void icon(surface_t *s, rect_t r) {
     float cx = r.x + r.w / 2.0f, cy = r.y + r.h / 2.0f, R = r.w * 0.30f, lw = r.w * 0.045f;
@@ -478,6 +606,34 @@ static void draw_image(surface_t *s, hbox_t *b, int x, int y) {
     else gfx_blit(s, x, y, im->w, im->h, im->px, im->w);
 }
 
+/* CSS blok qutisi: fon, chegara (har tomoni alohida), yumaloq burchaklar. */
+static void draw_rect_box(surface_t *s, const hbox_t *b, int x, int y) {
+    if (b->w <= 0 || b->h <= 0) return;
+    rect_t r = rect_make(x, y, b->w, b->h);
+    int rad = b->radius;
+    if (rad * 2 > b->w) rad = b->w / 2;
+    if (rad * 2 > b->h) rad = b->h / 2;
+    int t = b->bw[0], ri = b->bw[1], bo = b->bw[2], l = b->bw[3];
+    int uniform = t && t == ri && t == bo && t == l;
+    if (rad > 0 && uniform) {
+        if (b->color >> 24) { /* tashqi rang, ichida fon */
+            gfx_fill_rrect(s, r, rad, b->bcolor);
+            gfx_fill_rrect(s, rect_inset(r, t), rad - t > 0 ? rad - t : 0, b->color);
+        } else {
+            gfx_stroke_rrect(s, r, rad, t, b->bcolor);
+        }
+        return;
+    }
+    if (b->color >> 24) {
+        if (rad > 0) gfx_fill_rrect(s, r, rad, b->color);
+        else gfx_fill_rect(s, r, b->color);
+    }
+    if (t) gfx_fill_rect(s, rect_make(x, y, b->w, t), b->bcolor);
+    if (bo) gfx_fill_rect(s, rect_make(x, y + b->h - bo, b->w, bo), b->bcolor);
+    if (l) gfx_fill_rect(s, rect_make(x, y, l, b->h), b->bcolor);
+    if (ri) gfx_fill_rect(s, rect_make(x + b->w - ri, y, ri, b->h), b->bcolor);
+}
+
 static rect_t field_inner(rect_t fr) { return rect_make(fr.x + DP(14), fr.y + DP(4), fr.w - DP(28), fr.h - DP(8)); }
 
 static void draw_page(surface_t *s, rect_t pr) {
@@ -503,7 +659,7 @@ static void draw_page(surface_t *s, rect_t pr) {
                               WITH_ALPHA(b->color, 110));
             break;
         case HB_RECT:
-            gfx_fill_rect(s, rect_make(x, y, b->w, b->h), b->color);
+            draw_rect_box(s, b, x, y);
             break;
         case HB_IMG:
             draw_image(s, b, x, y);
@@ -576,15 +732,89 @@ static void draw_home(surface_t *s, rect_t pr) {
     }
 }
 
+/* "✕" belgisi (shriftda yo'q) — ikki chiziq */
+static void draw_x(surface_t *s, rect_t r, int half, uint32_t c) {
+    float cx = r.x + r.w / 2.0f, cy = r.y + r.h / 2.0f, lw = DP(3) > 1 ? DP(3) : 1.5f;
+    gfx_line(s, cx - half, cy - half, cx + half, cy + half, lw, c);
+    gfx_line(s, cx - half, cy + half, cx + half, cy - half, lw, c);
+}
+
+/* Varaqlar ro'yxati */
+static rect_t tab_card(rect_t pr, int i) {
+    return rect_make(pr.x + DP(24), pr.y + DP(96) + i * DP(124), pr.w - DP(48), DP(110));
+}
+static rect_t tab_close(rect_t card) { return rect_make(card.x + card.w - DP(96), card.y + DP(19), DP(72), DP(72)); }
+static rect_t tab_new_btn(rect_t pr) {
+    return rect_make(pr.x + DP(24), pr.y + DP(96) + ntabs * DP(124) + DP(12), pr.w - DP(48), DP(88));
+}
+
+static void draw_tabs(surface_t *s, rect_t pr) {
+    gfx_fill_rect(s, pr, theme.bg);
+    char hdr[48];
+    snprintf(hdr, sizeof(hdr), "Varaqlar (%d)", ntabs);
+    text_draw_in(s, FONT_SEMIBOLD, DP(34), rect_make(pr.x + DP(32), pr.y + DP(20), pr.w, DP(60)), ALIGN_LEFT, theme.text, hdr);
+    for (int i = 0; i < ntabs; i++) {
+        rect_t r = tab_card(pr, i);
+        gfx_fill_rrect(s, r, DP(22), ui_pressed(r) ? theme.surface2 : theme.surface);
+        if (i == cur_tab) gfx_stroke_rrect(s, r, DP(22), DP(3), theme.accent);
+        char t[160];
+        tab_title(i, t, sizeof(t));
+        const char *u = i == cur_tab ? doc_url : tabs[i].url;
+        if (!strcmp(u, HOME_URL)) u = "";
+        const char *h = strstr(u, "://");
+        rect_t tr = rect_make(r.x + DP(28), r.y + DP(14), r.w - DP(140), DP(44));
+        gfx_set_clip(s, rect_intersect(pr, tr));
+        text_draw_in(s, FONT_MEDIUM, DP(27), tr, ALIGN_LEFT, theme.text, t);
+        rect_t ur = rect_make(r.x + DP(28), r.y + DP(58), r.w - DP(140), DP(38));
+        gfx_set_clip(s, rect_intersect(pr, ur));
+        text_draw_in(s, FONT_REGULAR, DP(22), ur, ALIGN_LEFT, theme.text2, h ? h + 3 : u);
+        gfx_set_clip(s, pr);
+        rect_t cb = tab_close(r);
+        if (ui_pressed(cb)) gfx_fill_circle(s, cb.x + cb.w / 2.0f, cb.y + cb.h / 2.0f, cb.w / 2.0f, theme.surface2);
+        draw_x(s, cb, DP(14), theme.text2);
+    }
+    if (ntabs < MAX_TABS) {
+        rect_t nb = tab_new_btn(pr);
+        gfx_fill_rrect(s, nb, nb.h / 2, ui_pressed(nb) ? color_mix(theme.accent, RGB(0, 0, 0), 40) : theme.accent);
+        text_draw_in(s, FONT_MEDIUM, DP(28), nb, ALIGN_CENTER, RGB(255, 255, 255), "+  Yangi varaq");
+    }
+}
+
+/* Havola menyusi (uzoq bosilganda) */
+static rect_t menu_rect(rect_t c) {
+    int w = DP(440), h = DP(176);
+    int x = menu_x - w / 2, y = menu_y + DP(24);
+    if (x < c.x + DP(16)) x = c.x + DP(16);
+    if (x + w > c.x + c.w - DP(16)) x = c.x + c.w - DP(16) - w;
+    if (y + h > c.y + c.h - DP(16)) y = menu_y - DP(24) - h;
+    return rect_make(x, y, w, h);
+}
+static rect_t menu_item(rect_t m, int i) { return rect_make(m.x, m.y + DP(8) + i * DP(80), m.w, DP(80)); }
+
+static void draw_menu(surface_t *s, rect_t c) {
+    if (menu_link < 0 || !doc || menu_link >= doc->nlinks) return;
+    rect_t m = menu_rect(c);
+    gfx_shadow(s, m, DP(20), DP(24), RGBA(0, 0, 0, 90));
+    gfx_fill_rrect(s, m, DP(20), theme.surface);
+    static const char *items[2] = { "Yangi varaqda ochish", "Havolani nusxalash" };
+    for (int i = 0; i < 2; i++) {
+        rect_t it = menu_item(m, i);
+        if (ui_pressed(it)) gfx_fill_rect(s, it, theme.surface2);
+        text_draw_in(s, FONT_REGULAR, DP(27), rect_make(it.x + DP(28), it.y, it.w - DP(40), it.h), ALIGN_LEFT,
+                     theme.text, items[i]);
+    }
+}
+
 static void draw(surface_t *s, rect_t c) {
     gfx_fill_rect(s, c, theme.bg);
     rect_t pr = page_rect(c);
     last_pr = pr;
-    if (!strcmp(doc_url, HOME_URL) && !doc) draw_home(s, pr);
+    if (tab_view) draw_tabs(s, pr);
+    else if (!strcmp(doc_url, HOME_URL) && !doc) draw_home(s, pr);
     else draw_page(s, pr);
     gfx_set_clip(s, c);
 
-    if (status_msg[0]) {
+    if (status_msg[0] && !tab_view) {
         rect_t m = rect_make(c.x + DP(32), pr.y + DP(40), c.w - DP(64), DP(200));
         gfx_fill_rrect(s, m, DP(24), theme.surface);
         text_wrap(s, FONT_REGULAR, DP(26), rect_inset(m, DP(28)), DP(36), theme.danger, status_msg, 4, NULL, NULL);
@@ -617,12 +847,21 @@ static void draw(surface_t *s, rect_t c) {
     int busy = pg.busy;
     pthread_mutex_unlock(&mu);
     if (ui_pressed(rb)) gfx_fill_circle(s, rb.x + rb.w / 2.0f, rb.y + rb.h / 2.0f, rb.w / 2.0f, theme.surface2);
-    text_draw_in(s, FONT_MEDIUM, DP(36), rb, ALIGN_CENTER, theme.accent, busy ? "✕" : "↻");
+    if (busy) draw_x(s, rb, DP(13), theme.accent);
+    else text_draw_in(s, FONT_MEDIUM, DP(36), rb, ALIGN_CENTER, theme.accent, "↻");
+    rect_t tb = tabs_btn(c); /* varaqlar soni ramkada */
+    if (ui_pressed(tb) || tab_view) gfx_fill_circle(s, tb.x + tb.w / 2.0f, tb.y + tb.h / 2.0f, tb.w / 2.0f, theme.surface2);
+    rect_t tf = rect_make(tb.x + DP(18), tb.y + DP(18), DP(36), DP(36));
+    gfx_stroke_rrect(s, tf, DP(8), DP(3), theme.accent);
+    char nt[8];
+    snprintf(nt, sizeof(nt), "%d", ntabs);
+    text_draw_in(s, FONT_SEMIBOLD, DP(20), tf, ALIGN_CENTER, theme.accent, nt);
     if (busy) { /* noaniq jarayon chizig'i */
         double t = now_s() - load_t0;
         int w = c.w / 3, x = c.x + (int)((c.w + w) * (t * 0.8 - (long)(t * 0.8))) - w;
         gfx_fill_rect(s, rect_make(x, bar.y + bar.h - DP(4), w, DP(4)), theme.accent);
     }
+    draw_menu(s, c);
 }
 
 /* ---------- Hodisalar ---------- */
@@ -703,7 +942,7 @@ static void pinch_event(const event_t *ev, rect_t pr) {
 
 static void event(const event_t *ev, rect_t c) {
     rect_t pr = page_rect(c);
-    if (ev->type == EV_PINCH) { pinch_event(ev, pr); return; }
+    if (ev->type == EV_PINCH) { if (!tab_view && menu_link < 0) pinch_event(ev, pr); return; }
     /* ikkinchi barmoq tushganda bekor qilingan bosish — havola emas */
     if (ev->type == EV_POINTER_UP && ev->key == PTR_CANCEL) {
         lp_down = 0;
@@ -734,6 +973,40 @@ static void event(const event_t *ev, rect_t c) {
             else if (ev->key == KEY_BACKSPACE) go_back();
             sc.offset += (float)step;
         }
+        return;
+    }
+    /* Havola menyusi */
+    if (menu_link >= 0) {
+        if (ev->type == EV_POINTER_UP && !menu_armed) { menu_armed = 1; return; }
+        if (ev->type == EV_POINTER_UP) {
+            rect_t m = menu_rect(c);
+            int l = menu_link;
+            if (doc && l < doc->nlinks && ui_tapped(ev, menu_item(m, 0))) {
+                char u[2048];
+                snprintf(u, sizeof(u), "%s", doc->links[l]);
+                menu_link = -1;
+                new_tab(u);
+                notify_post("Brauzer", "Havola yangi varaqda ochildi");
+            } else if (doc && l < doc->nlinks && ui_tapped(ev, menu_item(m, 1))) {
+                ui_clip_set(doc->links[l], (int)strlen(doc->links[l]));
+                notify_post("Brauzer", "Havola nusxalandi");
+                menu_link = -1;
+            } else if (!rect_contains(m, ev->x, ev->y)) {
+                menu_link = -1;
+            }
+        }
+        return;
+    }
+    if (ui_tapped(ev, tabs_btn(c))) { set_focus(-1); tab_view = !tab_view; return; }
+    if (tab_view) {
+        if (ev->type != EV_POINTER_UP) return;
+        if (ui_tapped(ev, back_btn(c))) { tab_view = 0; return; }
+        for (int i = 0; i < ntabs; i++) {
+            rect_t r = tab_card(pr, i);
+            if (ui_tapped(ev, tab_close(r))) { close_tab(i); return; }
+            if (ui_tapped(ev, r)) { switch_tab(i); tab_view = 0; return; }
+        }
+        if (ntabs < MAX_TABS && ui_tapped(ev, tab_new_btn(pr))) { tab_view = 0; new_tab(NULL); set_focus(-2); }
         return;
     }
     /* Manzil satri */
@@ -816,9 +1089,11 @@ static int tick(void) {
     if (lp_down && !lp_moved && !lp_done && !sc.moved && now_s() - lp_t > 0.6 && doc) {
         lp_done = 1;
         hbox_t *b = box_at(last_pr, lp_x, lp_y);
-        if (b && b->link >= 0) {
-            ui_clip_set(doc->links[b->link], (int)strlen(doc->links[b->link]));
-            notify_post("Brauzer", "Havola nusxalandi");
+        if (b && b->link >= 0 && !tab_view) {
+            menu_link = b->link;
+            menu_armed = 0;
+            menu_x = lp_x;
+            menu_y = lp_y;
         }
         r = 1;
     }
