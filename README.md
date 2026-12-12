@@ -7,6 +7,11 @@ Android framework ham, Google xizmatlari ham yo'q.
 > "Nur OS" — vaqtinchalik nom. Uni `system/ui/ui.h` (`OS_NAME`) va `system/init/init.c` ichida almashtirish mumkin.
 
 <p>
+<img src="docs/images/browser-js.png" width="200">
+<img src="docs/images/browser-flex.png" width="200">
+<img src="docs/images/lock.png" width="200">
+<img src="docs/images/lock-pin.png" width="200">
+<img src="docs/images/settings-lock.png" width="200">
 <img src="docs/images/home-icons.png" width="200">
 <img src="docs/images/browser-box.png" width="200">
 <img src="docs/images/browser-tabs.png" width="200">
@@ -39,7 +44,7 @@ Android framework ham, Google xizmatlari ham yo'q.
 
 *(Rasmlar QEMU emulyatorida (x86_64 va arm64), Android Common Kernel 6.12 ustida ishlayotgan tizimdan olingan.)*
 
-## Hozir nima bor (v0.8)
+## Hozir nima bor (v0.9)
 
 | Qism | Tavsif |
 |---|---|
@@ -50,7 +55,7 @@ Android framework ham, Google xizmatlari ham yo'q.
 | **Alohida jarayonlar** | Har bir ilova o'z jarayonida (`apphost`) ishlaydi. Ilova qulasa, faqat o'zi yopiladi: qobiq ishlashda davom etadi va "… kutilmaganda toʻxtadi" degan bildirishnoma chiqaradi |
 | **Tarmoq** | `netd`: o'zimizning DHCP klienti (IP, shlyuz, DNS). O'zimizning DNS resolver (`/etc/hosts` bilan) va HTTP/1.1 klienti (GET/POST) |
 | **Wi-Fi** | `wifid`: o'zimizning nl80211 klienti (libnl'siz), tarmoqlarni qidirish, **WPA2-PSK** va **WPA3-SAE** (SAE "Dragonfly" va 4 bosqichli kalit almashinuvi o'zimizniki, PMF majburiy, mbedTLS kriptografiyasi), ochiq tarmoqlar, DHCP, saqlangan tarmoqlarga avtomatik ulanish, **yashirin tarmoqlar** (nomi bilan qo'shish, yo'naltirilgan qidiruv), noto'g'ri parolni aniqlash. Sozlamalar → Wi-Fi |
-| **Brauzer** | O'zimizning HTML dvigateli: matn, sarlavhalar, ro'yxatlar, havolalar, rasmlar (PNG/JPEG/GIF), formalar (qidiruv, GET/POST), tarix, HTTPS qulfi. **CSS**: `<style>`, tashqi `<link>` jadvallar, `style=""`; selektorlar (teg, `.class`, `#id`, avlod/bola), spetsifiklik, `!important`, `@media`; rang, fon, shrift, tekislash, `display`, chekinishlar, **`padding`, `border` (har tomon alohida), `border-radius`, `max-width`, `margin: auto`**. **Varaqlar** (8 tagacha, har biri o'z tarixi bilan), havolani uzoq bosib "Yangi varaqda ochish" / "Havolani nusxalash". **Ikki barmoq bilan kattalashtirish** (pinch zoom). JavaScript hozircha yo'q |
+| **Brauzer** | O'zimizning HTML dvigateli: matn, sarlavhalar, ro'yxatlar, havolalar, rasmlar (PNG/JPEG/GIF), formalar (qidiruv, GET/POST), tarix, HTTPS qulfi. **CSS**: `<style>`, tashqi `<link>` jadvallar, `style=""`; selektorlar (teg, `.class`, `#id`, avlod/bola), spetsifiklik, `!important`, `@media`; rang, fon, shrift, tekislash, `display`, chekinishlar, **`padding`, `border` (har tomon alohida), `border-radius`, `max-width`, `margin: auto`**. **Varaqlar** (8 tagacha, har biri o'z tarixi bilan), havolani uzoq bosib "Yangi varaqda ochish" / "Havolani nusxalash". **Ikki barmoq bilan kattalashtirish** (pinch zoom). **Flexbox** (`display:flex`, yo'nalish, `flex-wrap`, `justify-content`, `align-items`, `gap`, `flex-grow`/`flex-basis`). **JavaScript** (QuickJS): DOM (`getElementById`, `querySelector`, `createElement`, `innerHTML`, `classList`, `style`, `dataset`…), `addEventListener`/`onclick`, `click`/`submit`/`input` hodisalari, `setTimeout`/`setInterval`, tashqi `<script src>`; har sahifa alohida muhitda, xotira (64 MB) va vaqt chegarasi bilan |
 | **HTTPS** | TLS 1.3 / 1.2 (mbedTLS), sertifikatlar har doim tekshiriladi (Mozilla CA to'plami). Yo'naltirishlarga (301/302) ergashadi |
 | **Ilovalar xavfsizligi** | Har bir ilova o'z uid'i bilan (10000+), faqat o'z papkasiga (`/data/app/<id>`) yoza oladi. seccomp xavfli tizim chaqiruvlarini bloklaydi. Ruxsatlar: `Internet` (yo'q bo'lsa — ilova tarmoqdan butunlay uzilgan), `Tizim` (qayta yuklash/o'chirish) |
 | **Ruxsat so'rash** | Ilova birinchi ochilganda Internet ruxsati so'raladi. Sozlamalar → Ilovalar va ruxsatlar: ruxsatni o'chirib qo'yish va ilovani o'chirish |
@@ -61,6 +66,7 @@ Android framework ham, Google xizmatlari ham yo'q.
 | **Doimiy xotira** | `/data` alohida diskda (ext4). Sozlamalar va eslatmalar qayta yuklashdan keyin ham saqlanib qoladi |
 | **Ekran klaviaturasi** | O'zbek lotin (`oʻ`, `gʻ`) va **kirill** (`ў`, `қ`, `ғ`, `ҳ`) alifbolari, katta harf, raqam/belgilar sahifasi, kursor strelkalari |
 | **Matn tahrirlash** | Kursor, uzoq bosib belgilash va tutqichlar, Nusxa / Kesish / Qoʻyish menyusi, Ctrl+A/C/X/V. Almashinuv buferi ilovalar o'rtasida ishlaydi (qobiq orqali, faqat oldingi plandagi ilova o'qiy oladi) |
+| **Qulf ekrani** | **PIN kod** (4–8 raqam, PBKDF2-HMAC-SHA256 bilan saqlanadi), yoqish tugmasi ekranni o'chiradi/yoqadi, harakatsizlikdan keyin avtomatik o'chish (Sozlamalar → Ekran va qulf). 5 marta noto'g'ri kiritilsa kutish vaqti har safar ikki baravar oshadi (1 soatgacha). PIN'ni faqat qobiq tekshiradi — ilovalar ko'rmaydi |
 | **Tezkor panel** | Yuqoridan pastga surilganda ochiladi: tungi rejim, animatsiyalar, bildirishnomalar |
 | **Bildirishnomalar** | Ekran tepasida qisqa banner va paneldagi ro'yxat |
 | **Ilovalar** | Soat (sekundomer bilan), Kalkulyator, Eslatmalar, **Ob-havo** (internetdan, 8 ta shahar), **Tarmoq** (holat va internetni tekshirish), Monitor (CPU, xotira, jarayonlar), Sozlamalar (Wi-Fi bilan), Haqida, **Do'kon**, **Brauzer** |
@@ -113,6 +119,7 @@ KERNEL_ARGS="mac80211_hwsim.radios=5" make run # Sozlamalar → Wi-Fi → "+ Yas
 - Pastdagi chiziqqa bosish, pastdan yuqoriga surish yoki `Esc` — bosh ekranga qaytish.
 - Ekranning eng tepasidan pastga surish — tezkor panel.
 - Kompyuter klaviaturasida ham yozish mumkin (Eslatmalarda).
+- Yoqish tugmasi (ekranni o'chirish/yoqish) avtomatik testda: `tools/qemu_shot.py --keys "{power}"`.
 
 Seriya konsolda (terminalda) debug uchun `busybox sh` ochiladi.
 
@@ -153,6 +160,8 @@ system/ui/            grafik qobiq va ilova xosti
   keyboard.c          ekran klaviaturasi (lotin, kirill, belgilar)
   textedit.c          matn tahrirlash maydoni (kursor, belgilash, nusxa/qo'yish)
   html.c              HTML tahlilchisi va joylashtirish (brauzer uchun)
+  css.c               CSS parser, kaskad, selektorlar
+  dom.c               DOM daraxti (JavaScript sahifani shu orqali o'zgartiradi)
   image.c             rasmlarni ochish va kichraytirish (stb_image)
   repo.c              ilovalar ombori indeksi (Do'kon, yangilanishlar)
   prefs.c             doimiy sozlamalar (/data/system/settings.conf)
@@ -165,7 +174,8 @@ system/ui/            grafik qobiq va ilova xosti
   ipc.h               qobiq ↔ ilova protokoli
   apphost.c           ichki ilovani alohida jarayonda ishga tushiradi
   main.c              qobiq: bosh ekran, kompozitsiya, tezkor panel, jarayonlarni boshqarish
-  apps/               ichki ilovalar
+  shell/lock.c        qulf ekrani va PIN kod
+  apps/               ichki ilovalar (apps/browser_js.c — brauzer uchun QuickJS bog'lamasi)
 system/pkg/           paket formati (pkgfmt.c) va o'rnatuvchi (pkg)
 sdk/                  SDK qo'llanmasi va namuna ilovalar (examples/valyuta)
 scripts/              kernel, rootfs, QEMU skriptlari (arch.sh — x86_64/arm64)
@@ -183,5 +193,6 @@ Batafsil: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/ROADMAP.md](docs
 - stb_truetype, stb_image: public domain / MIT.
 - hostapd (faqat `NUR_TEST_WIFI=1` sinov tasviriga, kompyuterdan nusxalanadi): BSD.
 - mbedTLS: Apache-2.0 (build vaqtida yuklab olinadi, `scripts/build-mbedtls.sh`).
+- QuickJS: MIT (build vaqtida yuklab olinadi va SHA-256 tekshiriladi, `scripts/fetch-quickjs.sh`).
 - CA sertifikatlar: Mozilla CA to'plami (MPL-2.0), kompyuterning `ca-certificates` paketidan olinadi.
 - Loyihaning o'z kodi (init, UI): litsenziya hali tanlanmagan.

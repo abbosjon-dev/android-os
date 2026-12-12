@@ -186,7 +186,7 @@ yashirin tarmoqlar konfiguratsiyada `H` belgisi bilan turadi va har qidiruvda pr
 ### Brauzer
 
 `html.c` — kichik HTML dvigateli: tokenizer (entitylar, UTF-8 / windows-1251 / latin-1),
-`<script>` va `hidden` o'tkazib yuboriladi; bloklar, sarlavhalar,
+`hidden` o'tkazib yuboriladi, `<script>` lar alohida yig'iladi (pastga qarang); bloklar, sarlavhalar,
 ro'yxatlar, jadvallar (qatorma-qator), `<pre>`, iqtiboslar, rasmlar, havolalar va formalar.
 Joylashtirish ekran kengligi bo'yicha so'zlarni ko'chiradi. Sahifa va rasmlar alohida oqimlarda
 yuklanadi (`image.c`, stb_image), brauzer ham boshqa ilovalar kabi sandbox ichida ishlaydi.
@@ -202,6 +202,34 @@ Blok modeli: `padding`, `border` (tomonlar alohida, `border-radius`), `max-width
 
 Varaqlar (`browser.c`): har varaqda o'z hujjati, tarixi va manzili; faqat faol varaq xotirada
 joylashtirilgan holda turadi, boshqalari "muzlatiladi" va qaytilganda tiklanadi.
+
+**Flexbox**: `display:flex` konteyneri bolalarini avval o'lchaydi (eng kichik va afzal kenglik),
+so'ng qatorlarga bo'ladi (`flex-wrap`, sig'masa majburan), `flex-basis`/`flex-grow` bo'yicha
+kengliklarni taqsimlaydi va har bolani o'z ustunida joylashtiradi; `justify-content`,
+`align-items`, `gap`, `flex-direction: column`. Matn bolalar anonim elementga o'raladi.
+
+**JavaScript** (`dom.c`, `apps/browser_js.c`). Hujjat odatda tekis teglar ro'yxati (ops) bo'lib
+qoladi; sahifada `<script>` bo'lsagina undan DOM daraxti quriladi (layout bilan bir xil
+avtomatik yopish qoidalari). Har sahifa uchun alohida QuickJS runtime: xotira 64 MB, stek
+512 KB, skript uchun 0.5 s va hodisa/taymer uchun 0.2 s vaqt chegarasi (interrupt handler).
+DOM API'ning asosiy qismi prelyudiyada JavaScript bilan yozilgan, C tomonda esa tugun
+operatsiyalari (`__dom.*`). Tugun obyektini C tomon kuchli havola bilan ushlaydi, shuning uchun
+`addEventListener` bilan qo'shilgan funksiyalar yo'qolmaydi; hammasi sahifa yopilganda ozod qilinadi.
+Skript daraxtni o'zgartirgach `dom_sync()` uni yangi ops'ga yozadi va sahifa qayta
+joylashtiriladi; yangi rasm va maydonlar brauzer massivlariga qo'shiladi. Bosish nuqtasidagi
+eng ichki element qutidagi `op` indeksidan topiladi va `click` hodisasi ko'tariladi;
+`preventDefault()` havola yoki forma yuborishni bekor qiladi. Navigatsiya (`location.href`)
+JavaScript tugagandan keyin bajariladi. `<script src>` sahifa bilan birga fon oqimida
+yuklanadi (har biri ≤4 MB). Tarmoq API'lari (`fetch`, XHR) va cookie hozircha yo'q.
+
+### Qulf ekrani
+
+`shell/lock.c` — PIN `/data/system/lock.conf` (0600) da tuz (16 bayt) va
+PBKDF2-HMAC-SHA256 (20000 iteratsiya) ko'rinishida saqlanadi; xatolar soni va kutish muddati
+ham shu yerda (qayta yuklash bilan bekor bo'lmaydi). Ilova PIN'ni o'rnata olmaydi: Sozlamalar
+`MSG_LOCK` yuboradi, qobiq `PERM_SYSTEM` va ichki ilova ekanini tekshirib, PIN'ni o'zi so'raydi.
+Holat (`sec_lock_pin`) ilovalarga `MSG_PREF` bilan uzatiladi. `KEY_POWER` ekranni
+o'chiradi/yoqadi; o'chganda qulf yoqiladi.
 
 ## Paketlar va Do'kon
 

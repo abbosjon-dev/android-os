@@ -39,7 +39,10 @@
 - [x] Brauzer: o'zimizning HTML dvigateli (matn, rasmlar, formalar, tarix)
 - [x] Brauzer: CSS (kaskad, spetsifiklik, `@media`, tashqi jadvallar), pinch zoom
 - [x] Brauzer: `padding`/`border`/`border-radius`/`max-width`, bir nechta varaq
-- [ ] Brauzer: CSS layout (flex/grid), JavaScript (masalan, QuickJS)
+- [x] Brauzer: flexbox
+- [x] Brauzer: JavaScript (QuickJS, DOM, hodisalar, taymerlar)
+- [ ] Brauzer: CSS grid, `position`, `fetch`/XHR, cookie
+- [x] Qulf ekrani: PIN kod, yoqish tugmasi, ekranni avtomatik o'chirish
 
 ## 4-bosqich: haqiqiy telefon
 - [x] arm64 yig'ish (`qemu-system-aarch64` bilan sinov: UI, tarmoq, HTTPS, sandbox, Do'kon)
