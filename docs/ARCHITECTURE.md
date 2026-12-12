@@ -167,15 +167,30 @@ qismida hech qanday tayyor dastur (wpa_supplicant, iw, libnl) yo'q — **wifid**
    Holat `/run/net/wifi` da. Boshqaruv `/run/wifid.sock` (faqat root): Sozlamalar `MSG_WIFI`
    yuboradi, qobiq `PERM_SYSTEM` ni tekshirib wifid'ga uzatadi.
 
+**WPA3-SAE** (`sae.c`): mac80211 foydalanuvchi SME rejimida — `CMD_CONNECT` o'rniga
+`CMD_AUTHENTICATE` (`AUTH_TYPE_SAE`, `AUTH_DATA`) bilan Commit/Confirm kadrlari almashinadi
+(guruh 19, P-256, "hunting-and-pecking" PWE), so'ng `CMD_ASSOCIATE` (AKM 8, `USE_MFP`).
+SAE natijasi PMK va PMKID beradi; 4 bosqichli almashinuv AKM 8 qoidalarida: PTK — KDF-SHA256,
+MIC — AES-128-CMAC, GTK bilan birga IGTK (BIP-CMAC) ham o'rnatiladi. Element tekshiruvi
+(egri chiziqda yotishi, aks ettirish hujumi) bor. WPA3 tarmog'i uchun konfiguratsiyada parol
+(hex) saqlanadi, chunki SAE har ulanishda parolning o'zini talab qiladi.
+
 Kalit almashinuvi tugamay tarmoq uzsa (yoki 12 s ichida tugamasa) — "Parol notoʻgʻri".
 
 ### Brauzer
 
 `html.c` — kichik HTML dvigateli: tokenizer (entitylar, UTF-8 / windows-1251 / latin-1),
-`<script>`, `<style>`, `hidden` va `display:none` o'tkazib yuboriladi; bloklar, sarlavhalar,
+`<script>` va `hidden` o'tkazib yuboriladi; bloklar, sarlavhalar,
 ro'yxatlar, jadvallar (qatorma-qator), `<pre>`, iqtiboslar, rasmlar, havolalar va formalar.
 Joylashtirish ekran kengligi bo'yicha so'zlarni ko'chiradi. Sahifa va rasmlar alohida oqimlarda
 yuklanadi (`image.c`, stb_image), brauzer ham boshqa ilovalar kabi sandbox ichida ishlaydi.
+
+`css.c` — CSS parser va kaskad: `<style>`, tashqi `<link rel=stylesheet>` (8 tagacha, har biri
+≤1 MB) va `style=""`. Qoidalar o'ng chekkadagi selektor (id/class/teg) bo'yicha xesh-jadvalga
+joylanadi, shuning uchun minglab qoidali sahifada ham hisoblash ~1 ms. Spetsifiklik, manba
+tartibi, `!important`, `@media` (400px ekran deb hisoblanadi). Tungi rejimda muallif ranglari
+kontrast saqlanadigan qilib moslashtiriladi. `html_zoom` — pinch zoom koeffitsienti
+(0.5–3×), qayta joylashtirish 80 ms dan tez-tez bajarilmaydi.
 
 ## Paketlar va Do'kon
 
@@ -204,6 +219,12 @@ SHA-256'ini indeksdagi bilan solishtiradi va shell'ga `MSG_INSTALL` yuboradi. In
 kaliti ham bor — Do'kon muallif nomini (yoki "Nomaʼlum muallif") ko'rsatadi. Asosiy tekshiruvlarni
 baribir `pkg` bajaradi. Shell o'rnatishdan keyin paket faylini o'chiradi — Do'kon shundan natijani
 biladi. "Hammasini yangilash" paketlarni navbat bilan yuklaydi.
+
+**Indeks imzosi**: `index.txt` yonida `index.txt.sig` (`NURSIG1`, ombor ochiq kaliti, ECDSA
+imzo). Indeks ichida `#expires=<unix vaqt>` — eskirgan indeks qabul qilinmaydi (eski versiyani
+qayta yuborish hujumidan himoya). Ombor kaliti `/system/etc/pkg/repos` ro'yxatida bo'lishi
+shart; imzo noto'g'ri bo'lsa Do'kon ro'yxatni ko'rsatmaydi, qobiq yangilanish bildirishnomasini
+chiqarmaydi. Indeksni `nurpkg index <papka> <ombor_kaliti.pem> [kun]` imzolaydi.
 
 **Yangilanishlar**: qobiq yuklangandan 90 s keyin va har 6 soatda indeksni tekshiradi; yangi
 versiyalar bo'lsa "N ta ilova uchun yangilanish bor" bildirishnomasini chiqaradi.

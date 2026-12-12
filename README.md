@@ -9,11 +9,15 @@ Android framework ham, Google xizmatlari ham yo'q.
 <p>
 <img src="docs/images/home.png" width="200">
 <img src="docs/images/browser.png" width="200">
+<img src="docs/images/browser-css.png" width="200">
+<img src="docs/images/pinch-zoom.png" width="200">
 <img src="docs/images/wifi.png" width="200">
 <img src="docs/images/wifi-password.png" width="200">
+<img src="docs/images/wifi-wpa3.png" width="200">
 <img src="docs/images/keyboard-cyrillic.png" width="200">
 <img src="docs/images/notes-select.png" width="200">
 <img src="docs/images/store.png" width="200">
+<img src="docs/images/store-signed.png" width="200">
 <img src="docs/images/updates.png" width="200">
 <img src="docs/images/valyuta.png" width="200">
 <img src="docs/images/perm-dialog.png" width="200">
@@ -29,7 +33,7 @@ Android framework ham, Google xizmatlari ham yo'q.
 
 *(Rasmlar QEMU emulyatorida (x86_64 va arm64), Android Common Kernel 6.12 ustida ishlayotgan tizimdan olingan.)*
 
-## Hozir nima bor (v0.6)
+## Hozir nima bor (v0.7)
 
 | Qism | Tavsif |
 |---|---|
@@ -39,14 +43,15 @@ Android framework ham, Google xizmatlari ham yo'q.
 | **Ekran (DRM/KMS)** | To'g'ridan-to'g'ri DRM/KMS: dumb buffer, page flip, vsync. DRM bo'lmasa `/dev/fb0` ga qaytadi |
 | **Alohida jarayonlar** | Har bir ilova o'z jarayonida (`apphost`) ishlaydi. Ilova qulasa, faqat o'zi yopiladi: qobiq ishlashda davom etadi va "… kutilmaganda toʻxtadi" degan bildirishnoma chiqaradi |
 | **Tarmoq** | `netd`: o'zimizning DHCP klienti (IP, shlyuz, DNS). O'zimizning DNS resolver (`/etc/hosts` bilan) va HTTP/1.1 klienti (GET/POST) |
-| **Wi-Fi** | `wifid`: o'zimizning nl80211 klienti (libnl'siz), tarmoqlarni qidirish, **WPA2-PSK** (4 bosqichli kalit almashinuvi o'zimizniki, mbedTLS kriptografiyasi), ochiq tarmoqlar, DHCP, saqlangan tarmoqlarga avtomatik ulanish, noto'g'ri parolni aniqlash. Sozlamalar → Wi-Fi |
-| **Brauzer** | O'zimizning HTML dvigateli: matn, sarlavhalar, ro'yxatlar, havolalar, rasmlar (PNG/JPEG/GIF), formalar (qidiruv, GET/POST), tarix, HTTPS qulfi. CSS va JavaScript hozircha yo'q |
+| **Wi-Fi** | `wifid`: o'zimizning nl80211 klienti (libnl'siz), tarmoqlarni qidirish, **WPA2-PSK** va **WPA3-SAE** (SAE "Dragonfly" va 4 bosqichli kalit almashinuvi o'zimizniki, PMF majburiy, mbedTLS kriptografiyasi), ochiq tarmoqlar, DHCP, saqlangan tarmoqlarga avtomatik ulanish, noto'g'ri parolni aniqlash. Sozlamalar → Wi-Fi |
+| **Brauzer** | O'zimizning HTML dvigateli: matn, sarlavhalar, ro'yxatlar, havolalar, rasmlar (PNG/JPEG/GIF), formalar (qidiruv, GET/POST), tarix, HTTPS qulfi. **CSS**: `<style>`, tashqi `<link>` jadvallar, `style=""`; selektorlar (teg, `.class`, `#id`, avlod/bola), spetsifiklik, `!important`, `@media`; rang, fon, shrift, tekislash, `display`, chekinishlar. **Ikki barmoq bilan kattalashtirish** (pinch zoom). JavaScript hozircha yo'q |
 | **HTTPS** | TLS 1.3 / 1.2 (mbedTLS), sertifikatlar har doim tekshiriladi (Mozilla CA to'plami). Yo'naltirishlarga (301/302) ergashadi |
 | **Ilovalar xavfsizligi** | Har bir ilova o'z uid'i bilan (10000+), faqat o'z papkasiga (`/data/app/<id>`) yoza oladi. seccomp xavfli tizim chaqiruvlarini bloklaydi. Ruxsatlar: `Internet` (yo'q bo'lsa — ilova tarmoqdan butunlay uzilgan), `Tizim` (qayta yuklash/o'chirish) |
 | **Ruxsat so'rash** | Ilova birinchi ochilganda Internet ruxsati so'raladi. Sozlamalar → Ilovalar va ruxsatlar: ruxsatni o'chirib qo'yish va ilovani o'chirish |
 | **Paketlar** | `.nurpkg` — ECDSA P-256 bilan imzolangan paket. `pkg` o'rnatuvchisi imzo, arxitektura, kalit mosligi, versiyani va **muallif kaliti ishonchli ro'yxatda** (`/system/etc/pkg/trusted`) ekanini tekshiradi. Boshqa mualliflar — faqat Sozlamalarda "Nomaʼlum mualliflar" yoqilsa |
-| **Do'kon** | HTTPS ombordan (`index.txt`) ilovalar ro'yxatini oladi, muallif nomini ko'rsatadi, yuklangan paketning SHA-256'ini tekshiradi, o'rnatadi/yangilaydi, **"Hammasini yangilash"**. Qobiq fonda yangilanishlarni tekshirib bildirishnoma chiqaradi |
+| **Do'kon** | HTTPS ombordan (`index.txt`) ilovalar ro'yxatini oladi, **indeks imzosini** (ECDSA, `index.txt.sig`, muddati bilan) ishonchli ombor kalitlari (`/system/etc/pkg/repos`) bo'yicha tekshiradi, muallif nomini ko'rsatadi, yuklangan paketning SHA-256'ini tekshiradi, o'rnatadi/yangilaydi, **"Hammasini yangilash"**. Qobiq fonda yangilanishlarni tekshirib bildirishnoma chiqaradi |
 | **SDK** | `libnur.a` + sarlavhalar, `nurpkg` vositasi va namuna ilova **Valyuta** (Markaziy bank kurslari). Qarang: [sdk/README.md](sdk/README.md) |
+| **Multi-touch** | Bir nechta barmoq (MT protokol B), ikki barmoq bilan kattalashtirish hodisasi (`EV_PINCH`) ilovalarga yetkaziladi |
 | **Doimiy xotira** | `/data` alohida diskda (ext4). Sozlamalar va eslatmalar qayta yuklashdan keyin ham saqlanib qoladi |
 | **Ekran klaviaturasi** | O'zbek lotin (`oʻ`, `gʻ`) va **kirill** (`ў`, `қ`, `ғ`, `ҳ`) alifbolari, katta harf, raqam/belgilar sahifasi, kursor strelkalari |
 | **Matn tahrirlash** | Kursor, uzoq bosib belgilash va tutqichlar, Nusxa / Kesish / Qoʻyish menyusi, Ctrl+A/C/X/V. Almashinuv buferi ilovalar o'rtasida ishlaydi (qobiq orqali, faqat oldingi plandagi ilova o'qiy oladi) |
@@ -92,8 +97,9 @@ avtomatik yoziladi; boshqa mualliflarni `config/pkg-trusted` ga qo'shish mumkin
 
 ```bash
 sudo apt install hostapd                       # sinov tasviriga nusxalanadi
-NUR_TEST_WIFI=1 make -B out/initramfs.cpio.gz  # wlan1: "NurTest" (parol: nurparol123), wlan2: "Ochiq Kafe"
-KERNEL_ARGS="mac80211_hwsim.radios=3" make run # Sozlamalar → Wi-Fi
+NUR_TEST_WIFI=1 make -B out/initramfs.cpio.gz  # wlan1: "NurTest" (WPA2, parol: nurparol123), wlan2: "Ochiq Kafe",
+                                               # wlan3: "Nur WPA3" (WPA3-SAE, parol: uchinchiavlod)
+KERNEL_ARGS="mac80211_hwsim.radios=4" make run # Sozlamalar → Wi-Fi
 ```
 
 **Boshqarish:** sichqoncha barmoq o'rnida ishlaydi.
@@ -111,11 +117,12 @@ Boshqa buyruqlar:
 | `make screenshot` | Tizimni ekransiz yuklaydi va `out/screenshot.png` ni oladi |
 | `make run-serial` | Faqat seriya konsol bilan ishga tushirish |
 | `tools/qemu_shot.py --tap X,Y --swipe X0,Y0,X1,Y1` | Bosish va surishni simulyatsiya qilib, rasm olish (avtomatik test) |
+| `tools/qemu_shot.py --pinch X,Y,D0,D1` | Ikki barmoq bilan kattalashtirish/kichraytirish (virtio-multitouch) |
 | `tools/qemu_shot.py --keys "matn"` | Klaviaturada matn yozish (test uchun) |
 | `tools/qemu_shot.py --sh "buyruq"` | Test paytida seriya konsolda buyruq bajarish (masalan, `killall -SEGV calculator`) |
 | `make reset-data` | `/data` diskini (`out/data.img`) o'chirib, toza holatdan boshlash |
 | `make sdk` | `out/sdk/` — ilova yozish uchun kutubxona va sarlavhalar |
-| `make repo` | `sdk/examples/*` ni yig'ib, `out/repo/<arch>/` ga imzolangan paketlar va `index.txt` yozadi |
+| `make repo` | `sdk/examples/*` ni yig'ib, `out/repo/<arch>/` ga imzolangan paketlar, `index.txt` va uning imzosini (`index.txt.sig`, kalit `out/keys/repo-index.pem`, 90 kun amal qiladi) yozadi |
 | `make serve-repo` | Omborni HTTPS orqali `127.0.0.1:8765` da ochadi (QEMU ichidan `https://repo.nur.test:8765`) |
 | `wifid scan` / `wifid connect <ssid hex> <parol>` | Seriya konsolda Wi-Fi'ni boshqarish (debug) |
 | `ARCH=arm64` | Har qanday buyruq bilan: arm64 uchun yig'ish/ishga tushirish |

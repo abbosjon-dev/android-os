@@ -17,7 +17,7 @@
 - [x] DRM/KMS backend (vsync, page flip) — fbdev o'rniga
 - [x] Ilovalarni alohida jarayonlarga ajratish va IPC (o'zimizning protokol: socketpair + memfd)
 - [x] Klaviatura: kirill alifbosi, matn ichida kursorni siljitish, nusxa olish/qo'yish
-- [ ] Bir nechta barmoq (multi-touch)
+- [x] Bir nechta barmoq (multi-touch), ikki barmoq bilan kattalashtirish
 
 ## 3-bosqich: tarmoq va ilovalar
 - [x] Tarmoq: virtio-net, DHCP, DNS, HTTP/1.1
@@ -26,14 +26,17 @@
 - [x] Ilovalar uchun xavfsizlik: alohida foydalanuvchi (uid), seccomp, ruxsatlar (Internet, Tizim)
 - [x] Ruxsatni foydalanuvchidan so'rash (dialog) va o'chirib qo'yish
 - [x] Wi-Fi: nl80211, WPA2-PSK, DHCP, saqlangan tarmoqlar (QEMU `mac80211_hwsim` bilan sinalgan)
-- [ ] Wi-Fi: WPA3 (SAE), yashirin tarmoqlar, Enterprise (802.1X)
+- [x] Wi-Fi: WPA3-SAE (PMF bilan)
+- [ ] Wi-Fi: WPA2/WPA3 aralash rejim sinovi, yashirin tarmoqlar, Enterprise (802.1X)
 - [x] Ilovalar formati va o'rnatuvchi (imzolangan `.nurpkg`, `pkg`), Do'kon
 - [x] Ilova SDK (C, `libnur.a`) va namuna ilova (Valyuta)
 - [ ] SDK: boshqa tillar (Rust yoki skript tili), ilovalar uchun o'z resurslari (rasmlar)
 - [x] Do'kon: HTTPS ombor, ishonchli ishlab chiquvchi kalitlari ro'yxati, yangilanish bildirishnomasi va "Hammasini yangilash"
-- [ ] Do'kon: indeksning o'zini imzolash, fonda avtomatik o'rnatish
+- [x] Do'kon: indeksning o'zini imzolash (muddati bilan, ishonchli ombor kalitlari)
+- [ ] Do'kon: fonda avtomatik o'rnatish
 - [x] Brauzer: o'zimizning HTML dvigateli (matn, rasmlar, formalar, tarix)
-- [ ] Brauzer: CSS, JavaScript (masalan, QuickJS), bir nechta varaq
+- [x] Brauzer: CSS (kaskad, spetsifiklik, `@media`, tashqi jadvallar), pinch zoom
+- [ ] Brauzer: CSS layout (flex/grid, padding/border), JavaScript (masalan, QuickJS), bir nechta varaq
 
 ## 4-bosqich: haqiqiy telefon
 - [x] arm64 yig'ish (`qemu-system-aarch64` bilan sinov: UI, tarmoq, HTTPS, sandbox, Do'kon)
