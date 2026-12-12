@@ -220,7 +220,30 @@ joylashtiriladi; yangi rasm va maydonlar brauzer massivlariga qo'shiladi. Bosish
 eng ichki element qutidagi `op` indeksidan topiladi va `click` hodisasi ko'tariladi;
 `preventDefault()` havola yoki forma yuborishni bekor qiladi. Navigatsiya (`location.href`)
 JavaScript tugagandan keyin bajariladi. `<script src>` sahifa bilan birga fon oqimida
-yuklanadi (har biri ≤4 MB). Tarmoq API'lari (`fetch`, XHR) va cookie hozircha yo'q.
+yuklanadi (har biri ≤4 MB).
+
+**fetch / XHR** (`browser_js.c`). `fetch` va `XMLHttpRequest` prelyudiyada yozilgan, ikkalasi
+ham bitta native `__w.http()` ga tayanadi: so'rov (`jreq_t`, havola sanog'i bilan) alohida oqimda
+`http_request()` orqali bajariladi, `bjs_tick` tayyor javoblarni yig'ib JavaScript callback'ini
+chaqiradi (bir vaqtda ≤16 so'rov). Boshqa manbaga (origin) so'rov faqat GET/POST/HEAD bo'lsa
+va server `Access-Control-Allow-Origin` qaytarsa o'tadi; cookie faqat `credentials:'include'` va
+`Access-Control-Allow-Credentials: true` bo'lsa yuboriladi. HTTPS sahifadan HTTP'ga so'rov
+bloklanadi. Sahifadan chiqilganda tugallanmagan so'rovlar uziladi (havola tashlanadi).
+
+**Cookie'lar** (`cookies.c`). RFC 6265 asosiy qismi: `Domain` (faqat o'z domeni va
+yuqori domenlari, IP uchun faqat aniq host), `Path`, `Expires`/`Max-Age`, `Secure`, `HttpOnly`
+(`document.cookie` ko'rmaydi va yoza olmaydi). Chegara: jami 400, domen uchun 60, cookie 4 KB.
+Brauzer uid'i papkasida `cookies.txt` (0600) ga yoziladi; HTTP klienti (`net.c`) `Cookie:`
+sarlavhasini o'zi qo'shadi va har bir `Set-Cookie` ni saqlaydi.
+
+**position** (`html.c`). `relative` — element odatdagidek joylashadi, yopilganda uning qutilari
+siljitiladi (qator hali tugamagan bo'lsa siljish `rdy` sifatida keyin qo'shiladi). `absolute` —
+oqimdan chiqadi: oqim holati saqlanadi, element alohida joylashtiriladi, so'ng eng yaqin
+joylashtirilgan ota blok (yoki sahifa) yopilganda `top/right/bottom/left` bo'yicha o'rni hal
+qilinadi. `fixed` — ko'rinish oynasiga nisbatan; bunday qutilar aylantirishda siljimaydi.
+Flex konteyner ichidagi `absolute/fixed` soddalik uchun `relative` deb olinadi. `z-index`
+bo'lsa qutilar barqaror saralanadi (chizish tartibi), bosish esa eng yuqori qutiga tushadi.
+`height` hozircha minimal balandlik sifatida ishlaydi (`overflow` kesish yo'q).
 
 ### Qulf ekrani
 

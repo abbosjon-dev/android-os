@@ -41,7 +41,9 @@
 - [x] Brauzer: `padding`/`border`/`border-radius`/`max-width`, bir nechta varaq
 - [x] Brauzer: flexbox
 - [x] Brauzer: JavaScript (QuickJS, DOM, hodisalar, taymerlar)
-- [ ] Brauzer: CSS grid, `position`, `fetch`/XHR, cookie
+- [x] Brauzer: `fetch`/XHR, CORS, cookie'lar
+- [x] Brauzer: CSS `position`, `z-index`
+- [ ] Brauzer: CSS grid, `overflow`, `transform`, WebSocket, localStorage
 - [x] Qulf ekrani: PIN kod, yoqish tugmasi, ekranni avtomatik o'chirish
 
 ## 4-bosqich: haqiqiy telefon
