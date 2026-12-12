@@ -649,7 +649,7 @@ typedef struct {
 
 /* Flexbox rejasi: konteyner ochilganda bevosita bolalar oldindan o'lchanadi va har biriga
  * ustun (x, kenglik) beriladi; keyin har bola o'z ustunida odatdagidek joylashtiriladi. */
-#define FLEX_ITEMS 64
+#define FLEX_ITEMS 128
 #define FLEX_DEPTH 16
 typedef struct {
     int dir, justify, align, gap_c, gap_r;
@@ -1433,6 +1433,146 @@ static void flex_plan(lay_t *L, st_t *s, const hop_t *o, const css_decl_t *cs) {
     s->flex = ++L->nflex;
 }
 
+/* Grid konteyner ochildi: ustunlar kengligini hisoblab, har bolaga ustun (x, kenglik) va qator beradi.
+ * Joylashtirishning qolgani flex bilan umumiy (flex_item_begin / flex_end_line). */
+static void grid_plan(lay_t *L, st_t *s, const hop_t *o, const css_decl_t *cs) {
+    if (L->nflex >= FLEX_DEPTH) return;
+    hdoc_t *d = L->d;
+    static fchild_t ch[FLEX_ITEMS];
+    int nc = flex_children(L, (int)(o - d->ops), ch, FLEX_ITEMS);
+    flex_t *f = &L->flex[L->nflex];
+    memset(f, 0, sizeof(*f));
+    f->dir = 0;
+    f->justify = CSS_JC_START;
+    f->align = (cs->set & CP_ALIGNI) ? cs->aligni : CSS_AI_STRETCH;
+    f->gap_c = (cs->set & CP_GAP) ? CSS(cs->gap_c) : 0;
+    f->gap_r = (cs->set & CP_GAP) ? CSS(cs->gap_r) : 0;
+    f->cont_lx = L->lx;
+    f->cont_w = L->width - L->lx;
+    int avail = f->cont_w > 1 ? f->cont_w : 1, gap = f->gap_c;
+    /* ustunlar */
+    int ncol = 1;
+    uint8_t tu[CSS_MAX_TRACKS];
+    int tv[CSS_MAX_TRACKS], tmin[CSS_MAX_TRACKS];
+    tu[0] = CSS_TR_AUTO; tv[0] = 0; tmin[0] = 0;
+    if ((cs->set2 & CP2_GRIDCOLS) && cs->ntrack > 0) {
+        if (cs->autofill) {
+            int mn = CSS(cs->trk_min[0]);
+            if (mn < 1) mn = 1;
+            ncol = (avail + gap) / (mn + gap);
+            if (ncol < 1) ncol = 1;
+            if (ncol > CSS_MAX_TRACKS) ncol = CSS_MAX_TRACKS;
+            for (int c = 0; c < ncol; c++) { tu[c] = cs->trk_unit[0]; tv[c] = cs->trk_v[0]; tmin[c] = mn; }
+            if (tu[0] == CSS_TR_PX) for (int c = 0; c < ncol; c++) tu[c] = CSS_TR_FR, tv[c] = 100; /* qolgan joy taqsimlanadi */
+        } else {
+            ncol = cs->ntrack > CSS_MAX_TRACKS ? CSS_MAX_TRACKS : cs->ntrack;
+            for (int c = 0; c < ncol; c++) { tu[c] = cs->trk_unit[c]; tv[c] = cs->trk_v[c]; tmin[c] = CSS(cs->trk_min[c]); }
+        }
+    }
+    /* bolalar: joylashtirish va o'lchash */
+    int col[FLEX_ITEMS], span[FLEX_ITEMS], row[FLEX_ITEMS], nat[FLEX_ITEMS], mnw[FLEX_ITEMS];
+    int m = 0, cc = 0, rr = 0;
+    for (int i = 0; i < nc && m < FLEX_ITEMS; i++) {
+        const hop_t *co = &d->ops[ch[i].op];
+        const css_decl_t *ccs = NULL;
+        if (!ch[i].anon) {
+            if (!is_void_tag(co->tag) && (co->b & F_HIDDEN)) continue;
+            ccs = style_of(L, co, 1);
+            if (ccs && (((ccs->set & CP_DISPLAY) && ccs->display == CSS_DISP_NONE) || ((ccs->set & CP_VIS) && ccs->hidden)))
+                continue;
+        }
+        int nw, mn;
+        flex_measure(L, ch[i].op, ch[i].end, s->size, ccs, &nw, &mn);
+        if (ccs) {
+            int extra = CSS(ccs->pad[1] + ccs->pad[3] + ccs->bw[1] + ccs->bw[3]);
+            if (!(ccs->set & CP_PAD) && (ccs->set & CP_BG) && adapt_bg(ccs->bg)) extra += CSS(16);
+            nw += extra;
+            mn += extra;
+        }
+        nat[m] = nw + CSS(1);
+        mnw[m] = mn;
+        int sp = 1, st = -1;
+        if (ccs && (ccs->set2 & CP2_GRIDCOL)) {
+            if (ccs->gc_span) sp = ccs->gc_span;
+            if (ccs->gc_start) st = ccs->gc_start > 0 ? ccs->gc_start - 1 : ncol + 1 + ccs->gc_start;
+            if (ccs->gc_end) {
+                int e = ccs->gc_end > 0 ? ccs->gc_end - 1 : ncol + 1 + ccs->gc_end;
+                if (st >= 0 && e > st) sp = e - st;
+                else if (st < 0 && e > 0 && !ccs->gc_span) { sp = 1; st = e - 1; }
+            }
+        }
+        if (sp > ncol) sp = ncol;
+        if (sp < 1) sp = 1;
+        if (st > ncol - sp) st = ncol - sp;
+        if (st >= 0) {
+            if (st < cc) { rr++; }
+            cc = st;
+        } else if (cc + sp > ncol) { rr++; cc = 0; }
+        col[m] = cc; span[m] = sp; row[m] = rr;
+        cc += sp;
+        if (cc >= ncol) { cc = 0; rr++; }
+        m++;
+    }
+    /* qator raqamlari ketma-ket bo'lsin (bo'sh qatorlarsiz) */
+    for (int k = 0, last = -1, nr = -1; k < m; k++) {
+        if (row[k] != last) { last = row[k]; nr++; }
+        row[k] = nr;
+    }
+    /* ustun kengliklari */
+    int w[CSS_MAX_TRACKS], fixed = gap * (ncol - 1), frsum = 0, autosum = 0, nauto = 0;
+    for (int c = 0; c < ncol; c++) {
+        w[c] = 0;
+        switch (tu[c]) {
+        case CSS_TR_PX: w[c] = CSS(tv[c]); break;
+        case CSS_TR_PCT: w[c] = avail * tv[c] / 100; break;
+        case CSS_TR_FR: frsum += tv[c]; break;
+        default:
+            for (int k = 0; k < m; k++)
+                if (col[k] == c && span[k] == 1 && nat[k] > w[c]) w[c] = nat[k];
+            if (w[c] < tmin[c]) w[c] = tmin[c];
+            autosum += w[c];
+            nauto++;
+        }
+        if (tu[c] != CSS_TR_FR) fixed += w[c];
+    }
+    int free_ = avail - fixed;
+    if (frsum > 0) {
+        for (int c = 0; c < ncol; c++)
+            if (tu[c] == CSS_TR_FR) {
+                w[c] = free_ > 0 ? (int)((long)free_ * tv[c] / frsum) : 0;
+                if (w[c] < tmin[c]) w[c] = tmin[c];
+            }
+    } else if (nauto > 0 && free_ > 0) {
+        for (int c = 0; c < ncol; c++)
+            if (tu[c] == CSS_TR_AUTO) w[c] += free_ / nauto;
+    } else if (nauto > 0 && free_ < 0 && autosum > 0) { /* sig'masa auto ustunlar torayadi */
+        int target = autosum + free_;
+        if (target < 0) target = 0;
+        for (int c = 0; c < ncol; c++)
+            if (tu[c] == CSS_TR_AUTO) {
+                int mn = 0;
+                for (int k = 0; k < m; k++)
+                    if (col[k] == c && span[k] == 1 && mnw[k] > mn) mn = mnw[k];
+                int nwc = (int)((long)w[c] * target / autosum);
+                w[c] = nwc > mn ? nwc : (mn < w[c] ? mn : w[c]);
+            }
+    }
+    int x[CSS_MAX_TRACKS + 1];
+    x[0] = 0;
+    for (int c = 0; c < ncol; c++) x[c + 1] = x[c] + w[c] + gap;
+    for (int k = 0; k < m; k++) {
+        int c0 = col[k], c1 = col[k] + span[k] - 1;
+        f->x[k] = x[c0];
+        f->w[k] = x[c1] + w[c1] - x[c0];
+        if (f->w[k] < 1) f->w[k] = 1;
+        f->line[k] = row[k];
+    }
+    f->n = m;
+    f->line_y = f->max_bottom = L->y;
+    f->cur_line = -1;
+    s->flex = ++L->nflex;
+}
+
 /* Flex qatori tugadi: elementlarni vertikal tekislash (align-items) va fonlarni cho'zish. */
 static void flex_end_line(lay_t *L, flex_t *f) {
     if (f->cur_line < 0 || f->line_first < 0) return;
@@ -1767,6 +1907,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
         if (cs && (cs->set & CP_BG) && !s->hidden) s->ibg = adapt_bg(cs->bg);
     }
     if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_FLEX && !s->hidden && s->block) flex_plan(L, s, o, cs);
+    else if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_GRID && !s->hidden && s->block) grid_plan(L, s, o, cs);
     s->cy0 = L->y;
     if (cs && (cs->set2 & CP2_OVERFLOW) && cs->overflow && !s->hidden && s->block) { /* overflow: hidden */
         hbox_t *a = add_box(L, HB_CLIP);

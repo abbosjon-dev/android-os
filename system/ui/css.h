@@ -31,7 +31,10 @@ enum {
 #define CP_PAD (CP_PT | CP_PR | CP_PB | CP_PL)
 #define CP_BORDER (CP_BT | CP_BR | CP_BB | CP_BL)
 enum { CSS_ALIGN_LEFT, CSS_ALIGN_CENTER, CSS_ALIGN_RIGHT };
-enum { CSS_DISP_NONE, CSS_DISP_BLOCK, CSS_DISP_INLINE, CSS_DISP_FLEX };
+enum { CSS_DISP_NONE, CSS_DISP_BLOCK, CSS_DISP_INLINE, CSS_DISP_FLEX, CSS_DISP_GRID };
+/* grid ustunlari: birlik */
+enum { CSS_TR_AUTO, CSS_TR_PX, CSS_TR_PCT, CSS_TR_FR };
+#define CSS_MAX_TRACKS 12
 enum { CSS_JC_START, CSS_JC_CENTER, CSS_JC_END, CSS_JC_BETWEEN, CSS_JC_AROUND, CSS_JC_EVENLY };
 enum { CSS_AI_STRETCH, CSS_AI_START, CSS_AI_CENTER, CSS_AI_END };
 enum { CSS_LEN_AUTO, CSS_LEN_PX, CSS_LEN_PCT };   /* width / flex-basis birligi */
@@ -40,6 +43,7 @@ enum { CSS_FS_PX, CSS_FS_EM }; /* font-size: CSS px yoki ota-onaga nisbatan */
 enum {
     CP2_POS = 1 << 0, CP2_TOP = 1 << 1, CP2_RIGHT = 1 << 2, CP2_BOTTOM = 1 << 3, CP2_LEFT = 1 << 4,
     CP2_Z = 1 << 5, CP2_HEIGHT = 1 << 6, CP2_MINH = 1 << 7, CP2_OVERFLOW = 1 << 8,
+    CP2_GRIDCOLS = 1 << 9, CP2_GRIDCOL = 1 << 10,
 };
 #define CSS_Z_AUTO (-32768)
 enum { CSS_POS_STATIC, CSS_POS_RELATIVE, CSS_POS_ABSOLUTE, CSS_POS_FIXED, CSS_POS_STICKY };
@@ -71,6 +75,14 @@ typedef struct {
     int16_t z;                             /* z-index (auto — 0, CP2_Z yo'q) */
     int16_t height, minh;                  /* CSS px */
     uint8_t overflow;                      /* 1 — x kesiladi (hidden/clip), 2 — y kesiladi */
+    /* grid (set2): grid-template-columns va grid-column */
+    uint8_t ntrack;                        /* ustunlar soni (autofill bo'lsa — 1 ta namuna) */
+    uint8_t autofill;                      /* repeat(auto-fill|auto-fit, ...) — soni kenglikdan */
+    uint8_t trk_unit[CSS_MAX_TRACKS];      /* CSS_TR_* */
+    int16_t trk_v[CSS_MAX_TRACKS];         /* px, foiz yoki fr*100 */
+    int16_t trk_min[CSS_MAX_TRACKS];       /* minmax() quyi chegarasi, px */
+    int8_t gc_start, gc_end;               /* grid-column chiziqlari (0 — auto, manfiy — oxiridan) */
+    uint8_t gc_span;                       /* span N (0 — 1) */
 } css_decl_t;
 
 typedef struct css_sheet css_sheet_t;

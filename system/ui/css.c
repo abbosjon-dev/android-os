@@ -244,6 +244,151 @@ static int length_px(const char *v, int n, float *out) {
 static int16_t clamp_margin(float px) { return (int16_t)(px < 0 ? 0 : px > 120 ? 120 : px); }
 static uint8_t clamp_bw(float px) { return (uint8_t)(px < 0 ? 0 : px > 20 ? 20 : px + 0.5f); }
 
+/* ---------- grid ---------- */
+static int word_eq(const char *v, int n, const char *w);
+static int split_tokens(const char *v, int n, const char **tok, int *tl, int max);
+
+/* Bitta ustun: 100px | 20% | 1fr | auto | minmax(a, b) | min-content | fit-content(...) */
+static int parse_track(const char *v, int n, uint8_t *unit, int16_t *val, int16_t *mn) {
+    float px;
+    *mn = 0;
+    if (n > 7 && !strncasecmp(v, "minmax(", 7) && v[n - 1] == ')') {
+        const char *a = v + 7, *e = v + n - 1, *c = memchr(a, ',', (size_t)(e - a));
+        if (!c) return 0;
+        const char *b = c + 1;
+        while (a < c && isspace((unsigned char)*a)) a++;
+        int al = (int)(c - a);
+        while (al > 0 && isspace((unsigned char)a[al - 1])) al--;
+        while (b < e && isspace((unsigned char)*b)) b++;
+        int bl = (int)(e - b);
+        while (bl > 0 && isspace((unsigned char)b[bl - 1])) bl--;
+        int16_t dummy;
+        if (!parse_track(b, bl, unit, val, &dummy)) return 0;
+        if (length_px(a, al, &px)) *mn = (int16_t)(px < 0 ? 0 : px > 4000 ? 4000 : px);
+        return 1;
+    }
+    if (n > 2 && !strncasecmp(v + n - 2, "fr", 2)) {
+        char buf[16];
+        if (n - 2 >= 16) return 0;
+        memcpy(buf, v, (size_t)n - 2);
+        buf[n - 2] = 0;
+        char *end;
+        float f = strtof(buf, &end);
+        if (end == buf || *end || f < 0) return 0;
+        *unit = CSS_TR_FR;
+        *val = (int16_t)(f > 100 ? 10000 : f * 100);
+        return 1;
+    }
+    if (n > 1 && v[n - 1] == '%') {
+        char buf[16];
+        if (n - 1 >= 16) return 0;
+        memcpy(buf, v, (size_t)n - 1);
+        buf[n - 1] = 0;
+        float p = strtof(buf, NULL);
+        *unit = CSS_TR_PCT;
+        *val = (int16_t)(p < 0 ? 0 : p > 100 ? 100 : p);
+        return 1;
+    }
+    if (length_px(v, n, &px)) {
+        *unit = CSS_TR_PX;
+        *val = (int16_t)(px < 0 ? 0 : px > 4000 ? 4000 : px);
+        return 1;
+    }
+    if (word_eq(v, n, "auto") || word_eq(v, n, "min-content") || word_eq(v, n, "max-content") ||
+        (n > 12 && !strncasecmp(v, "fit-content(", 12))) {
+        *unit = CSS_TR_AUTO;
+        *val = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* grid-template-columns: ustunlar ro'yxati, repeat(N, ...) va repeat(auto-fill, ...). 0 — xato. */
+static int parse_tracks(const char *v, int n, css_decl_t *d) {
+    const char *tok[24];
+    int tl[24], k = split_tokens(v, n, tok, tl, 24);
+    int nt = 0;
+    d->autofill = 0;
+    if (k == 1 && word_eq(tok[0], tl[0], "none")) { d->ntrack = 0; return 1; }
+    for (int i = 0; i < k; i++) {
+        const char *t = tok[i];
+        int l = tl[i];
+        if (l > 0 && t[0] == '[') continue; /* chiziq nomlari [a] */
+        if (l > 7 && !strncasecmp(t, "repeat(", 7) && t[l - 1] == ')') {
+            const char *a = t + 7, *e = t + l - 1, *c = memchr(a, ',', (size_t)(e - a));
+            if (!c) return 0;
+            while (a < c && isspace((unsigned char)*a)) a++;
+            int al = (int)(c - a);
+            while (al > 0 && isspace((unsigned char)a[al - 1])) al--;
+            int cnt;
+            if (word_eq(a, al, "auto-fill") || word_eq(a, al, "auto-fit")) cnt = -1;
+            else {
+                char buf[8];
+                if (al <= 0 || al >= 8) return 0;
+                memcpy(buf, a, (size_t)al);
+                buf[al] = 0;
+                cnt = atoi(buf);
+                if (cnt <= 0) return 0;
+            }
+            const char *sub[CSS_MAX_TRACKS];
+            int sl[CSS_MAX_TRACKS], ns = split_tokens(c + 1, (int)(e - c - 1), sub, sl, CSS_MAX_TRACKS);
+            if (ns <= 0) return 0;
+            if (cnt < 0) { /* faqat bitta namuna ustun qo'llab-quvvatlanadi */
+                if (k != 1 || ns != 1) return 0;
+                if (!parse_track(sub[0], sl[0], &d->trk_unit[0], &d->trk_v[0], &d->trk_min[0])) return 0;
+                if (d->trk_unit[0] == CSS_TR_PX && !d->trk_min[0]) d->trk_min[0] = d->trk_v[0];
+                if (d->trk_min[0] <= 0) return 0;
+                d->ntrack = 1;
+                d->autofill = 1;
+                return 1;
+            }
+            for (int r = 0; r < cnt; r++)
+                for (int j = 0; j < ns; j++) {
+                    if (nt >= CSS_MAX_TRACKS) break;
+                    if (!parse_track(sub[j], sl[j], &d->trk_unit[nt], &d->trk_v[nt], &d->trk_min[nt])) return 0;
+                    nt++;
+                }
+            continue;
+        }
+        if (nt >= CSS_MAX_TRACKS) break;
+        if (!parse_track(t, l, &d->trk_unit[nt], &d->trk_v[nt], &d->trk_min[nt])) return 0;
+        nt++;
+    }
+    d->ntrack = (uint8_t)nt;
+    return nt > 0;
+}
+
+/* grid-column: auto | N | span N | a / b | a / span N */
+static int parse_gridcol(const char *v, int n, css_decl_t *d) {
+    d->gc_start = d->gc_end = 0;
+    d->gc_span = 0;
+    const char *sl = memchr(v, '/', (size_t)n);
+    for (int part = 0; part < (sl ? 2 : 1); part++) {
+        const char *a = part ? sl + 1 : v, *e = part ? v + n : (sl ? sl : v + n);
+        while (a < e && isspace((unsigned char)*a)) a++;
+        while (e > a && isspace((unsigned char)e[-1])) e--;
+        int l = (int)(e - a);
+        if (l <= 0) return 0;
+        char buf[16];
+        if (l >= 16) return 0;
+        memcpy(buf, a, (size_t)l);
+        buf[l] = 0;
+        if (!strncasecmp(buf, "span", 4)) {
+            int sp = atoi(buf + 4);
+            if (sp <= 0) sp = 1;
+            d->gc_span = (uint8_t)(sp > CSS_MAX_TRACKS ? CSS_MAX_TRACKS : sp);
+        } else if (!strcasecmp(buf, "auto")) {
+        } else {
+            char *end;
+            long x = strtol(buf, &end, 10);
+            if (end == buf || *end || x == 0 || x > 64 || x < -64) return 0;
+            if (part) d->gc_end = (int8_t)x;
+            else d->gc_start = (int8_t)x;
+        }
+    }
+    return 1;
+}
+
 /* ---------- E'lonlar ---------- */
 static int word_eq(const char *v, int n, const char *w) { return (int)strlen(w) == n && !strncasecmp(v, w, (size_t)n); }
 static int has_word(const char *v, int n, const char *w) {
@@ -354,6 +499,19 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
             long z = strtol(buf, &end, 10);
             if (!*end) { d->z = (int16_t)(z < -1000 ? -1000 : z > 1000 ? 1000 : z); bit2 = CP2_Z; }
         }
+    } else if (!strcmp(prop, "grid-template-columns")) {
+        if (parse_tracks(v, vl, d)) bit2 = CP2_GRIDCOLS;
+    } else if (!strcmp(prop, "grid-column")) {
+        if (parse_gridcol(v, vl, d)) bit2 = CP2_GRIDCOL;
+    } else if (!strcmp(prop, "grid-column-start") || !strcmp(prop, "grid-column-end")) {
+        css_decl_t t;
+        memset(&t, 0, sizeof(t));
+        if (parse_gridcol(v, vl, &t)) {
+            if (!(d->set2 & CP2_GRIDCOL)) { d->gc_start = d->gc_end = 0; d->gc_span = 0; }
+            if (prop[12] == 's') { d->gc_start = t.gc_start; if (t.gc_span) d->gc_span = t.gc_span; }
+            else { d->gc_end = t.gc_start; if (t.gc_span) d->gc_span = t.gc_span; }
+            bit2 = CP2_GRIDCOL;
+        }
     } else if (!strcmp(prop, "overflow") || !strcmp(prop, "overflow-x") || !strcmp(prop, "overflow-y")) {
         /* hidden/clip — kesiladi; auto/scroll — ichki aylantirish yo'q, mazmun ko'rinib turadi */
         const char *tok[2];
@@ -415,6 +573,7 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
     } else if (!strcmp(prop, "display")) {
         if (word_eq(v, vl, "none")) d->display = CSS_DISP_NONE;
         else if (has_word(v, vl, "flex") || has_word(v, vl, "inline-flex")) d->display = CSS_DISP_FLEX;
+        else if (has_word(v, vl, "grid") || has_word(v, vl, "inline-grid")) d->display = CSS_DISP_GRID;
         else if (has_word(v, vl, "inline") || has_word(v, vl, "inline-block") ||
                  word_eq(v, vl, "contents") || word_eq(v, vl, "table-cell"))
             d->display = CSS_DISP_INLINE;
@@ -960,6 +1119,13 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
         if (m2 & CP2_HEIGHT) o->height = d->height;
         if (m2 & CP2_MINH) o->minh = d->minh;
         if (m2 & CP2_OVERFLOW) o->overflow = d->overflow;
+        if (m2 & CP2_GRIDCOLS) {
+            o->ntrack = d->ntrack; o->autofill = d->autofill;
+            memcpy(o->trk_unit, d->trk_unit, sizeof(o->trk_unit));
+            memcpy(o->trk_v, d->trk_v, sizeof(o->trk_v));
+            memcpy(o->trk_min, d->trk_min, sizeof(o->trk_min));
+        }
+        if (m2 & CP2_GRIDCOL) { o->gc_start = d->gc_start; o->gc_end = d->gc_end; o->gc_span = d->gc_span; }
         o->set2 |= m2;
     }
     if (!m) return;
