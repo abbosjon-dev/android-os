@@ -121,6 +121,29 @@ sae_password=uchinchiavlod
 sae_pwe=0
 sae_groups=19
 EOC
+  cat > "$FS/test/hostapd-hidden.conf" <<'EOC'
+interface=wlan4
+driver=nl80211
+ssid=Maxfiy Nur
+ignore_broadcast_ssid=1
+hw_mode=g
+channel=3
+wpa=2
+wpa_passphrase=yashirin123
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+EOC
+  cat > "$FS/test/udhcpd-hidden.conf" <<'EOC'
+start 192.168.79.100
+end 192.168.79.150
+interface wlan4
+option subnet 255.255.255.0
+option router 192.168.79.1
+option dns 192.168.79.1
+option lease 600
+lease_file /run/udhcpd/leases4
+pidfile /run/udhcpd/hidden.pid
+EOC
   cat > "$FS/test/udhcpd-wpa3.conf" <<'EOC'
 start 192.168.78.100
 end 192.168.78.150
@@ -145,11 +168,12 @@ EOC
   cat > "$FS/test/wifi-ap.sh" <<'EOC'
 #!/bin/sh
 # wlan0 — Nur OS (wifid), wlan1 — WPA2 AP "NurTest", wlan2 — ochiq AP "Ochiq Kafe",
-# wlan3 — WPA3-SAE AP "Nur WPA3" (mac80211_hwsim.radios=4 bilan).
+# wlan3 — WPA3-SAE AP "Nur WPA3" (mac80211_hwsim.radios=4 bilan),
+# wlan4 — yashirin WPA2 AP "Maxfiy Nur" (radios=5 bilan).
 LD=$(ls /test/lib/ld-linux* | head -n1)
-mkdir -p /run/udhcpd && touch /run/udhcpd/leases /run/udhcpd/leases3
+mkdir -p /run/udhcpd && touch /run/udhcpd/leases /run/udhcpd/leases3 /run/udhcpd/leases4
 # AP va mijoz bitta yadroda: bir-birining manzilidan kelgan paketlarni "o'zimizniki" deb tashlamasin
-for c in all default wlan0 wlan1 wlan2 wlan3; do
+for c in all default wlan0 wlan1 wlan2 wlan3 wlan4; do
   echo 1 > /proc/sys/net/ipv4/conf/$c/accept_local 2>/dev/null
   echo 0 > /proc/sys/net/ipv4/conf/$c/rp_filter 2>/dev/null
 done
@@ -161,10 +185,15 @@ if [ -e /sys/class/net/wlan3 ]; then
   busybox udhcpd -f /test/udhcpd-wpa3.conf &
   "$LD" --library-path /test/lib /test/hostapd -B /test/hostapd-wpa3.conf
 fi
+if [ -e /sys/class/net/wlan4 ]; then
+  ip link set wlan4 up && ip addr add 192.168.79.1/24 dev wlan4
+  busybox udhcpd -f /test/udhcpd-hidden.conf &
+  "$LD" --library-path /test/lib /test/hostapd -B /test/hostapd-hidden.conf
+fi
 exec "$LD" --library-path /test/lib /test/hostapd /test/hostapd.conf
 EOC
   chmod 0755 "$FS/test/wifi-ap.sh"
-  echo ">> Wi-Fi sinov AP'lari qo'shildi (NurTest / nurparol123, Nur WPA3 / uchinchiavlod)"
+  echo ">> Wi-Fi sinov AP'lari qo'shildi (NurTest / nurparol123, Nur WPA3 / uchinchiavlod, yashirin Maxfiy Nur / yashirin123)"
 fi
 
 # Ruxsatlarni root:root qilib arxivlash

@@ -57,6 +57,7 @@ typedef struct {
     int has_pmk;
     char pass[64];   /* faqat SAE tarmoqlari uchun */
     int open;
+    int hidden;      /* yashirin tarmoq: qidiruvda nomi bilan so'raladi (probe) */
 } saved_t;
 
 enum { ST_DISABLED, ST_NOIFACE, ST_IDLE, ST_CONNECTING, ST_AUTH, ST_DHCP, ST_CONNECTED };
@@ -83,6 +84,10 @@ static int hs_started;     /* 1-xabar keldi */
 static lease_t lease;
 static time_t t_state, t_scan, t_renew, t_retry;
 static int scanning, want_scan, user_pick;
+/* Qo'lda qo'shilgan yashirin tarmoq: nomi bilan qidirib topilgach ulanadi */
+static saved_t pend;
+static int pend_on;
+static time_t pend_until;
 static char err[96];
 
 /* ---------------- Yordamchilar ---------------- */
@@ -157,20 +162,21 @@ static void load_conf(void) {
     while (fgets(line, sizeof(line), f) && nsaved < MAX_SAVED) {
         line[strcspn(line, "\r\n")] = 0;
         if (!strncmp(line, "enabled=", 8)) { enabled = atoi(line + 8) != 0; continue; }
-        char *sp = strchr(line, ' ');
-        if (!sp) continue;
-        *sp = 0;
-        char *sp2 = strchr(sp + 1, ' '); /* ixtiyoriy 3-maydon: SAE paroli (hex) */
-        if (sp2) *sp2++ = 0;
+        /* "<ssid hex> <pmk hex | - (ochiq) | * (PMK yo'q)> [SAE paroli hex] [H — yashirin]" */
+        char *tok[4];
+        int nt = 0;
+        for (char *t = strtok(line, " "); t && nt < 4; t = strtok(NULL, " ")) tok[nt++] = t;
+        if (nt < 2) continue;
         saved_t s = { 0 };
-        s.ssid_len = unhex(line, s.ssid, 32);
+        s.ssid_len = unhex(tok[0], s.ssid, 32);
         if (s.ssid_len <= 0) continue;
-        if (!strcmp(sp + 1, "-")) s.open = 1;
-        else if (!strcmp(sp + 1, "*")) s.has_pmk = 0;
-        else if (unhex(sp + 1, s.pmk, 32) != 32) continue;
+        if (!strcmp(tok[1], "-")) s.open = 1;
+        else if (!strcmp(tok[1], "*")) s.has_pmk = 0;
+        else if (unhex(tok[1], s.pmk, 32) != 32) continue;
         else s.has_pmk = 1;
-        if (sp2) {
-            int pl = unhex(sp2, (uint8_t *)s.pass, 63);
+        for (int k = 2; k < nt; k++) {
+            if (!strcmp(tok[k], "H")) { s.hidden = 1; continue; }
+            int pl = unhex(tok[k], (uint8_t *)s.pass, 63);
             s.pass[pl > 0 ? pl : 0] = 0;
         }
         if (!s.open && !s.has_pmk && !s.pass[0]) continue;
@@ -190,8 +196,8 @@ static void save_conf(void) {
         hex(saved[i].ssid, saved[i].ssid_len, ss);
         hex(saved[i].pmk, 32, pk);
         hex((const uint8_t *)saved[i].pass, (int)strlen(saved[i].pass), pw);
-        fprintf(f, "%s %s%s%s\n", ss, saved[i].open ? "-" : saved[i].has_pmk ? pk : "*", saved[i].pass[0] ? " " : "",
-                saved[i].pass[0] ? pw : "");
+        fprintf(f, "%s %s%s%s%s\n", ss, saved[i].open ? "-" : saved[i].has_pmk ? pk : "*", saved[i].pass[0] ? " " : "",
+                saved[i].pass[0] ? pw : "", saved[i].hidden ? " H" : "");
     }
     fflush(f);
     fsync(fd);
@@ -305,6 +311,13 @@ static void scan_trigger(void) {
     nl_put_u32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifidx);
     nl_nest_start(&m, NL80211_ATTR_SCAN_SSIDS);
     nl_put(&m, 1, "", 0); /* keng qidiruv */
+    /* yashirin tarmoqlar o'z nomi bilan so'raladi (ko'pchilik qurilmalar kamida 4 tasini qo'llaydi) */
+    int k = 2;
+    if (pend_on) nl_put(&m, (uint16_t)k++, pend.ssid, (size_t)pend.ssid_len);
+    for (int i = 0; i < nsaved && k <= 5; i++)
+        if (saved[i].hidden && !(pend_on && saved[i].ssid_len == pend.ssid_len &&
+                                 !memcmp(saved[i].ssid, pend.ssid, (size_t)pend.ssid_len)))
+            nl_put(&m, (uint16_t)k++, saved[i].ssid, (size_t)saved[i].ssid_len);
     nl_nest_end(&m);
     int r = nl_request(&nl, &m, NULL, NULL);
     t_scan = time(NULL);
@@ -328,8 +341,11 @@ static void scan_results(void) {
 
 /* ---------------- Ulanish ---------------- */
 
+static time_t self_disc; /* o'zimiz uzdik — kernel hodisasi kechikib keladi (MAC'siz) */
+
 static void disconnect(void) {
     nlmsg_t m;
+    self_disc = time(NULL) + 3;
     nl_msg(&m, &nl, NL80211_CMD_DISCONNECT, 0);
     nl_put_u32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifidx);
     nl_put_u16(&m, NL80211_ATTR_REASON_CODE, 3);
@@ -613,6 +629,8 @@ static void on_eapol(void) {
     }
 }
 
+static void pending_check(void);
+
 static void ev_cb(void *arg, int cmd, struct nlattr **tb) {
     (void)arg;
     if (tb[NL80211_ATTR_IFINDEX] && (int)nla_u32(tb[NL80211_ATTR_IFINDEX]) != ifidx) return;
@@ -620,6 +638,7 @@ static void ev_cb(void *arg, int cmd, struct nlattr **tb) {
     case NL80211_CMD_NEW_SCAN_RESULTS:
         scanning = 0;
         scan_results();
+        pending_check();
         break;
     case NL80211_CMD_SCAN_ABORTED:
         scanning = 0;
@@ -658,9 +677,10 @@ static void ev_cb(void *arg, int cmd, struct nlattr **tb) {
         break;
     }
     case NL80211_CMD_DISCONNECT:
-        if (state < ST_CONNECTING) break;
+        if (state < ST_CONNECTING) { self_disc = 0; break; }
         /* oldingi tarmoqdan kechikib kelgan hodisa — joriy ulanishga tegishli emas */
         if (tb[NL80211_ATTR_MAC] && memcmp(NLA_DATA(tb[NL80211_ATTR_MAC]), cur.bssid, 6)) break;
+        if (self_disc && time(NULL) <= self_disc && !tb[NL80211_ATTR_DISCONNECTED_BY_AP]) { self_disc = 0; break; }
         if (use_sae && (sae_phase == 1 || sae_phase == 2)) break; /* SAE paytida assotsiatsiya yo'q */
         if (state == ST_AUTH) {
             /* kalit almashinuvi tugamay uzildi — odatda parol noto'g'ri */
@@ -688,6 +708,60 @@ static void autoconnect(void) {
 }
 
 /* ---------------- Boshqaruv ---------------- */
+
+/* Foydalanuvchi tanlagan tarmoqqa ulanish. pass — yangi parol (NULL/bo'sh — saqlangani). 0 — boshlandi. */
+static int user_connect(const bss_t *t, const char *pass, int hidden) {
+    if (t->sec == 2) { snprintf(err, sizeof(err), "Bu himoya turi qoʻllanmaydi"); write_status(); return -1; }
+    saved_t k = { 0 };
+    k.hidden = hidden;
+    if (t->sec == 1 || t->sec == 3) {
+        saved_t *s = find_saved(t->ssid, t->ssid_len);
+        if (pass && *pass) {
+            if (t->psk_ok) {
+                if (wpa_pmk(pass, t->ssid, t->ssid_len, k.pmk) < 0) {
+                    snprintf(err, sizeof(err), "Parol 8–63 belgidan iborat boʻlishi kerak");
+                    write_status();
+                    return -1;
+                }
+                k.has_pmk = 1;
+            }
+            if (t->sae_ok) {
+                if (strlen(pass) > 63) { snprintf(err, sizeof(err), "Parol juda uzun"); write_status(); return -1; }
+                snprintf(k.pass, sizeof(k.pass), "%s", pass);
+            }
+        } else if (s && !s->open && ((t->sae_ok && s->pass[0]) || (t->psk_ok && s->has_pmk))) {
+            k = *s;
+            k.hidden |= hidden;
+        } else { snprintf(err, sizeof(err), "Parol kerak"); write_status(); return -1; }
+    } else k.open = 1;
+    if (state >= ST_CONNECTING) disconnect();
+    state = ST_IDLE;
+    user_pick = 1;
+    bss_t copy = *t;
+    connect_bss(&copy, &k);
+    return 0;
+}
+
+/* Qidiruv natijalaridan keyin: qo'shilayotgan yashirin tarmoq topildimi. */
+static void pending_check(void) {
+    if (!pend_on) return;
+    for (int i = 0; i < nb; i++)
+        if (bss[i].ssid_len == pend.ssid_len && !memcmp(bss[i].ssid, pend.ssid, (size_t)pend.ssid_len)) {
+            pend_on = 0;
+            logmsg("yashirin tarmoq topildi");
+            user_connect(&bss[i], pend.pass, 1);
+            memset(&pend, 0, sizeof(pend));
+            return;
+        }
+    if (time(NULL) >= pend_until) {
+        pend_on = 0;
+        memset(&pend, 0, sizeof(pend));
+        snprintf(err, sizeof(err), "Yashirin tarmoq topilmadi");
+        write_status();
+    } else {
+        want_scan = 1; /* yana so'raymiz */
+    }
+}
 
 static void on_ctl(void) {
     char b[512];
@@ -739,27 +813,25 @@ static void on_ctl(void) {
             for (int i = 0; i < nb; i++)
                 if (bss[i].ssid_len == l && !memcmp(bss[i].ssid, ss, (size_t)l)) { t = &bss[i]; break; }
             if (!t) { snprintf(err, sizeof(err), "Tarmoq topilmadi"); write_status(); continue; }
-            if (t->sec == 2) { snprintf(err, sizeof(err), "Bu himoya turi qoʻllanmaydi"); write_status(); continue; }
-            saved_t k = { 0 };
-            if (t->sec == 1 || t->sec == 3) {
-                saved_t *s = find_saved(ss, l);
-                if (a2 && *a2) {
-                    if (t->psk_ok) {
-                        if (wpa_pmk(a2, ss, l, k.pmk) < 0) { snprintf(err, sizeof(err), "Parol 8–63 belgidan iborat boʻlishi kerak"); write_status(); continue; }
-                        k.has_pmk = 1;
-                    }
-                    if (t->sae_ok) {
-                        if (strlen(a2) > 63) { snprintf(err, sizeof(err), "Parol juda uzun"); write_status(); continue; }
-                        snprintf(k.pass, sizeof(k.pass), "%s", a2);
-                    }
-                } else if (s && !s->open && ((t->sae_ok && s->pass[0]) || (t->psk_ok && s->has_pmk))) k = *s;
-                else { snprintf(err, sizeof(err), "Parol kerak"); write_status(); continue; }
-            } else k.open = 1;
-            if (state >= ST_CONNECTING) disconnect();
-            state = ST_IDLE;
-            user_pick = 1;
-            bss_t copy = *t;
-            connect_bss(&copy, &k);
+            saved_t *sv = find_saved(ss, l);
+            user_connect(t, a2, sv ? sv->hidden : 0);
+        } else if (!strcmp(b, "hidden") && a1 && enabled) {
+            /* yashirin tarmoq: nomi bilan qidirib, topilsa ulanamiz */
+            memset(&pend, 0, sizeof(pend));
+            pend.ssid_len = unhex(a1, pend.ssid, 32);
+            if (pend.ssid_len <= 0) { snprintf(err, sizeof(err), "Tarmoq nomi notoʻgʻri"); write_status(); continue; }
+            if (a2 && *a2) {
+                size_t pl = strlen(a2);
+                if (pl < 8 || pl > 63) { snprintf(err, sizeof(err), "Parol 8–63 belgidan iborat boʻlishi kerak"); write_status(); continue; }
+                snprintf(pend.pass, sizeof(pend.pass), "%s", a2);
+            }
+            pend.hidden = 1;
+            pend_on = 1;
+            pend_until = time(NULL) + 25;
+            err[0] = 0;
+            write_status();
+            want_scan = 1;
+            logmsg("yashirin tarmoq qidirilmoqda");
         }
     }
 }

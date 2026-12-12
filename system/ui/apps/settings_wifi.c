@@ -20,8 +20,11 @@ static scroll_t sc;
 static time_t last_read, last_scan;
 static char local_err[96];
 
-/* Parol oynasi */
+/* Parol oynasi (pw_open == 1) va yashirin tarmoq oynasi (pw_open == 2) */
 static int pw_open, pw_show;
+static char hs_buf[40];          /* yashirin tarmoq nomi */
+static textedit_t hs_te;
+static int hs_focus;             /* 0 — nom, 1 — parol */
 static wifi_net_t pw_net;
 static char pw_buf[72];
 static textedit_t pw_te;
@@ -106,7 +109,8 @@ static void draw_dialog(surface_t *s, rect_t c) {
     char title[96];
     snprintf(title, sizeof(title), "“%s”", pw_net.ssid);
     text_draw(s, FONT_SEMIBOLD, DP(34), card.x + DP(32), card.y + DP(32), theme.text, title);
-    text_draw(s, FONT_REGULAR, DP(24), card.x + DP(32), card.y + DP(84), theme.text2, "WPA2 · parolni kiriting");
+    text_draw(s, FONT_REGULAR, DP(24), card.x + DP(32), card.y + DP(84), theme.text2,
+              pw_net.sec == WIFI_WPA3 ? "WPA3 · parolni kiriting" : "WPA2 · parolni kiriting");
     rect_t field = rect_make(card.x + DP(32), card.y + DP(136), card.w - DP(64), DP(84));
     gfx_fill_rrect(s, field, DP(18), theme.surface2);
     te_draw(s, &pw_te, rect_inset(field, DP(18)));
@@ -118,6 +122,48 @@ static void draw_dialog(surface_t *s, rect_t c) {
     int ok = pw_te.len >= 8;
     ui_button(s, rect_make(card.x + DP(48) + bw, by, bw, DP(84)), "Ulanish", ok ? theme.accent : theme.surface2,
               ok ? RGB(255, 255, 255) : theme.text2, DP(26));
+}
+
+/* Yashirin tarmoq oynasi */
+typedef struct { rect_t card, name, pass, show, cancel, ok; } hd_t;
+static hd_t hidden_layout(rect_t c) {
+    hd_t h;
+    h.card = rect_make(c.x + DP(32), c.y + DP(140), c.w - DP(64), DP(600));
+    h.name = rect_make(h.card.x + DP(32), h.card.y + DP(170), h.card.w - DP(64), DP(84));
+    h.pass = rect_make(h.card.x + DP(32), h.name.y + h.name.h + DP(20), h.card.w - DP(64), DP(84));
+    h.show = rect_make(h.card.x + DP(32), h.pass.y + h.pass.h + DP(12), h.card.w - DP(64), DP(72));
+    int bw = (h.card.w - DP(64) - DP(16)) / 2, by = h.card.y + h.card.h - DP(32) - DP(84);
+    h.cancel = rect_make(h.card.x + DP(32), by, bw, DP(84));
+    h.ok = rect_make(h.card.x + DP(48) + bw, by, bw, DP(84));
+    return h;
+}
+static int hidden_ok(void) { return hs_te.len >= 1 && (pw_te.len == 0 || pw_te.len >= 8); }
+
+static void draw_hidden(surface_t *s, rect_t c) {
+    gfx_fill_rect(s, c, RGBA(0, 0, 0, 120));
+    hd_t h = hidden_layout(c);
+    gfx_shadow(s, h.card, DP(28), DP(24), RGBA(0, 0, 0, 90));
+    gfx_fill_rrect(s, h.card, DP(32), theme.surface);
+    text_draw(s, FONT_SEMIBOLD, DP(34), h.card.x + DP(32), h.card.y + DP(32), theme.text, "Yashirin tarmoq");
+    text_wrap(s, FONT_REGULAR, DP(23), rect_make(h.card.x + DP(32), h.card.y + DP(84), h.card.w - DP(64), DP(80)), DP(32),
+              theme.text2, "Nomini aniq kiriting. Ochiq tarmoq boʻlsa parolni boʻsh qoldiring.", 2, NULL, NULL);
+    gfx_fill_rrect(s, h.name, DP(18), theme.surface2);
+    if (hs_focus == 0) gfx_stroke_rrect(s, h.name, DP(18), DP(3), theme.accent);
+    te_draw(s, &hs_te, rect_inset(h.name, DP(18)));
+    gfx_fill_rrect(s, h.pass, DP(18), theme.surface2);
+    if (hs_focus == 1) gfx_stroke_rrect(s, h.pass, DP(18), DP(3), theme.accent);
+    te_draw(s, &pw_te, rect_inset(h.pass, DP(18)));
+    text_draw_in(s, FONT_REGULAR, DP(26), h.show, ALIGN_LEFT, theme.text, "Parolni koʻrsatish");
+    ui_toggle(s, rect_make(h.show.x + h.show.w - DP(84), h.show.y + (h.show.h - DP(48)) / 2, DP(84), DP(48)), pw_show);
+    ui_button(s, h.cancel, "Bekor qilish", theme.surface2, theme.text, DP(26));
+    int ok = hidden_ok();
+    ui_button(s, h.ok, "Ulanish", ok ? theme.accent : theme.surface2, ok ? RGB(255, 255, 255) : theme.text2, DP(26));
+}
+
+static rect_t hidden_row(rect_t c, const wl_t *l) {
+    int x = c.x + DP(24), w = c.w - DP(48);
+    int y = l->list.y - (int)sc.offset + (nnets ? nnets * ROW_H : DP(100)) + DP(20);
+    return rect_make(x, y, w, DP(88));
 }
 
 static void back(surface_t *s, rect_t c) {
@@ -192,8 +238,60 @@ void wifi_page_draw(surface_t *s, rect_t c) {
         if (n->sec != WIFI_OPEN) lock_icon(s, r.x + r.w - DP(60), r.y + (ROW_H - DP(30)) / 2, theme.text2);
         if (i < nnets - 1) gfx_fill_rect(s, rect_make(r.x + DP(112), r.y + ROW_H - 1, r.w - DP(136), 1), theme.divider);
     }
+    rect_t hr = hidden_row(c, &l);
+    gfx_fill_rrect(s, hr, DP(28), ui_pressed(hr) && !sc.moved && !pw_open ? theme.surface2 : theme.surface);
+    text_draw_in(s, FONT_MEDIUM, DP(27), rect_make(hr.x + DP(28), hr.y, hr.w, hr.h), ALIGN_LEFT, theme.accent,
+                 "+  Yashirin tarmoq qoʻshish");
     gfx_reset_clip(s);
-    if (pw_open) draw_dialog(s, c);
+    if (pw_open == 1) draw_dialog(s, c);
+    else if (pw_open == 2) draw_hidden(s, c);
+}
+
+static void hex_str(const char *in, char *out, int len) {
+    int o = 0;
+    for (; *in && o < len - 3; in++) o += snprintf(out + o, (size_t)(len - o), "%02x", (unsigned char)*in);
+    out[o] = 0;
+}
+
+static void close_dialog(void) {
+    memset(pw_buf, 0, sizeof(pw_buf));
+    memset(hs_buf, 0, sizeof(hs_buf));
+    te_set(&pw_te, "");
+    te_set(&hs_te, "");
+    pw_open = 0;
+}
+
+static void hidden_event(const event_t *ev, rect_t c) {
+    hd_t h = hidden_layout(c);
+    textedit_t *te = hs_focus == 0 ? &hs_te : &pw_te;
+    int r = te_event(te, ev, rect_inset(hs_focus == 0 ? h.name : h.pass, DP(18)));
+    if ((r & TE_SUBMIT) && hs_focus == 0) { /* nomdan keyin — parolga */
+        hs_focus = 1;
+        te_focus(&hs_te, 0);
+        te_focus(&pw_te, 1);
+        return;
+    }
+    if (((r & TE_SUBMIT) || ui_tapped(ev, h.ok)) && hidden_ok()) {
+        char sx[80], cmd[256];
+        hs_buf[hs_te.len] = 0;
+        pw_buf[pw_te.len] = 0;
+        hex_str(hs_buf, sx, sizeof(sx));
+        snprintf(cmd, sizeof(cmd), "hidden\t%s\t%s", sx, pw_buf);
+        wifi_command(cmd);
+        memset(cmd, 0, sizeof(cmd));
+        local_err[0] = 0;
+        last_read = 0;
+        close_dialog();
+        return;
+    }
+    if (r & TE_USED) return;
+    if (ev->type == EV_POINTER_UP && rect_contains(h.name, ev->x, ev->y) && hs_focus != 0) {
+        hs_focus = 0; te_focus(&pw_te, 0); te_focus(&hs_te, 1);
+    } else if (ev->type == EV_POINTER_UP && rect_contains(h.pass, ev->x, ev->y) && hs_focus != 1) {
+        hs_focus = 1; te_focus(&hs_te, 0); te_focus(&pw_te, 1);
+    }
+    if (ui_tapped(ev, h.show)) { pw_show = !pw_show; pw_te.password = !pw_show; pw_te.ver++; }
+    if (ui_tapped(ev, h.cancel) || (ev->type == EV_KEY_PRESS && ev->key == KEY_ESC)) close_dialog();
 }
 
 static void connect_to(const wifi_net_t *n, const char *pass) {
@@ -221,15 +319,12 @@ static void dialog_event(const event_t *ev, rect_t c) {
     }
     if (r & TE_USED) return;
     if (ui_tapped(ev, show)) { pw_show = !pw_show; pw_te.password = !pw_show; pw_te.ver++; }
-    if (ui_tapped(ev, cancel) || (ev->type == EV_KEY_PRESS && ev->key == KEY_ESC)) {
-        memset(pw_buf, 0, sizeof(pw_buf));
-        te_set(&pw_te, "");
-        pw_open = 0;
-    }
+    if (ui_tapped(ev, cancel) || (ev->type == EV_KEY_PRESS && ev->key == KEY_ESC)) close_dialog();
 }
 
 int wifi_page_event(const event_t *ev, rect_t c) {
-    if (pw_open) { dialog_event(ev, c); return 0; }
+    if (pw_open == 1) { dialog_event(ev, c); return 0; }
+    if (pw_open == 2) { hidden_event(ev, c); return 0; }
     if (ui_tapped(ev, rect_make(c.x + DP(12), c.y + DP(8), DP(300), DP(80))) ||
         (ev->type == EV_KEY_PRESS && ev->key == KEY_BACKSPACE))
         return 1;
@@ -251,6 +346,20 @@ int wifi_page_event(const event_t *ev, rect_t c) {
         return 0;
     }
     scroll_event(&sc, ev, l.list);
+    if (!sc.moved && rect_contains(l.list, ev->x, ev->y) && ui_tapped(ev, hidden_row(c, &l))) {
+        pw_open = 2;
+        pw_show = 0;
+        hs_focus = 0;
+        te_init(&hs_te, hs_buf, 33, 0);   /* SSID — 32 baytgacha */
+        hs_te.placeholder = "Tarmoq nomi (SSID)";
+        te_set(&hs_te, "");
+        te_init(&pw_te, pw_buf, sizeof(pw_buf), 0);
+        pw_te.password = 1;
+        pw_te.placeholder = "Parol (ixtiyoriy)";
+        te_set(&pw_te, "");
+        te_focus(&hs_te, 1);
+        return 0;
+    }
     if (ev->type == EV_POINTER_UP && !sc.moved && rect_contains(l.list, ev->x, ev->y)) {
         int i = (ev->y - l.list.y + (int)sc.offset) / ROW_H;
         if (i < 0 || i >= nnets || ev->x < c.x + DP(24) || ev->x > c.x + c.w - DP(24)) return 0;
@@ -285,8 +394,9 @@ int wifi_page_tick(void) {
         if (memcmp(&old, &ws, sizeof(ws)) || onn != nnets || memcmp(on, nets, sizeof(wifi_net_t) * (size_t)nnets)) r = 1;
     }
     if (ws.enabled && t - last_scan >= 10 && !pw_open) { wifi_command("scan"); last_scan = t; }
-    r |= scroll_tick(&sc, nnets * ROW_H + DP(120));
+    r |= scroll_tick(&sc, nnets * ROW_H + DP(240));
     if (pw_open) r |= te_tick(&pw_te);
+    if (pw_open == 2) r |= te_tick(&hs_te);
     return r;
 }
 

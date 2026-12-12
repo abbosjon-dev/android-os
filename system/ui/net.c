@@ -122,7 +122,7 @@ int wifi_level(int dbm) { return dbm >= -60 ? 3 : dbm >= -70 ? 2 : dbm >= -80 ? 
 void (*wifi_cmd_hook)(const char *cmd);
 
 int wifi_send(const char *cmd) {
-    static const char *ok[] = { "scan", "connect\t", "forget\t", "enable\t", "disconnect" };
+    static const char *ok[] = { "scan", "connect\t", "forget\t", "enable\t", "disconnect", "hidden\t" };
     int valid = 0;
     for (size_t i = 0; i < sizeof(ok) / sizeof(ok[0]); i++)
         if (!strncmp(cmd, ok[i], strlen(ok[i]))) valid = 1;
