@@ -1,15 +1,18 @@
 /* Nur OS — wifid: Wi-Fi xizmati.
  *
  *   - nl80211 orqali tarmoqlarni qidiradi (scan) va /run/net/wifi_scan ga yozadi.
- *   - Ochiq va WPA2-PSK (CCMP) tarmoqlarga ulanadi: 4 bosqichli kalit almashinuvini o'zi bajaradi.
+ *   - Ochiq, WPA2-PSK va WPA3-SAE (CCMP) tarmoqlarga ulanadi: 4 bosqichli kalit almashinuvini o'zi bajaradi.
+ *     WPA3: SAE (sae.c) auth kadrlari NL80211_CMD_AUTHENTICATE orqali, so'ng CMD_ASSOCIATE (PMF majburiy).
  *   - Ulangach DHCP orqali IP oladi (netlib, netd bilan umumiy).
- *   - Saqlangan tarmoqlar: /data/system/wifi.conf (faqat root, parol o'rniga PMK saqlanadi).
+ *   - Saqlangan tarmoqlar: /data/system/wifi.conf (faqat root). WPA2 uchun parol o'rniga PMK saqlanadi;
+ *     WPA3 (SAE) har ulanishda parolning o'zini talab qiladi — u ham shu faylda saqlanadi.
  *   - Holat: /run/net/wifi. Boshqaruv: /run/wifid.sock (datagramma):
  *       scan | connect\t<ssid hex>\t<parol> | forget\t<ssid hex> | enable\t0|1 | disconnect
  */
 #define _GNU_SOURCE
 #include "netlib.h"
 #include "nl80211.h"
+#include "sae.h"
 #include "wpa.h"
 
 #include <arpa/inet.h>
@@ -41,7 +44,8 @@ typedef struct {
     uint8_t ssid[32];
     int ssid_len;
     int freq, mbm;
-    int sec;         /* 0 ochiq, 1 WPA2-PSK, 2 qo'llanmaydi (WEP/WPA1/Enterprise/WPA3) */
+    int sec;         /* 0 ochiq, 1 WPA2-PSK, 2 qo'llanmaydi (WEP/WPA1/Enterprise), 3 WPA3-SAE (yoki WPA2/3 aralash) */
+    int psk_ok, sae_ok;
     uint32_t group;
     int assoc;
 } bss_t;
@@ -50,6 +54,8 @@ typedef struct {
     uint8_t ssid[32];
     int ssid_len;
     uint8_t pmk[32];
+    int has_pmk;
+    char pass[64];   /* faqat SAE tarmoqlari uchun */
     int open;
 } saved_t;
 
@@ -68,6 +74,11 @@ static int nsaved;
 static bss_t cur;          /* ulanilayotgan/ulangan tarmoq */
 static saved_t cur_key;
 static wpa_t wpa;
+static sae_t sae;
+static int use_sae;        /* joriy ulanish WPA3-SAE */
+static int sae_phase;      /* 1 commit yuborildi, 2 confirm yuborildi, 3 assotsiatsiya */
+static uint8_t sae_token[64];
+static int sae_token_len;
 static int hs_started;     /* 1-xabar keldi */
 static lease_t lease;
 static time_t t_state, t_scan, t_renew, t_retry;
@@ -149,11 +160,20 @@ static void load_conf(void) {
         char *sp = strchr(line, ' ');
         if (!sp) continue;
         *sp = 0;
+        char *sp2 = strchr(sp + 1, ' '); /* ixtiyoriy 3-maydon: SAE paroli (hex) */
+        if (sp2) *sp2++ = 0;
         saved_t s = { 0 };
         s.ssid_len = unhex(line, s.ssid, 32);
         if (s.ssid_len <= 0) continue;
         if (!strcmp(sp + 1, "-")) s.open = 1;
+        else if (!strcmp(sp + 1, "*")) s.has_pmk = 0;
         else if (unhex(sp + 1, s.pmk, 32) != 32) continue;
+        else s.has_pmk = 1;
+        if (sp2) {
+            int pl = unhex(sp2, (uint8_t *)s.pass, 63);
+            s.pass[pl > 0 ? pl : 0] = 0;
+        }
+        if (!s.open && !s.has_pmk && !s.pass[0]) continue;
         saved[nsaved++] = s;
     }
     fclose(f);
@@ -166,10 +186,12 @@ static void save_conf(void) {
     FILE *f = fdopen(fd, "w");
     fprintf(f, "enabled=%d\n", enabled);
     for (int i = 0; i < nsaved; i++) {
-        char ss[65], pk[65];
+        char ss[65], pk[65], pw[129];
         hex(saved[i].ssid, saved[i].ssid_len, ss);
         hex(saved[i].pmk, 32, pk);
-        fprintf(f, "%s %s\n", ss, saved[i].open ? "-" : pk);
+        hex((const uint8_t *)saved[i].pass, (int)strlen(saved[i].pass), pw);
+        fprintf(f, "%s %s%s%s\n", ss, saved[i].open ? "-" : saved[i].has_pmk ? pk : "*", saved[i].pass[0] ? " " : "",
+                saved[i].pass[0] ? pw : "");
     }
     fflush(f);
     fsync(fd);
@@ -231,9 +253,13 @@ static void parse_ies(bss_t *b, const uint8_t *ie, int len) {
         const uint8_t *v = ie + i + 2;
         if (t == 0 && l <= 32) { memcpy(b->ssid, v, (size_t)l); b->ssid_len = l; }
         if (t == 48) {
-            int psk, ccmp;
+            int psk, ccmp, sae_;
             rsn_parse(ie + i, l + 2, &b->group, &psk, &ccmp);
-            rsn = psk && ccmp && (b->group == RSN_CIPHER_CCMP) ? 1 : 2;
+            rsn_parse_sae(ie + i, l + 2, &sae_);
+            int ok = ccmp && b->group == RSN_CIPHER_CCMP;
+            b->psk_ok = ok && psk;
+            b->sae_ok = ok && sae_;
+            rsn = b->sae_ok ? 3 : b->psk_ok ? 1 : 2;
         }
         if (t == 221 && l >= 4 && v[0] == 0x00 && v[1] == 0x50 && v[2] == 0xF2 && v[3] == 1) wpa1 = 1;
         i += 2 + l;
@@ -307,7 +333,16 @@ static void disconnect(void) {
     nl_msg(&m, &nl, NL80211_CMD_DISCONNECT, 0);
     nl_put_u32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifidx);
     nl_put_u16(&m, NL80211_ATTR_REASON_CODE, 3);
-    nl_request(&nl, &m, NULL, NULL);
+    int r = nl_request(&nl, &m, NULL, NULL);
+    if (use_sae && r < 0) {
+        /* SAE: faqat autentifikatsiya qilingan (hali assotsiatsiya yo'q) — deauth */
+        nl_msg(&m, &nl, NL80211_CMD_DEAUTHENTICATE, 0);
+        nl_put_u32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifidx);
+        nl_put(&m, NL80211_ATTR_MAC, cur.bssid, 6);
+        nl_put_u16(&m, NL80211_ATTR_REASON_CODE, 3);
+        nl_request(&nl, &m, NULL, NULL);
+    }
+    if (use_sae) { sae_free(&sae); sae_phase = 0; }
     clear_addr(ifn);
 }
 
@@ -315,10 +350,110 @@ static void fail(const char *why) {
     snprintf(err, sizeof(err), "%s", why);
     logmsg("%s", why);
     if (state >= ST_CONNECTING) disconnect();
+    if (use_sae) { sae_free(&sae); sae_phase = 0; }
     hs_started = 0;
     t_retry = time(NULL) + 15;
     set_state(ST_IDLE);
     write_scan();
+}
+
+/* SAE auth kadri: tartib raqami, holat va tana (commit yoki confirm). */
+static int sae_send(int trans, const uint8_t *body, int bl) {
+    uint8_t data[300];
+    if (bl + 4 > (int)sizeof(data)) return -1;
+    data[0] = (uint8_t)trans; data[1] = 0;
+    data[2] = 0; data[3] = 0;
+    memcpy(data + 4, body, (size_t)bl);
+    nlmsg_t m;
+    nl_msg(&m, &nl, NL80211_CMD_AUTHENTICATE, 0);
+    nl_put_u32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifidx);
+    nl_put(&m, NL80211_ATTR_MAC, cur.bssid, 6);
+    nl_put(&m, NL80211_ATTR_SSID, cur.ssid, cur.ssid_len);
+    nl_put_u32(&m, NL80211_ATTR_WIPHY_FREQ, (uint32_t)cur.freq);
+    nl_put_u32(&m, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_SAE);
+    nl_put(&m, NL80211_ATTR_AUTH_DATA, data, bl + 4);
+    int r = nl_request(&nl, &m, NULL, NULL);
+    if (r == -EALREADY) { /* eski holat qolgan — tozalab qayta */
+        nlmsg_t d;
+        nl_msg(&d, &nl, NL80211_CMD_DEAUTHENTICATE, 0);
+        nl_put_u32(&d, NL80211_ATTR_IFINDEX, (uint32_t)ifidx);
+        nl_put(&d, NL80211_ATTR_MAC, cur.bssid, 6);
+        nl_put_u16(&d, NL80211_ATTR_REASON_CODE, 3);
+        nl_request(&nl, &d, NULL, NULL);
+        r = nl_request(&nl, &m, NULL, NULL);
+    }
+    if (r < 0) logmsg("SAE auth kadri yuborilmadi: %s", strerror(-r));
+    return r;
+}
+
+static int sae_send_commit(void) {
+    uint8_t body[256];
+    int bl = sae_write_commit(&sae, sae_token, sae_token_len, body, sizeof(body));
+    if (bl < 0 || sae_send(1, body, bl) < 0) return -1;
+    sae_phase = 1;
+    return 0;
+}
+
+/* SAE tugagach: assotsiatsiya (RSN IE: AKM 8, MFPR). Natija NL80211_CMD_CONNECT hodisasi bilan keladi. */
+static int sae_associate(void) {
+    wpa_init_akm(&wpa, sae.pmk, cur.bssid, mymac, cur.group, RSN_AKM_SAE);
+    nlmsg_t m;
+    nl_msg(&m, &nl, NL80211_CMD_ASSOCIATE, 0);
+    nl_put_u32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifidx);
+    nl_put(&m, NL80211_ATTR_MAC, cur.bssid, 6);
+    nl_put(&m, NL80211_ATTR_SSID, cur.ssid, cur.ssid_len);
+    nl_put_u32(&m, NL80211_ATTR_WIPHY_FREQ, (uint32_t)cur.freq);
+    nl_put(&m, NL80211_ATTR_IE, wpa.ie, wpa.ie_len);
+    nl_put_u32(&m, NL80211_ATTR_USE_MFP, NL80211_MFP_REQUIRED);
+    nl_put_flag(&m, NL80211_ATTR_CONTROL_PORT);
+    nl_put_u32(&m, NL80211_ATTR_CIPHER_SUITES_PAIRWISE, RSN_CIPHER_CCMP);
+    nl_put_u32(&m, NL80211_ATTR_CIPHER_SUITE_GROUP, cur.group);
+    nl_put_u32(&m, NL80211_ATTR_AKM_SUITES, RSN_AKM_SAE);
+    nl_put_u32(&m, NL80211_ATTR_WPA_VERSIONS, NL80211_WPA_VERSION_3);
+    int r = nl_request(&nl, &m, NULL, NULL);
+    if (r < 0) logmsg("assotsiatsiya so'rovi rad etildi: %s", strerror(-r));
+    sae_phase = 3;
+    return r;
+}
+
+/* Kelgan auth kadri (SAE): 24 bayt sarlavha, so'ng algoritm, tartib raqami, holat, tana. */
+static void on_auth_frame(const uint8_t *f, int len) {
+    if (!use_sae || sae_phase == 0 || sae_phase == 3 || len < 30) return;
+    if (memcmp(f + 16, cur.bssid, 6)) return;
+    int alg = f[24] | f[25] << 8, trans = f[26] | f[27] << 8, status = f[28] | f[29] << 8;
+    const uint8_t *body = f + 30;
+    int bl = len - 30;
+    if (alg != 3) return;
+    if (trans == 1) {
+        if (status == SAE_STATUS_ANTI_CLOGGING && bl > 2 && bl - 2 <= (int)sizeof(sae_token)) {
+            /* AP band: token bilan commit'ni qayta yuboramiz */
+            sae_token_len = bl - 2;
+            memcpy(sae_token, body + 2, (size_t)sae_token_len);
+            if (sae_send_commit() < 0) fail("Ulanib boʻlmadi");
+            return;
+        }
+        if (status != 0) {
+            char why[64];
+            snprintf(why, sizeof(why), status == SAE_STATUS_UNSUPPORTED_GROUP ? "WPA3 guruhi qoʻllanmaydi"
+                                                                               : "Tarmoq rad etdi (SAE kod %d)", status);
+            fail(why);
+            return;
+        }
+        if (sae_phase != 1) return; /* takroriy commit */
+        if (sae_process_commit(&sae, body, bl) < 0) { fail(sae.err); return; }
+        uint8_t cf[64];
+        int cl = sae_write_confirm(&sae, cf, sizeof(cf));
+        if (cl < 0 || sae_send(2, cf, cl) < 0) { fail("Ulanib boʻlmadi"); return; }
+        sae_phase = 2;
+        set_state(ST_AUTH);
+        hs_started = 1; /* bu yerdan keyingi uzilish — odatda parol noto'g'ri */
+    } else if (trans == 2) {
+        if (sae_phase != 2) return;
+        if (status != 0 || sae_check_confirm(&sae, body, bl) < 0) { fail("Parol notoʻgʻri"); return; }
+        logmsg("SAE tasdiqlandi (WPA3)");
+        hs_started = 0; /* parol to'g'ri: keyingi uzilish boshqa sababdan */
+        if (sae_associate() < 0) fail("Ulanib boʻlmadi");
+    }
 }
 
 static int connect_bss(const bss_t *b, const saved_t *key) {
@@ -326,6 +461,20 @@ static int connect_bss(const bss_t *b, const saved_t *key) {
     cur_key = *key;
     err[0] = 0;
     hs_started = 0;
+    if (use_sae) sae_free(&sae);
+    use_sae = b->sae_ok && key->pass[0] && !key->open;
+    if (use_sae) {
+        char name[33];
+        memcpy(name, b->ssid, (size_t)b->ssid_len);
+        name[b->ssid_len] = 0;
+        logmsg("ulanilmoqda (WPA3-SAE): \"%s\" (%d MHz, %d dBm)", name, b->freq, b->mbm / 100);
+        sae_token_len = 0;
+        if (sae_init(&sae, key->pass, mymac, b->bssid) < 0) { fail(sae.err); return -1; }
+        set_state(ST_CONNECTING);
+        if (sae_send_commit() < 0) { fail("Ulanib boʻlmadi"); return -1; }
+        return 0;
+    }
+    if (b->sec == 3 && !b->psk_ok) { fail("WPA3 tarmoq uchun parol kerak"); return -1; }
     nlmsg_t m;
     nl_msg(&m, &nl, NL80211_CMD_CONNECT, 0);
     nl_put_u32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifidx);
@@ -333,7 +482,7 @@ static int connect_bss(const bss_t *b, const saved_t *key) {
     nl_put(&m, NL80211_ATTR_MAC, b->bssid, 6);
     nl_put_u32(&m, NL80211_ATTR_WIPHY_FREQ, (uint32_t)b->freq);
     nl_put_u32(&m, NL80211_ATTR_AUTH_TYPE, NL80211_AUTHTYPE_OPEN_SYSTEM);
-    if (b->sec == 1) {
+    if (b->sec == 1 || b->sec == 3) { /* WPA2 (yoki WPA2/3 aralash tarmoqda PSK) */
         wpa_init(&wpa, key->pmk, b->bssid, mymac, b->group);
         nl_put(&m, NL80211_ATTR_IE, wpa.ie, wpa.ie_len);
         nl_put_flag(&m, NL80211_ATTR_PRIVACY);
@@ -366,7 +515,7 @@ static int install_key(const uint8_t *key, int klen, int idx, uint32_t cipher, c
         nl_put(&m, NL80211_ATTR_MAC, mac, 6);
         nl_put_u32(&m, NL80211_ATTR_KEY_TYPE, NL80211_KEYTYPE_PAIRWISE);
     } else {
-        nl_put(&m, NL80211_ATTR_KEY_SEQ, seq, 6);
+        nl_put(&m, NL80211_ATTR_KEY_SEQ, seq, 6); /* RSC / IGTK uchun IPN */
         nl_put_u32(&m, NL80211_ATTR_KEY_TYPE, NL80211_KEYTYPE_GROUP);
     }
     int r = nl_request(&nl, &m, NULL, NULL);
@@ -376,7 +525,7 @@ static int install_key(const uint8_t *key, int klen, int idx, uint32_t cipher, c
         nl_msg(&m, &nl, NL80211_CMD_SET_KEY, 0);
         nl_put_u32(&m, NL80211_ATTR_IFINDEX, (uint32_t)ifidx);
         nl_put(&m, NL80211_ATTR_KEY_IDX, &i8, 1);
-        nl_put_flag(&m, NL80211_ATTR_KEY_DEFAULT);
+        nl_put_flag(&m, cipher == RSN_CIPHER_BIP ? NL80211_ATTR_KEY_DEFAULT_MGMT : NL80211_ATTR_KEY_DEFAULT);
         nl_request(&nl, &m, NULL, NULL); /* ba'zi drayverlar rad etadi — muhim emas */
     }
     return r;
@@ -431,7 +580,7 @@ static void on_eapol(void) {
     socklen_t fl = sizeof(from);
     ssize_t n;
     while ((n = recvfrom(eap, f, sizeof(f), 0, (struct sockaddr *)&from, &fl)) > 0) {
-        if (state < ST_CONNECTING || cur.sec != 1) continue;
+        if (state < ST_CONNECTING || (cur.sec != 1 && cur.sec != 3)) continue;
         if (memcmp(from.sll_addr, cur.bssid, 6)) continue;
         int ol = 0;
         int r = wpa_rx(&wpa, f, (int)n, out, &ol);
@@ -451,11 +600,15 @@ static void on_eapol(void) {
                 fail("Shifrlash kalitlari oʻrnatilmadi");
                 return;
             }
+            if (wpa.igtk_len && (wpa.igtk_idx == 4 || wpa.igtk_idx == 5))
+                install_key(wpa.igtk, wpa.igtk_len, wpa.igtk_idx, RSN_CIPHER_BIP, NULL, wpa.igtk_pn);
             if (authorize() < 0) logmsg("port avtorizatsiyasi rad etildi");
-            logmsg("WPA2 kalit almashinuvi tugadi");
+            logmsg("%s kalit almashinuvi tugadi", use_sae ? "WPA3" : "WPA2");
             run_dhcp();
         } else if (r & WPA_GTK) {
             install_key(wpa.gtk, wpa.gtk_len, wpa.gtk_idx, cur.group, NULL, wpa.gtk_rsc);
+            if (wpa.igtk_len && (wpa.igtk_idx == 4 || wpa.igtk_idx == 5))
+                install_key(wpa.igtk, wpa.igtk_len, wpa.igtk_idx, RSN_CIPHER_BIP, NULL, wpa.igtk_pn);
         }
     }
 }
@@ -471,8 +624,26 @@ static void ev_cb(void *arg, int cmd, struct nlattr **tb) {
     case NL80211_CMD_SCAN_ABORTED:
         scanning = 0;
         break;
+    case NL80211_CMD_AUTHENTICATE:
+        if (state < ST_CONNECTING || !use_sae) break;
+        if (tb[NL80211_ATTR_TIMED_OUT]) { fail(sae_phase == 2 ? "Parol notoʻgʻri" : "Tarmoq javob bermadi"); break; }
+        if (tb[NL80211_ATTR_FRAME]) on_auth_frame(NLA_DATA(tb[NL80211_ATTR_FRAME]), NLA_LEN(tb[NL80211_ATTR_FRAME]));
+        break;
+    case NL80211_CMD_ASSOCIATE:
+        if (state < ST_CONNECTING || !use_sae) break;
+        if (tb[NL80211_ATTR_TIMED_OUT]) { fail("Tarmoq javob bermadi"); break; }
+        if (tb[NL80211_ATTR_FRAME] && NLA_LEN(tb[NL80211_ATTR_FRAME]) >= 28) {
+            const uint8_t *f = NLA_DATA(tb[NL80211_ATTR_FRAME]);
+            int status = f[26] | f[27] << 8;
+            if (status) {
+                char why[64];
+                snprintf(why, sizeof(why), "Tarmoq rad etdi (kod %d)", status);
+                fail(why);
+            }
+        }
+        break;
     case NL80211_CMD_CONNECT: {
-        if (state != ST_CONNECTING) break;
+        if (state != ST_CONNECTING && !(use_sae && state == ST_AUTH && sae_phase == 3)) break;
         int status = tb[NL80211_ATTR_STATUS_CODE] ? (int)(*(uint16_t *)NLA_DATA(tb[NL80211_ATTR_STATUS_CODE])) : 1;
         if (tb[NL80211_ATTR_TIMED_OUT]) status = -1;
         if (status != 0) {
@@ -488,6 +659,9 @@ static void ev_cb(void *arg, int cmd, struct nlattr **tb) {
     }
     case NL80211_CMD_DISCONNECT:
         if (state < ST_CONNECTING) break;
+        /* oldingi tarmoqdan kechikib kelgan hodisa — joriy ulanishga tegishli emas */
+        if (tb[NL80211_ATTR_MAC] && memcmp(NLA_DATA(tb[NL80211_ATTR_MAC]), cur.bssid, 6)) break;
+        if (use_sae && (sae_phase == 1 || sae_phase == 2)) break; /* SAE paytida assotsiatsiya yo'q */
         if (state == ST_AUTH) {
             /* kalit almashinuvi tugamay uzildi — odatda parol noto'g'ri */
             saved_t *s = find_saved(cur.ssid, cur.ssid_len);
@@ -505,7 +679,8 @@ static void autoconnect(void) {
     if (state != ST_IDLE || time(NULL) < t_retry) return;
     for (int i = 0; i < nb; i++) {
         saved_t *s = find_saved(bss[i].ssid, bss[i].ssid_len);
-        if (!s || bss[i].sec == 2 || (bss[i].sec == 1) == s->open) continue;
+        if (!s || bss[i].sec == 2 || (bss[i].sec == 0) != s->open) continue;
+        if (!s->open && !((bss[i].sae_ok && s->pass[0]) || (bss[i].psk_ok && s->has_pmk))) continue;
         user_pick = 0;
         connect_bss(&bss[i], s);
         return;
@@ -566,11 +741,18 @@ static void on_ctl(void) {
             if (!t) { snprintf(err, sizeof(err), "Tarmoq topilmadi"); write_status(); continue; }
             if (t->sec == 2) { snprintf(err, sizeof(err), "Bu himoya turi qoʻllanmaydi"); write_status(); continue; }
             saved_t k = { 0 };
-            if (t->sec == 1) {
+            if (t->sec == 1 || t->sec == 3) {
                 saved_t *s = find_saved(ss, l);
                 if (a2 && *a2) {
-                    if (wpa_pmk(a2, ss, l, k.pmk) < 0) { snprintf(err, sizeof(err), "Parol 8–63 belgidan iborat boʻlishi kerak"); write_status(); continue; }
-                } else if (s && !s->open) k = *s;
+                    if (t->psk_ok) {
+                        if (wpa_pmk(a2, ss, l, k.pmk) < 0) { snprintf(err, sizeof(err), "Parol 8–63 belgidan iborat boʻlishi kerak"); write_status(); continue; }
+                        k.has_pmk = 1;
+                    }
+                    if (t->sae_ok) {
+                        if (strlen(a2) > 63) { snprintf(err, sizeof(err), "Parol juda uzun"); write_status(); continue; }
+                        snprintf(k.pass, sizeof(k.pass), "%s", a2);
+                    }
+                } else if (s && !s->open && ((t->sae_ok && s->pass[0]) || (t->psk_ok && s->has_pmk))) k = *s;
                 else { snprintf(err, sizeof(err), "Parol kerak"); write_status(); continue; }
             } else k.open = 1;
             if (state >= ST_CONNECTING) disconnect();

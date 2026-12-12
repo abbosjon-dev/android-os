@@ -16,7 +16,7 @@ typedef struct {
 int net_get_state(net_state_t *st);
 
 /* ---- Wi-Fi (wifid yozadigan /run/net/wifi va /run/net/wifi_scan) ---- */
-enum { WIFI_OPEN = 0, WIFI_WPA2 = 1, WIFI_UNSUPPORTED = 2 };
+enum { WIFI_OPEN = 0, WIFI_WPA2 = 1, WIFI_UNSUPPORTED = 2, WIFI_WPA3 = 3 };
 typedef struct {
     int present;           /* Wi-Fi qurilmasi bor (wifid ishlayapti) */
     int enabled;

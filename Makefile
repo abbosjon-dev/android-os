@@ -95,7 +95,7 @@ $(OUT)/target/netd: system/netd/netd.c system/netd/netlib.c system/netd/netlib.h
 	$(TCC) $(TCFLAGS) -static -o $@ $(filter %.c,$^)
 	$(TSTRIP) $@
 
-$(OUT)/target/wifid: system/netd/wifid.c system/netd/nl80211.c system/netd/wpa.c system/netd/netlib.c system/netd/*.h $(MBEDTLS_TA)
+$(OUT)/target/wifid: system/netd/wifid.c system/netd/nl80211.c system/netd/wpa.c system/netd/sae.c system/netd/netlib.c system/netd/*.h $(MBEDTLS_TA)
 	@mkdir -p $(dir $@)
 	$(TCC) $(TCFLAGS) -static -o $@ $(filter %.c,$^) $(MBEDTLS_TA)
 	$(TSTRIP) $@

@@ -107,6 +107,31 @@ ssid=Ochiq Kafe
 hw_mode=g
 channel=11
 EOC
+  cat > "$FS/test/hostapd-wpa3.conf" <<'EOC'
+interface=wlan3
+driver=nl80211
+ssid=Nur WPA3
+hw_mode=g
+channel=1
+wpa=2
+wpa_key_mgmt=SAE
+rsn_pairwise=CCMP
+ieee80211w=2
+sae_password=uchinchiavlod
+sae_pwe=0
+sae_groups=19
+EOC
+  cat > "$FS/test/udhcpd-wpa3.conf" <<'EOC'
+start 192.168.78.100
+end 192.168.78.150
+interface wlan3
+option subnet 255.255.255.0
+option router 192.168.78.1
+option dns 192.168.78.1
+option lease 600
+lease_file /run/udhcpd/leases3
+pidfile /run/udhcpd/wpa3.pid
+EOC
   cat > "$FS/test/udhcpd.conf" <<'EOC'
 start 192.168.77.100
 end 192.168.77.150
@@ -119,21 +144,27 @@ lease_file /run/udhcpd/leases
 EOC
   cat > "$FS/test/wifi-ap.sh" <<'EOC'
 #!/bin/sh
-# wlan0 — Nur OS (wifid), wlan1 — WPA2 AP "NurTest", wlan2 — ochiq AP "Ochiq Kafe".
+# wlan0 — Nur OS (wifid), wlan1 — WPA2 AP "NurTest", wlan2 — ochiq AP "Ochiq Kafe",
+# wlan3 — WPA3-SAE AP "Nur WPA3" (mac80211_hwsim.radios=4 bilan).
 LD=$(ls /test/lib/ld-linux* | head -n1)
-mkdir -p /run/udhcpd && touch /run/udhcpd/leases
+mkdir -p /run/udhcpd && touch /run/udhcpd/leases /run/udhcpd/leases3
 # AP va mijoz bitta yadroda: bir-birining manzilidan kelgan paketlarni "o'zimizniki" deb tashlamasin
-for c in all default wlan0 wlan1 wlan2; do
+for c in all default wlan0 wlan1 wlan2 wlan3; do
   echo 1 > /proc/sys/net/ipv4/conf/$c/accept_local 2>/dev/null
   echo 0 > /proc/sys/net/ipv4/conf/$c/rp_filter 2>/dev/null
 done
 ip link set wlan1 up && ip addr add 192.168.77.1/24 dev wlan1
 busybox udhcpd -f /test/udhcpd.conf &
 [ -e /sys/class/net/wlan2 ] && "$LD" --library-path /test/lib /test/hostapd -B /test/hostapd-open.conf
+if [ -e /sys/class/net/wlan3 ]; then
+  ip link set wlan3 up && ip addr add 192.168.78.1/24 dev wlan3
+  busybox udhcpd -f /test/udhcpd-wpa3.conf &
+  "$LD" --library-path /test/lib /test/hostapd -B /test/hostapd-wpa3.conf
+fi
 exec "$LD" --library-path /test/lib /test/hostapd /test/hostapd.conf
 EOC
   chmod 0755 "$FS/test/wifi-ap.sh"
-  echo ">> Wi-Fi sinov AP qo'shildi (NurTest / nurparol123)"
+  echo ">> Wi-Fi sinov AP'lari qo'shildi (NurTest / nurparol123, Nur WPA3 / uchinchiavlod)"
 fi
 
 # Ruxsatlarni root:root qilib arxivlash

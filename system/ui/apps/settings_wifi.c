@@ -184,6 +184,7 @@ void wifi_page_draw(surface_t *s, rect_t c) {
         const char *sub = n->connected ? "Ulangan"
                         : n->sec == WIFI_UNSUPPORTED ? "Qoʻllanmaydigan himoya"
                         : n->saved ? "Saqlangan"
+                        : n->sec == WIFI_WPA3 ? "Himoyalangan (WPA3)"
                         : n->sec == WIFI_WPA2 ? "Himoyalangan (WPA2)" : "Ochiq tarmoq";
         char line[96];
         snprintf(line, sizeof(line), "%s · %s GHz", sub, n->freq < 3000 ? "2.4" : n->freq < 5925 ? "5" : "6");
