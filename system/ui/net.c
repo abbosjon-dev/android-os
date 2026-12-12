@@ -1,6 +1,7 @@
 /* Nur OS — tarmoq mijozi: DNS (RFC 1035), HTTP/1.1 va HTTPS (mbedTLS). */
 #define _GNU_SOURCE
 #include "net.h"
+#include "cookies.h"
 #include "ui.h"
 
 #include <arpa/inet.h>
@@ -548,6 +549,7 @@ void url_resolve(const char *base, const char *ref, char *out, int len) {
 static int http_once(const char *url, const http_req_t *rq, unsigned char **out, size_t *out_len, size_t max_len,
                      int timeout_ms, char *err, int err_len, char *location, int loc_len, http_info_t *info) {
     char host[128], path[2048] = "/";
+    const char *full_url = url;
     int tls, port;
     if (strncmp(url, "https://", 8) == 0) { tls = 1; port = 443; url += 8; }
     else if (strncmp(url, "http://", 7) == 0) { tls = 0; port = 80; url += 7; }
@@ -575,7 +577,7 @@ static int http_once(const char *url, const http_req_t *rq, unsigned char **out,
         }
     }
 
-    char req[3072], hostport[160];
+    char req[8192], hostport[160];
     if ((tls && port != 443) || (!tls && port != 80)) snprintf(hostport, sizeof(hostport), "%s:%d", host, port);
     else snprintf(hostport, sizeof(hostport), "%s", host);
     const char *method = rq && rq->method ? rq->method : "GET";
@@ -583,7 +585,14 @@ static int http_once(const char *url, const http_req_t *rq, unsigned char **out,
                       "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (Linux; Mobile) NurOS/" NUR_NET_VERSION
                       "\r\nAccept: %s\r\nAccept-Language: uz,ru;q=0.8,en;q=0.6\r\nConnection: close\r\n",
                       method, path, hostport, rq && rq->accept ? rq->accept : "*/*");
-    if (rq && rq->body)
+    if (rq && rq->cookies && rl < (int)sizeof(req) - 128) {
+        char ck[4096];
+        if (cookie_get(full_url, ck, sizeof(ck), 0) > 0)
+            rl += snprintf(req + rl, sizeof(req) - (size_t)rl, "Cookie: %s\r\n", ck);
+    }
+    if (rq && rq->origin && !strpbrk(rq->origin, "\r\n") && rl < (int)sizeof(req) - 300)
+        rl += snprintf(req + rl, sizeof(req) - (size_t)rl, "Origin: %.200s\r\n", rq->origin);
+    if (rq && rq->body && rl < (int)sizeof(req) - 200)
         rl += snprintf(req + rl, sizeof(req) - (size_t)rl, "Content-Type: %s\r\nContent-Length: %zu\r\n",
                        rq->content_type ? rq->content_type : "application/x-www-form-urlencoded", rq->body_len);
     if (rl < (int)sizeof(req) - 3) rl += snprintf(req + rl, sizeof(req) - (size_t)rl, "\r\n");
@@ -623,7 +632,22 @@ static int http_once(const char *url, const http_req_t *rq, unsigned char **out,
     if (status == 0 || !b) { free(resp); snprintf(err, (size_t)err_len, "noto'g'ri javob"); return -6; }
     *b = 0;
     if (location) header_value((char *)resp, "location", location, loc_len);
-    if (info) header_value((char *)resp, "content-type", info->content_type, sizeof(info->content_type));
+    if (info) {
+        header_value((char *)resp, "content-type", info->content_type, sizeof(info->content_type));
+        header_value((char *)resp, "access-control-allow-origin", info->acao, sizeof(info->acao));
+        info->acac = header_has((char *)resp, "access-control-allow-credentials", "true");
+    }
+    if (rq && rq->cookies) { /* Set-Cookie (bir nechta bo'lishi mumkin) */
+        for (char *p = strstr((char *)resp, "\r\n"); p; p = strstr(p, "\r\n")) {
+            p += 2;
+            if (strncasecmp(p, "set-cookie:", 11)) continue;
+            char *e = strstr(p, "\r\n");
+            char save = 0;
+            if (e) { save = *e; *e = 0; }
+            cookie_set(full_url, p + 11, 0);
+            if (e) *e = save;
+        }
+    }
     size_t hdr = (size_t)(b + 4 - resp), blen = total - hdr;
     int chunked = header_has((char *)resp, "transfer-encoding", "chunked");
     memmove(resp, resp + hdr, blen);

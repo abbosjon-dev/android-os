@@ -4,9 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 #include <time.h>
 
 #include "../html_int.h"
+#include "../cookies.h"
 #include "../net.h"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wcast-function-type"
@@ -19,6 +21,26 @@
 #define EVENT_BUDGET   0.2   /* soniya: hodisa yoki taymer */
 #define MAX_TIMERS     1000
 #define MAX_JOBS       10000
+#define MAX_REQS       16          /* bir vaqtda tarmoq so'rovlari */
+#define REQ_MAX_BODY   (8u << 20)
+
+/* fetch/XMLHttpRequest so'rovi. Oqim va sahifa ikkalasi ushlaydi (refs); kim oxirgi bo'lsa ozod qiladi. */
+typedef struct {
+    int refs, done;
+    char method[16];
+    char *url, *body;
+    size_t blen;
+    char ctype[128];
+    char origin[256];
+    int cookies, cross, cred;
+    int status;
+    unsigned char *resp;
+    size_t rlen;
+    char err[128];
+    http_info_t info;
+} jreq_t;
+
+static pthread_mutex_t rq_mu = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct {
     int id;
@@ -38,6 +60,8 @@ typedef struct {
     int ntimers, ctimers, next_id;
     JSValue dispatch;      /* prelyudiyadagi __dispatch */
     JSValue run_timer;     /* prelyudiyadagi __runTimer (string kod ham) */
+    jreq_t *reqs[MAX_REQS];
+    JSValue req_cb[MAX_REQS];
 } jsx_t;
 
 static JSClassID node_class;
@@ -406,6 +430,200 @@ static JSValue w_clear_timer(JSContext *ctx, JSValueConst t, int argc, JSValueCo
     return JS_UNDEFINED;
 }
 
+/* ---------- Tarmoq: fetch / XMLHttpRequest ---------- */
+static void begin(jsx_t *x, double budget);
+static void report_exc(jsx_t *x);
+static void run_jobs(jsx_t *x);
+
+static void req_unref(jreq_t *r) {
+    pthread_mutex_lock(&rq_mu);
+    int last = --r->refs == 0;
+    pthread_mutex_unlock(&rq_mu);
+    if (!last) return;
+    free(r->url);
+    free(r->body);
+    free(r->resp);
+    free(r);
+}
+
+/* "https://host:port" */
+static void origin_of(const char *url, char *out, int n) {
+    const char *p = strstr(url, "://");
+    if (!p) { snprintf(out, (size_t)n, "null"); return; }
+    p += 3;
+    int l = (int)strcspn(p, "/?#");
+    snprintf(out, (size_t)n, "%.*s%.*s", (int)(p - url), url, l, p);
+    for (char *c = out; *c; c++)
+        if (*c >= 'A' && *c <= 'Z') *c = (char)(*c + 32);
+}
+
+static void *req_worker(void *arg) {
+    jreq_t *r = arg;
+    http_req_t rq = { .method = r->method, .body = r->body, .body_len = r->blen,
+                      .content_type = r->ctype[0] ? r->ctype : NULL, .cookies = r->cookies,
+                      .origin = r->cross ? r->origin : NULL };
+    unsigned char *data = NULL;
+    size_t len = 0;
+    char err[128] = "";
+    http_info_t info;
+    int st = http_request(r->url, &rq, &data, &len, REQ_MAX_BODY, 20000, err, sizeof(err), &info);
+    if (st > 0) {
+        /* boshqa manba: server Access-Control-Allow-Origin bilan ruxsat berishi kerak (CORS) */
+        char fo[256];
+        origin_of(info.final_url[0] ? info.final_url : r->url, fo, sizeof(fo));
+        int cross = r->cross || strcmp(fo, r->origin);
+        if (cross) {
+            int ok = (!strcmp(info.acao, "*") && !r->cred) || !strcmp(info.acao, r->origin);
+            if (ok && r->cred && !info.acac) ok = 0;
+            if (!ok) { st = -100; snprintf(err, sizeof(err), "CORS: server ruxsat bermadi"); free(data); data = NULL; len = 0; }
+        }
+    }
+    pthread_mutex_lock(&rq_mu);
+    r->status = st;
+    r->resp = data;
+    r->rlen = len;
+    r->info = info;
+    snprintf(r->err, sizeof(r->err), "%s", err);
+    r->done = 1;
+    pthread_mutex_unlock(&rq_mu);
+    req_unref(r);
+    return NULL;
+}
+
+/* http(method, url, body|null, contentType|null, credentials 0/1/2, cb) */
+static JSValue w_http(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    jsx_t *x = X(ctx);
+    if (argc < 6 || !JS_IsFunction(ctx, argv[5])) return JS_ThrowTypeError(ctx, "http: noto'g'ri argumentlar");
+    int slot = -1;
+    for (int i = 0; i < MAX_REQS; i++)
+        if (!x->reqs[i]) { slot = i; break; }
+    if (slot < 0) return JS_ThrowRangeError(ctx, "tarmoq so'rovlari juda ko'p");
+    char *m = arg_str(ctx, argc, argv, 0), *u = arg_str(ctx, argc, argv, 1), *ct = arg_str(ctx, argc, argv, 3);
+    size_t blen = 0;
+    const char *bs = JS_IsNull(argv[2]) || JS_IsUndefined(argv[2]) ? NULL : JS_ToCStringLen(ctx, &blen, argv[2]);
+    int cred = 1;
+    JS_ToInt32(ctx, &cred, argv[4]);
+    jreq_t *r = calloc(1, sizeof(*r));
+    JSValue ret = JS_UNDEFINED;
+    const char *page = x->host.page_url ? x->host.page_url() : x->d->base;
+    char abs_[2048];
+    if (u) url_resolve(page, u, abs_, sizeof(abs_));
+    if (!r || !m || !u) { ret = JS_ThrowOutOfMemory(ctx); goto out; }
+    if (strncmp(abs_, "http://", 7) && strncmp(abs_, "https://", 8)) { ret = JS_ThrowTypeError(ctx, "faqat http(s) manzillar"); goto out; }
+    size_t ml = strlen(m);
+    if (!ml || ml >= sizeof(r->method)) { ret = JS_ThrowTypeError(ctx, "noto'g'ri metod"); goto out; }
+    for (size_t i = 0; i < ml; i++) {
+        char c = m[i];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+        if (c < 'A' || c > 'Z') { ret = JS_ThrowTypeError(ctx, "noto'g'ri metod"); goto out; }
+        r->method[i] = c;
+    }
+    if (blen > REQ_MAX_BODY) { ret = JS_ThrowRangeError(ctx, "so'rov tanasi juda katta"); goto out; }
+    origin_of(page, r->origin, sizeof(r->origin));
+    char to[256];
+    origin_of(abs_, to, sizeof(to));
+    r->cross = strcmp(to, r->origin) != 0;
+    if (r->cross && strcmp(r->method, "GET") && strcmp(r->method, "POST") && strcmp(r->method, "HEAD")) {
+        ret = JS_ThrowTypeError(ctx, "CORS: bu metod boshqa saytga yuborilmaydi");
+        goto out;
+    }
+    r->cred = r->cross && cred == 2;
+    r->cookies = cred == 2 || (cred == 1 && !r->cross);
+    if (!strncmp(page, "https://", 8) && !strncmp(abs_, "http://", 7)) { /* aralash tarkib */
+        ret = JS_ThrowTypeError(ctx, "HTTPS sahifadan HTTP so'rov taqiqlangan");
+        goto out;
+    }
+    r->url = strdup(abs_);
+    if (bs) {
+        r->body = malloc(blen + 1);
+        if (r->body) { memcpy(r->body, bs, blen); r->body[blen] = 0; }
+        r->blen = blen;
+    }
+    if (ct && !strpbrk(ct, "\r\n")) snprintf(r->ctype, sizeof(r->ctype), "%s", ct);
+    if (!r->url || (bs && !r->body)) { ret = JS_ThrowOutOfMemory(ctx); goto out; }
+    r->refs = 2;
+    pthread_t th;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &at, req_worker, r) != 0) {
+        pthread_attr_destroy(&at);
+        r->refs = 1;
+        ret = JS_ThrowInternalError(ctx, "oqim yaratib bo'lmadi");
+        goto out;
+    }
+    pthread_attr_destroy(&at);
+    x->reqs[slot] = r;
+    x->req_cb[slot] = JS_DupValue(ctx, argv[5]);
+    r = NULL;
+out:
+    if (r) { free(r->url); free(r->body); free(r); }
+    free(m);
+    free(u);
+    free(ct);
+    if (bs) JS_FreeCString(ctx, bs);
+    return ret;
+}
+
+/* Tugagan so'rovlar uchun cb(status, matn, manzil, content-type, xato). 1 — biror narsa bajarildi. */
+static int req_poll(jsx_t *x) {
+    int any = 0;
+    for (int i = 0; i < MAX_REQS; i++) {
+        jreq_t *r = x->reqs[i];
+        if (!r) continue;
+        pthread_mutex_lock(&rq_mu);
+        int done = r->done;
+        pthread_mutex_unlock(&rq_mu);
+        if (!done) continue;
+        JSValue cb = x->req_cb[i];
+        x->reqs[i] = NULL;
+        x->req_cb[i] = JS_UNDEFINED;
+        JSValue a[5];
+        a[0] = JS_NewInt32(x->ctx, r->status);
+        a[1] = JS_NewStringLen(x->ctx, r->resp ? (const char *)r->resp : "", r->resp ? r->rlen : 0);
+        a[2] = JS_NewString(x->ctx, r->info.final_url[0] ? r->info.final_url : r->url);
+        a[3] = JS_NewString(x->ctx, r->info.content_type);
+        a[4] = JS_NewString(x->ctx, r->err);
+        req_unref(r);
+        begin(x, EVENT_BUDGET);
+        JSValue res = JS_Call(x->ctx, cb, JS_UNDEFINED, 5, (JSValueConst *)a);
+        if (JS_IsException(res)) report_exc(x);
+        JS_FreeValue(x->ctx, res);
+        for (int k = 0; k < 5; k++) JS_FreeValue(x->ctx, a[k]);
+        JS_FreeValue(x->ctx, cb);
+        run_jobs(x);
+        any = 1;
+    }
+    return any;
+}
+
+static JSValue w_cookie(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    jsx_t *x = X(ctx);
+    const char *page = x->host.page_url ? x->host.page_url() : x->d->base;
+    if (argc > 0) {
+        char *s = arg_str(ctx, argc, argv, 0);
+        if (s) cookie_set(page, s, 1);
+        free(s);
+        return JS_UNDEFINED;
+    }
+    char buf[4096];
+    cookie_get(page, buf, sizeof(buf), 1);
+    return JS_NewString(ctx, buf);
+}
+
+static JSValue w_resolve(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    char *ref = arg_str(ctx, argc, argv, 0), *base = arg_str(ctx, argc, argv, 1);
+    jsx_t *x = X(ctx);
+    char out[2048];
+    url_resolve(base ? base : (x->host.page_url ? x->host.page_url() : x->d->base), ref ? ref : "", out, sizeof(out));
+    free(ref);
+    free(base);
+    return JS_NewString(ctx, out);
+}
+
 static const JSCFunctionListEntry dom_funcs[] = {
     JS_CFUNC_DEF("type", 1, n_type),
     JS_CFUNC_DEF("tag", 1, n_tag),
@@ -444,6 +662,9 @@ static const JSCFunctionListEntry dom_funcs[] = {
     JS_CFUNC_DEF("now", 0, w_now),
     JS_CFUNC_DEF("setTimer", 3, w_set_timer),
     JS_CFUNC_DEF("clearTimer", 1, w_clear_timer),
+    JS_CFUNC_DEF("http", 6, w_http),
+    JS_CFUNC_DEF("cookie", 1, w_cookie),
+    JS_CFUNC_DEF("resolve", 2, w_resolve),
 };
 
 /* ---------- Prelyudiya: brauzer API'si JavaScript'da (C funksiyalar ustida) ---------- */
@@ -574,7 +795,7 @@ static const char prelude[] =
 "const head=D.create('span');def(document,'head',()=>head);\n"
 "def(document,'title',function(){return D.title()},function(v){D.title(String(v))});\n"
 "def(document,'URL',function(){return D.url()}); def(document,'readyState',()=>g.__ready?'complete':'loading');\n"
-"def(document,'cookie',()=>'',()=>{});\n"
+"def(document,'cookie',()=>D.cookie(),v=>D.cookie(String(v)));\n"
 "def(document,'nodeName',()=>'#document');\n"
 "function parseURL(u){const m=/^([a-z][a-z0-9+.-]*:)\\/\\/([^\\/?#:]*)(:\\d+)?([^?#]*)(\\?[^#]*)?(#.*)?$/i.exec(u)||[];\n"
 " return {href:u,protocol:m[1]||'',hostname:m[2]||'',host:(m[2]||'')+(m[3]||''),port:(m[3]||'').slice(1),pathname:m[4]||'/',search:m[5]||'',hash:m[6]||'',\n"
@@ -598,6 +819,55 @@ static const char prelude[] =
 " history:{length:1,back(){},forward(){},go(){},pushState(){},replaceState(){},state:null},\n"
 " addEventListener:P.addEventListener,removeEventListener:P.removeEventListener,dispatchEvent:P.dispatchEvent});\n"
 "def(g,'innerWidth',()=>D.width()); def(g,'innerHeight',()=>Math.round(D.width()*1.8));\n"
+"const enc=s=>encodeURIComponent(s).replace(/%20/g,'+'), dec=s=>{try{return decodeURIComponent(s.replace(/\\+/g,' '))}catch(e){return s}};\n"
+"class URLSearchParams{constructor(i){this._l=[];if(i==null)return;if(typeof i==='object'){for(const [k,v] of (i._l||(Symbol.iterator in i?i:Object.entries(i))))this._l.push([String(k),String(v)]);return}\n"
+" i=String(i);if(i[0]==='?')i=i.slice(1);for(const p of i.split('&')){if(!p)continue;const e=p.indexOf('=');this._l.push(e<0?[dec(p),'']:[dec(p.slice(0,e)),dec(p.slice(e+1))])}}\n"
+" append(k,v){this._l.push([String(k),String(v)]);this._u&&this._u()} delete(k){this._l=this._l.filter(e=>e[0]!==k);this._u&&this._u()}\n"
+" get(k){const e=this._l.find(e=>e[0]===k);return e?e[1]:null} getAll(k){return this._l.filter(e=>e[0]===k).map(e=>e[1])} has(k){return this._l.some(e=>e[0]===k)}\n"
+" set(k,v){const i=this._l.findIndex(e=>e[0]===k);if(i<0)this._l.push([k,String(v)]);else{this._l[i][1]=String(v);this._l=this._l.filter((e,j)=>j<=i||e[0]!==k)}this._u&&this._u()}\n"
+" sort(){this._l.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0)} forEach(f,t){for(const [k,v] of this._l)f.call(t,v,k,this)}\n"
+" keys(){return this._l.map(e=>e[0])[Symbol.iterator]()} values(){return this._l.map(e=>e[1])[Symbol.iterator]()} entries(){return this._l.map(e=>[e[0],e[1]])[Symbol.iterator]()}\n"
+" [Symbol.iterator](){return this.entries()} get size(){return this._l.length} toString(){return this._l.map(e=>enc(e[0])+'='+enc(e[1])).join('&')}}\n"
+"class URL{constructor(u,b){const h=D.resolve(String(u),b===undefined?(/^[a-z][a-z0-9+.-]*:/i.test(String(u))?String(u):D.url()):String(b));\n"
+"  if(!/^[a-z][a-z0-9+.-]*:/i.test(h))throw new TypeError('Invalid URL: '+u);this._set(h)}\n"
+" _set(h){const p=parseURL(h);Object.assign(this,{protocol:p.protocol,hostname:p.hostname,port:p.port,pathname:p.pathname,hash:p.hash});this._s=p.search;\n"
+"  this.searchParams=new URLSearchParams(p.search);this.searchParams._u=()=>{const q=this.searchParams.toString();this._s=q?'?'+q:''}}\n"
+" get search(){return this._s} set search(v){v=String(v);this._s=v&&v[0]!=='?'?'?'+v:v;this.searchParams=new URLSearchParams(this._s)}\n"
+" get host(){return this.hostname+(this.port?':'+this.port:'')} get origin(){return this.protocol+'//'+this.host}\n"
+" get href(){return this.origin+this.pathname+this._s+this.hash} set href(v){this._set(D.resolve(String(v)))}\n"
+" toString(){return this.href} toJSON(){return this.href}}\n"
+"class Headers{constructor(h){this._m=new Map();if(h){const it=h instanceof Headers?h._m:(Symbol.iterator in Object(h)?h:Object.entries(h));for(const [k,v] of it)this._m.set(String(k).toLowerCase(),String(v))}}\n"
+" get(k){return this._m.get(String(k).toLowerCase())??null} has(k){return this._m.has(String(k).toLowerCase())} set(k,v){this._m.set(String(k).toLowerCase(),String(v))}\n"
+" append(k,v){k=String(k).toLowerCase();this._m.set(k,this._m.has(k)?this._m.get(k)+', '+v:String(v))} delete(k){this._m.delete(String(k).toLowerCase())}\n"
+" forEach(f,t){for(const [k,v] of this._m)f.call(t,v,k,this)} entries(){return this._m.entries()} keys(){return this._m.keys()} values(){return this._m.values()} [Symbol.iterator](){return this._m.entries()}}\n"
+"class Response{constructor(b,o){o=o||{};this._b=b==null?'':String(b);this.status=o.status??200;this.ok=this.status>=200&&this.status<300;this.statusText=o.statusText||'';\n"
+" this.headers=new Headers(o.headers);this.url=o.url||'';this.redirected=!!o.redirected;this.type='basic';this.bodyUsed=false}\n"
+" _use(){if(this.bodyUsed)return Promise.reject(new TypeError('body allaqachon o\\u2018qilgan'));this.bodyUsed=true;return Promise.resolve(this._b)}\n"
+" text(){return this._use()} json(){return this._use().then(JSON.parse)} clone(){return new Response(this._b,{status:this.status,statusText:this.statusText,headers:this.headers,url:this.url})}}\n"
+"const bodyOf=(b,h)=>{if(b==null)return [null,null];if(b instanceof URLSearchParams)return [String(b),'application/x-www-form-urlencoded;charset=UTF-8'];\n"
+" if(typeof b==='string')return [b,'text/plain;charset=UTF-8'];return [String(b),'text/plain;charset=UTF-8']};\n"
+"function fetch(input,init){init=init||{};return new Promise((res,rej)=>{const url=typeof input==='string'?input:(input&&input.url)||String(input);\n"
+" const h=new Headers(init.headers);const [b,ct]=bodyOf(init.body);const cred=init.credentials||'same-origin';\n"
+" try{D.http(String(init.method||'GET'),url,b,b==null?null:(h.get('content-type')||ct),cred==='include'?2:cred==='omit'?0:1,(st,text,fu,ctype,err)=>{\n"
+"  if(st<=0)rej(new TypeError('Failed to fetch'+(err?' ('+err+')':'')));else res(new Response(text,{status:st,url:fu,headers:{'content-type':ctype},redirected:fu!==D.resolve(url)}))})}catch(e){rej(e)}})}\n"
+"class XMLHttpRequest{constructor(){Object.assign(this,{readyState:0,status:0,statusText:'',responseText:'',response:'',responseType:'',responseURL:'',withCredentials:false,timeout:0,\n"
+"  onload:null,onerror:null,onreadystatechange:null,onloadend:null,onabort:null,ontimeout:null,onloadstart:null,onprogress:null});this._h=new Headers();this._l={};this._ct=''}\n"
+" open(m,u){this._m=String(m);this._u=String(u);this._ab=false;this.readyState=1;this._fire('readystatechange')}\n"
+" setRequestHeader(k,v){this._h.append(k,v)} overrideMimeType(){}\n"
+" getResponseHeader(k){return String(k).toLowerCase()==='content-type'&&this._ct?this._ct:null}\n"
+" getAllResponseHeaders(){return this._ct?'content-type: '+this._ct+'\\r\\n':''}\n"
+" addEventListener(t,f){(this._l[t]||(this._l[t]=[])).push(f)} removeEventListener(t,f){if(this._l[t])this._l[t]=this._l[t].filter(x=>x!==f)}\n"
+" _fire(t){const e={type:t,target:this,currentTarget:this,loaded:this.responseText.length,total:this.responseText.length};const f=this['on'+t];\n"
+"  if(typeof f==='function')invoke(this,f,e);for(const g of (this._l[t]||[]).slice())invoke(this,g,e)}\n"
+" abort(){if(this.readyState===0||this.readyState===4)return;this._ab=true;this.readyState=4;this._fire('readystatechange');this._fire('abort');this._fire('loadend');this.readyState=0}\n"
+" send(body){if(this.readyState!==1)throw new Error('InvalidStateError');const [b,ct]=bodyOf(body);this._fire('loadstart');\n"
+"  try{D.http(this._m,this._u,b,b==null?null:(this._h.get('content-type')||ct),this.withCredentials?2:1,(st,text,fu,ctype,err)=>{if(this._ab)return;\n"
+"   if(st<=0){this.readyState=4;this.status=0;this._fire('readystatechange');this._fire('error');this._fire('loadend');return}\n"
+"   this.status=st;this.statusText=st===200?'OK':'';this.responseURL=fu;this._ct=ctype;this.responseText=text;\n"
+"   if(this.responseType==='json'){try{this.response=JSON.parse(text)}catch(e){this.response=null}}else this.response=text;\n"
+"   this.readyState=2;this._fire('readystatechange');this.readyState=3;this._fire('readystatechange');this.readyState=4;this._fire('readystatechange');this._fire('load');this._fire('loadend')})}catch(e){report(e);D.setTimer(()=>{this.readyState=4;this._fire('readystatechange');this._fire('error');this._fire('loadend')},0,false)}}}\n"
+"Object.assign(XMLHttpRequest,{UNSENT:0,OPENED:1,HEADERS_RECEIVED:2,LOADING:3,DONE:4});\n"
+"Object.assign(g,{URL,URLSearchParams,Headers,Response,fetch,XMLHttpRequest});\n"
 "g.__dispatch=(n,t)=>fire(n||g,new Event(t,{bubbles:t!=='load'&&t!=='focus'&&t!=='blur'}));\n"
 "g.__runTimer=f=>{if(typeof f==='function')f();else (0,eval)(f)};\n"
 "g.__report=report;\n"
@@ -651,6 +921,11 @@ static void js_teardown(hdoc_t *d) {
     if (!x) return;
     for (int i = 0; i < x->ntimers; i++) JS_FreeValue(x->ctx, x->timers[i].fn);
     free(x->timers);
+    for (int i = 0; i < MAX_REQS; i++) /* tugamagan so'rovlar: oqim o'zi ozod qiladi */
+        if (x->reqs[i]) {
+            req_unref(x->reqs[i]);
+            JS_FreeValue(x->ctx, x->req_cb[i]);
+        }
     JS_FreeValue(x->ctx, x->dispatch);
     JS_FreeValue(x->ctx, x->run_timer);
     if (d->dom)
@@ -679,6 +954,7 @@ int bjs_start(hdoc_t *d, const bjs_host_t *host) {
     x->d = d;
     x->host = *host;
     x->dispatch = x->run_timer = JS_UNDEFINED;
+    for (int i = 0; i < MAX_REQS; i++) x->req_cb[i] = JS_UNDEFINED;
     x->rt = JS_NewRuntime();
     if (!x->rt) { free(x); return -1; }
     JS_SetMemoryLimit(x->rt, JS_MEM_LIMIT);
@@ -761,7 +1037,9 @@ double bjs_next_timer(hdoc_t *d) {
 
 int bjs_tick(hdoc_t *d) {
     jsx_t *x = d ? d->js : NULL;
-    if (!x || !x->ntimers) return 0;
+    if (!x) return 0;
+    int net = req_poll(x);
+    if (!x->ntimers) return net;
     double now = mono();
     /* hozir vaqti kelganlar (bajarilayotganda qo'shilganlari keyingi safar) */
     int ids[64], n = 0;
@@ -781,5 +1059,5 @@ int bjs_tick(hdoc_t *d) {
         JS_FreeValue(x->ctx, fn);
         run_jobs(x);
     }
-    return n > 0;
+    return n > 0 || net;
 }

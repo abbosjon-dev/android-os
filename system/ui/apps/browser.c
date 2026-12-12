@@ -12,6 +12,7 @@
 #include <strings.h>
 #include <time.h>
 
+#include "../cookies.h"
 #include "../html.h"
 #include "../image.h"
 #include "../net.h"
@@ -181,7 +182,10 @@ static void *img_worker(void *arg) {
         int st = -1, w = 0, h = 0, ow = 0, oh = 0;
         uint32_t *px = NULL;
         if (!strncmp(url, "http://", 7) || !strncmp(url, "https://", 8))
-            st = http_fetch(url, &data, &len, 3u << 20, 15000, err, sizeof(err), NULL);
+        {
+            http_req_t irq = { .accept = "image/*,*/*;q=0.5", .cookies = 1 };
+            st = http_request(url, &irq, &data, &len, 3u << 20, 15000, err, sizeof(err), NULL);
+        }
         if (st == 200 && data) px = image_decode(data, len, maxw, 2000000, &w, &h, &ow, &oh);
         free(data);
 
@@ -231,7 +235,7 @@ static void *page_worker(void *arg) {
     size_t len = 0;
     char err[128] = "";
     http_info_t info;
-    http_req_t rq = { .accept = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5" };
+    http_req_t rq = { .accept = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", .cookies = 1 };
     if (post) { rq.method = "POST"; rq.body = post; rq.body_len = strlen(post); }
     int st = http_request(url, &rq, &data, &len, MAX_PAGE, 20000, err, sizeof(err), &info);
     hdoc_t *d = NULL;
@@ -260,7 +264,8 @@ static void *page_worker(void *arg) {
         unsigned char *css = NULL;
         size_t cl = 0;
         char cerr[96];
-        if (http_fetch(d->css_urls[i], &css, &cl, 1u << 20, 8000, cerr, sizeof(cerr), NULL) > 0 && css)
+        http_req_t crq = { .accept = "text/css,*/*;q=0.1", .cookies = 1 };
+        if (http_request(d->css_urls[i], &crq, &css, &cl, 1u << 20, 8000, cerr, sizeof(cerr), NULL) > 0 && css)
             html_add_css(d, (const char *)css, (int)cl);
         free(css);
     }
@@ -276,7 +281,8 @@ static void *page_worker(void *arg) {
         unsigned char *js = NULL;
         size_t jl = 0;
         char jerr[96];
-        if (http_fetch(sc_->src, &js, &jl, 4u << 20, 10000, jerr, sizeof(jerr), NULL) == 200 && js) {
+        http_req_t jrq = { .cookies = 1 };
+        if (http_request(sc_->src, &jrq, &js, &jl, 4u << 20, 10000, jerr, sizeof(jerr), NULL) == 200 && js) {
             sc_->code = malloc(jl + 1);
             if (sc_->code) { memcpy(sc_->code, js, jl); sc_->code[jl] = 0; js_total += jl; }
         }
@@ -426,7 +432,8 @@ static int js_width(void) {
     int w = lay_w > 0 ? lay_w : last_pr.w - 2 * margin();
     return (int)(w / (DP(1) * html_zoom * 1.0f) + 0.5f);
 }
-static const bjs_host_t js_host = { js_navigate, js_alert, js_field_get, js_field_set, js_width };
+static const char *js_page_url(void) { return doc_url; }
+static const bjs_host_t js_host = { js_navigate, js_alert, js_field_get, js_field_set, js_width, js_page_url };
 
 static void init_field(int i) {
     memset(&flds[i], 0, sizeof(flds[i])); /* te_init eski ls/le ni qayta ishlatadi */
@@ -836,6 +843,7 @@ static rect_t shortcut_rect(rect_t pr, int i) {
 }
 
 static rect_t engine_rect(rect_t pr) { return rect_make(pr.x + DP(120), pr.y + DP(580), pr.w - DP(240), DP(72)); }
+static rect_t clear_rect(rect_t pr) { return rect_make(pr.x + DP(120), pr.y + DP(672), pr.w - DP(240), DP(72)); }
 
 static void draw_home(surface_t *s, rect_t pr) {
     gfx_fill_rect(s, pr, theme.bg);
@@ -851,6 +859,14 @@ static void draw_home(surface_t *s, rect_t pr) {
     rect_t er = engine_rect(pr);
     gfx_fill_rrect(s, er, er.h / 2, ui_pressed(er) ? theme.surface2 : theme.surface);
     text_draw_in(s, FONT_MEDIUM, DP(24), er, ALIGN_CENTER, theme.accent, eng);
+    int nck = cookie_count();
+    if (nck > 0) {
+        char ct[96];
+        snprintf(ct, sizeof(ct), "Cookie'larni tozalash (%d)", nck);
+        rect_t cr = clear_rect(pr);
+        gfx_fill_rrect(s, cr, cr.h / 2, ui_pressed(cr) ? theme.surface2 : theme.surface);
+        text_draw_in(s, FONT_MEDIUM, DP(24), cr, ALIGN_CENTER, theme.danger, ct);
+    }
     for (int i = 0; i < NSHORT; i++) {
         rect_t r = shortcut_rect(pr, i);
         app_t a = { .c1 = shortcuts[i].c1, .c2 = shortcuts[i].c2, .icon_text = shortcuts[i].letter };
@@ -1179,6 +1195,10 @@ static void event(const event_t *ev, rect_t c) {
         for (int i = 0; i < NSHORT; i++)
             if (ui_tapped(ev, shortcut_rect(pr, i))) { navigate(shortcuts[i].url, NULL); return; }
         if (ui_tapped(ev, engine_rect(pr))) ui_set_pref("browser_search", (engine() + 1) % NENGINES);
+        else if (cookie_count() > 0 && ui_tapped(ev, clear_rect(pr))) {
+            cookie_clear();
+            notify_post("Brauzer", "Cookie'lar oʻchirildi");
+        }
         return;
     }
     scroll_event(&sc, ev, pr);
@@ -1258,6 +1278,9 @@ static void open_app(void) {
     if (!inited) {
         inited = 1;
         te_init(&addr, addr_buf, sizeof(addr_buf), 0);
+        char ck[512];
+        app_data_path("browser", ck, sizeof(ck), "cookies.txt");
+        cookie_init(ck);
         addr.size = DP(26);
         snprintf(doc_url, sizeof(doc_url), "%s", HOME_URL);
         nhist = 1;

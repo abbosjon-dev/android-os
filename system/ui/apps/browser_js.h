@@ -16,6 +16,7 @@ typedef struct {
     const char *(*field_get)(int field);      /* joriy matn (NULL — hali maydon yo'q) */
     void (*field_set)(int field, const char *v);
     int (*view_width)(void);                  /* window.innerWidth (CSS px) */
+    const char *(*page_url)(void);            /* sahifa manzili (cookie va so'rovlar manbasi) */
 } bjs_host_t;
 
 /* Hujjat skriptlarini ishga tushiradi (DOM quriladi). 0 — muvaffaqiyat; skript yo'q bo'lsa hech narsa qilmaydi. */

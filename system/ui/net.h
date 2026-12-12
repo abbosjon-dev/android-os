@@ -52,6 +52,8 @@ typedef struct {
     char cipher[64];
     char final_url[2048]; /* oxirgi (yo'naltirishdan keyingi) manzil */
     char content_type[96];
+    char acao[160];       /* Access-Control-Allow-Origin (JavaScript so'rovlari uchun) */
+    int acac;             /* Access-Control-Allow-Credentials: true */
 } http_info_t;
 
 /* Qo'shimcha so'rov parametrlari (NULL — oddiy GET). */
@@ -61,6 +63,8 @@ typedef struct {
     size_t body_len;
     const char *content_type;  /* standart: application/x-www-form-urlencoded */
     const char *accept;
+    int cookies;               /* brauzer cookie omborini ishlatish (cookies.h) */
+    const char *origin;        /* Origin sarlavhasi (JavaScript so'rovi) yoki NULL */
 } http_req_t;
 
 int http_request(const char *url, const http_req_t *rq, unsigned char **out, size_t *out_len, size_t max_len,
