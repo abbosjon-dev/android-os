@@ -38,6 +38,14 @@ MBED_LIBS = $(1)/library/libmbedtls.a $(1)/library/libmbedx509.a $(1)/library/li
 MBEDTLS_TA := $(call MBED_LIBS,$(MBEDTLS_T))
 MBEDTLS_HA := $(call MBED_LIBS,$(MBEDTLS_H))
 TCFLAGS := $(CFLAGS) -I$(MBEDTLS_T)/include
+# QuickJS — brauzerdagi JavaScript dvigateli (manba yuklab olinadi, xeshi tekshiriladi)
+QJS_VER   := 2025-04-26
+QJS_DIR   := work/quickjs-$(QJS_VER)
+QJS_FILES := quickjs libregexp libunicode cutils dtoa
+QJS_CFLAGS = -O2 -g0 -w -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION=\"$(QJS_VER)\"
+QJS_TA    := $(OUT)/obj/quickjs/libquickjs.a
+QJS_HA    := out/host/quickjs/libquickjs.a
+TCFLAGS   += -I$(QJS_DIR)
 LIBS    := -lm -lpthread
 
 # Kutubxona (SDK): grafika, matn, kiritish, tarmoq, IPC ish sikli, sandbox, paket formati
@@ -69,8 +77,25 @@ $(MBEDTLS_HA) &: scripts/build-mbedtls.sh
 	NUR_ARCH=x86_64 MBEDTLS_VER=$(MBEDTLS_VER) scripts/build-mbedtls.sh
 endif
 
+# --- QuickJS ---
+$(QJS_DIR)/quickjs.h: scripts/fetch-quickjs.sh
+	QJS_VER=$(QJS_VER) scripts/fetch-quickjs.sh
+	@touch $@
+define qjs_lib
+	@mkdir -p $(dir $@)
+	for f in $(QJS_FILES); do $(1) $(QJS_CFLAGS) -c -o $(dir $@)$$f.o $(QJS_DIR)/$$f.c || exit 1; done
+	rm -f $@
+	$(2) rcs $@ $(addprefix $(dir $@),$(addsuffix .o,$(QJS_FILES)))
+endef
+$(QJS_TA): $(QJS_DIR)/quickjs.h
+	$(call qjs_lib,$(TCC),$(TAR))
+ifneq ($(QJS_TA),$(QJS_HA))
+$(QJS_HA): $(QJS_DIR)/quickjs.h
+	$(call qjs_lib,$(CC_HOST),ar)
+endif
+
 # --- Obyekt fayllar va libnur.a ---
-$(OUT)/obj/%.o: %.c $(HDRS) | $(MBEDTLS_TA)
+$(OUT)/obj/%.o: %.c $(HDRS) | $(MBEDTLS_TA) $(QJS_DIR)/quickjs.h
 	@mkdir -p $(dir $@)
 	$(TCC) $(TCFLAGS) -c -o $@ $<
 
@@ -101,10 +126,10 @@ $(OUT)/target/wifid: system/netd/wifid.c system/netd/nl80211.c system/netd/wpa.c
 	$(TCC) $(TCFLAGS) -static -o $@ $(filter %.c,$^) $(MBEDTLS_TA)
 	$(TSTRIP) $@
 
-$(OUT)/target/shell: $(call obj,system/ui/main.c $(SHELL_SRC) $(APPS_SRC)) $(LIBNUR)
+$(OUT)/target/shell: $(call obj,system/ui/main.c $(SHELL_SRC) $(APPS_SRC)) $(LIBNUR) $(QJS_TA)
 	$(static_bin)
 
-$(OUT)/target/apphost: $(call obj,system/ui/apphost.c $(APPS_SRC)) $(LIBNUR)
+$(OUT)/target/apphost: $(call obj,system/ui/apphost.c $(APPS_SRC)) $(LIBNUR) $(QJS_TA)
 	$(static_bin)
 
 $(OUT)/target/pkg: $(call obj,system/pkg/pkg.c) $(LIBNUR)
@@ -188,9 +213,9 @@ screenshot: all
 
 # --- Kompyuterda UI tekshiruvi (ekransiz, ASan bilan) ---
 host: out/host/shell
-out/host/shell: system/ui/main.c $(SHELL_SRC) $(CORE_SRC) $(APPS_SRC) $(HDRS) | $(MBEDTLS_HA)
+out/host/shell: system/ui/main.c $(SHELL_SRC) $(CORE_SRC) $(APPS_SRC) $(HDRS) $(QJS_HA) | $(MBEDTLS_HA)
 	@mkdir -p $(dir $@)
-	$(CC_HOST) $(CFLAGS) -I$(MBEDTLS_H)/include -fsanitize=address,undefined -o $@ system/ui/main.c $(SHELL_SRC) $(CORE_SRC) $(APPS_SRC) $(MBEDTLS_HA) $(LIBS)
+	$(CC_HOST) $(CFLAGS) -I$(MBEDTLS_H)/include -I$(QJS_DIR) -fsanitize=address,undefined -o $@ system/ui/main.c $(SHELL_SRC) $(CORE_SRC) $(APPS_SRC) $(QJS_HA) $(MBEDTLS_HA) $(LIBS)
 
 snapshots: out/host/shell
 	tools/snapshots.sh

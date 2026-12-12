@@ -7,26 +7,12 @@
 #include <string.h>
 #include <strings.h>
 
+#include "dom.h"
+#include "html_int.h"
 #include "net.h"
 #include "ui.h"
 
-#define MAX_OPS   400000
-#define MAX_BOXES 200000
-
-enum { OP_TEXT, OP_OPEN, OP_CLOSE };
-enum { F_HIDDEN = 1, F_CENTER = 2 };
-
-/* ---------- Teglar ---------- */
-enum {
-    T_OTHER, T_A, T_B, T_STRONG, T_I, T_EM, T_U, T_P, T_DIV, T_BR, T_HR, T_H1, T_H2, T_H3, T_H4, T_H5, T_H6,
-    T_UL, T_OL, T_LI, T_DL, T_DT, T_DD, T_PRE, T_CODE, T_KBD, T_SAMP, T_TT, T_BLOCKQUOTE, T_TABLE, T_TR, T_TD,
-    T_TH, T_CAPTION, T_IMG, T_INPUT, T_TEXTAREA, T_BUTTON, T_FORM, T_SMALL, T_SUP, T_SUB, T_CENTER, T_SECTION,
-    T_ARTICLE, T_HEADER, T_FOOTER, T_NAV, T_MAIN, T_ASIDE, T_FIGURE, T_FIGCAPTION, T_ADDRESS, T_DETAILS,
-    T_SUMMARY, T_FIELDSET, T_LEGEND, T_BODY, T_HTML, T_TBODY, T_THEAD, T_TFOOT, T_MARK, T_LABEL, T_SPAN,
-    T_COUNT
-};
-
-static const char *const tag_names[T_COUNT] = {
+const char *const tag_names[T_COUNT] = {
     "", "a", "b", "strong", "i", "em", "u", "p", "div", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6",
     "ul", "ol", "li", "dl", "dt", "dd", "pre", "code", "kbd", "samp", "tt", "blockquote", "table", "tr", "td",
     "th", "caption", "img", "input", "textarea", "button", "form", "small", "sup", "sub", "center", "section",
@@ -53,16 +39,8 @@ static int lookup_tag(const char *name, int n) {
 }
 
 /* ---------- Dinamik massivlar ---------- */
-#define GROW(arr, n, cap)                                                        \
-    do {                                                                         \
-        if ((n) >= (cap)) {                                                      \
-            int nc_ = (cap) ? (cap) * 2 : 64;                                    \
-            void *np_ = realloc((arr), sizeof(*(arr)) * (size_t)nc_);            \
-            if (!np_) abort();                                                   \
-            (arr) = np_;                                                         \
-            (cap) = nc_;                                                         \
-        }                                                                        \
-    } while (0)
+int html_is_block(int t) { return is_block(t); }
+int html_lookup_tag(const char *name, int n) { return lookup_tag(name, n); }
 
 static int pool_add(hdoc_t *d, const char *s, int n) {
     while (d->plen + n + 1 > d->pcap) {
@@ -80,8 +58,19 @@ static int pool_add(hdoc_t *d, const char *s, int n) {
 static void op(hdoc_t *d, int kind, int tag, int a, int b, int c) {
     if (d->nops >= MAX_OPS) return;
     GROW(d->ops, d->nops, d->cops);
-    d->ops[d->nops++] = (hop_t){ kind, tag, a, b, c, -1, -1, -1 };
+    d->ops[d->nops++] = (hop_t){ kind, tag, a, b, c, -1, -1, -1, -1 };
 }
+
+int html_pool_add(hdoc_t *d, const char *s, int n) { return pool_add(d, s, n); }
+void html_op(hdoc_t *d, int kind, int tag, int a, int b, int c) { op(d, kind, tag, a, b, c); }
+
+int html_add_inline(hdoc_t *d, const css_decl_t *dc) {
+    GROW(d->inl, d->ninl, d->cinl);
+    d->inl[d->ninl] = *dc;
+    return d->ninl++;
+}
+
+int html_js_enabled = 1;
 
 /* ---------- Belgilar (entity) ---------- */
 static int put_utf8(char *o, unsigned cp) {
@@ -280,6 +269,12 @@ static void emit_text(hdoc_t *d, const char *s, int n) {
     free(tmp);
 }
 
+static int blank_text(const char *t, int n) {
+    for (int i = 0; i < n; i++)
+        if (!isspace((unsigned char)t[i])) return 0;
+    return 1;
+}
+
 static int cur_form = -1;
 
 static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na) {
@@ -366,6 +361,11 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
     const attr_t *id = attr_find(at, na, "id"), *cl = attr_find(at, na, "class"), *st = attr_find(at, na, "style");
     if (id && id->vl) o->id = pool_add(d, id->val, id->vl);
     if (cl && cl->vl) o->cls = pool_add(d, cl->val, cl->vl);
+    const attr_t *oc = attr_find(at, na, "onclick");
+    if (oc && oc->vl) {
+        char *code = attr_dup(oc);
+        if (code) { o->js = pool_add(d, code, (int)strlen(code)); free(code); }
+    }
     if (st && st->vl) {
         css_decl_t dc;
         memset(&dc, 0, sizeof(dc));
@@ -443,13 +443,42 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
             p = ge ? ge + 1 : end;
             continue;
         }
-        /* Ichidagi matni ko'rsatilmaydigan teglar */
+        if (!closing && !strcmp(name, "script")) {
+            attr_t sa[24];
+            int ns = parse_attrs(ne, tag_end, sa, 24);
+            const char *e = find_ci(p, end, "</script");
+            const attr_t *ty = attr_find(sa, ns, "type"), *src = attr_find(sa, ns, "src");
+            int js = !ty || !ty->vl || find_ci(ty->val, ty->val + ty->vl, "javascript") || find_ci(ty->val, ty->val + ty->vl, "ecmascript");
+            if (js && d->nscripts < 32) {
+                hscript_t sc = { 0 };
+                if (src && src->vl) {
+                    add_link(d, src->val, src->vl);
+                    sc.src = d->links[--d->nlinks];
+                } else {
+                    int n = (int)((e ? e : end) - p);
+                    if (n > 0 && n <= (1 << 20) && !blank_text(p, n)) {
+                        sc.code = malloc((size_t)n + 1);
+                        memcpy(sc.code, p, (size_t)n);
+                        sc.code[n] = 0;
+                    }
+                }
+                if (sc.src || sc.code) {
+                    GROW(d->scripts, d->nscripts, d->cscripts);
+                    d->scripts[d->nscripts++] = sc;
+                }
+            }
+            if (!e) { p = end; continue; }
+            const char *ge = memchr(e, '>', (size_t)(end - e));
+            p = ge ? ge + 1 : end;
+            continue;
+        }
+        /* Ichidagi matni ko'rsatilmaydigan teglar (<noscript> — JavaScript yoqilgan bo'lsa) */
         static const char *const skip[] = { "script", "style", "template", "svg", "math", "iframe", "select",
-                                            "object", "canvas", "audio", "noembed", "head-x" };
+                                            "object", "canvas", "audio", "noembed", "noscript" };
         int skipped = 0;
         if (!closing)
             for (size_t k = 0; k < sizeof(skip) / sizeof(skip[0]); k++)
-                if (!strcmp(name, skip[k])) {
+                if (!strcmp(name, skip[k]) && (html_js_enabled || strcmp(name, "noscript"))) {
                     char close[24];
                     snprintf(close, sizeof(close), "</%s", name);
                     const char *e = find_ci(p, end, close);
@@ -553,6 +582,10 @@ hdoc_t *html_plain(const char *text, int len, const char *url) {
 
 void html_free(hdoc_t *d) {
     if (!d) return;
+    if (d->js_free) d->js_free(d);   /* JavaScript holati DOM tugunlariga bog'langan — avval */
+    dom_free(d);
+    for (int i = 0; i < d->nscripts; i++) { free(d->scripts[i].src); free(d->scripts[i].code); }
+    free(d->scripts);
     for (int i = 0; i < d->nlinks; i++) free(d->links[i]);
     for (int i = 0; i < d->nimgs; i++) free(d->imgs[i].url);
     for (int i = 0; i < d->nforms; i++) free(d->forms[i].action);
@@ -599,6 +632,7 @@ typedef struct {
     int fitem;              /* flex element: reja indeksi + 1, -1 — rejadan tashqari, 0 — emas */
     int fwr;                /* flex element yopilganda L->width ga qaytariladi */
     int anon;               /* flex ichidagi matn uchun yasalgan "anonim" element */
+    int op;                 /* elementning OP_OPEN indeksi (-1 — yo'q): quti → DOM tugun */
 } st_t;
 
 /* Flexbox rejasi: konteyner ochilganda bevosita bolalar oldindan o'lchanadi va har biriga
@@ -637,6 +671,7 @@ static hbox_t *add_box(lay_t *L, int kind) {
     b->link = -1;
     b->field = -1;
     b->img = -1;
+    b->op = top(L)->op;
     return b;
 }
 
@@ -807,7 +842,7 @@ static void layout_text(lay_t *L, const char *t, int n) {
 
 static void place_img(lay_t *L, int idx, int alt_off) {
     st_t *s = top(L);
-    if (s->hidden) return;
+    if (s->hidden || idx < 0 || idx >= L->d->nimgs) return; /* JavaScript yaratgan src siz rasm */
     hdoc_t *d = L->d;
     himg_t *im = &d->imgs[idx];
     int w = 0, h = 0;
@@ -847,7 +882,7 @@ static void place_img(lay_t *L, int idx, int alt_off) {
 
 static void place_field(lay_t *L, int fi) {
     st_t *s = top(L);
-    if (s->hidden) return;
+    if (s->hidden || fi < 0 || fi >= L->d->nfields) return;
     hfield_t *f = &L->d->fields[fi];
     int avail = L->width - L->lx;
     int w, h = CSS(36);
@@ -949,11 +984,6 @@ static void close_top(lay_t *L);
 /* ---------- Flexbox ---------- */
 static int is_void_tag(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT; }
 
-static int blank_text(const char *t, int n) {
-    for (int i = 0; i < n; i++)
-        if (!isspace((unsigned char)t[i])) return 0;
-    return 1;
-}
 
 /* ops[i, end) dagi mazmunning tabiiy (bir qatorli) va eng kichik (eng uzun so'z) kengligi. */
 static void flex_measure(lay_t *L, int i, int end, int size0, const css_decl_t *root, int *nat, int *mn) {
@@ -1417,6 +1447,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
     st_t *s = top(L);
     s->id = o->id;
     s->cls = o->cls;
+    s->op = (int)(o - L->d->ops);
     if (o->b & F_HIDDEN) s->hidden = 1;
     if (o->b & F_CENTER) s->center = 1;
     switch (t) {
@@ -1591,7 +1622,7 @@ void html_layout(hdoc_t *d, int width) {
     L.width = width;
     d->bg = 0;
     st_t *s = &L.st[0];
-    s->id = s->cls = s->bg_box = s->mb = -1;
+    s->id = s->cls = s->bg_box = s->mb = s->op = -1;
     s->font = FONT_REGULAR;
     s->size = html_base_size();
     s->color = theme.text;

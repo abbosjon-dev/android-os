@@ -30,6 +30,7 @@ typedef struct {
     uint32_t bcolor;
     uint8_t bw[4];     /* yuqori, o'ng, past, chap (piksel) */
     int radius;
+    int op;            /* qutini yaratgan eng ichki elementning ops indeksi (-1 — yo'q); DOM tugunini topish uchun */
 } hbox_t;
 
 typedef struct {
@@ -55,9 +56,15 @@ typedef struct {
 typedef struct {
     int kind, tag, a, b, c;  /* ichki: teglar va matn ro'yxati */
     int id, cls, sty;        /* OP_OPEN: id / class (pool ofseti) va style="" (doc->inl indeksi), yo'q — -1 */
+    int js;                  /* OP_OPEN: onclick="" kodi (pool ofseti), yo'q — -1 */
 } hop_t;
 
 typedef struct {
+    char *src;               /* tashqi skript manzili (brauzer yuklab code ga yozadi) yoki NULL */
+    char *code;
+} hscript_t;
+
+typedef struct hdoc_s {
     /* html_parse natijasi */
     char *pool;
     int plen, pcap, plen0;   /* plen0 — tahlildan keyingi uzunlik (joylashuv shundan keyin yozadi) */
@@ -82,6 +89,12 @@ typedef struct {
     uint32_t bg;             /* body/html foni (alfa 0 — yo'q) */
     char title[160];
     char base[2048];
+    /* JavaScript: <script> lar hujjat tartibida; DOM daraxti va dvigatel holati (brauzer boshqaradi) */
+    hscript_t *scripts;
+    int nscripts, cscripts;
+    struct dom *dom;
+    void *js;
+    void (*js_free)(struct hdoc_s *d);
     /* html_layout natijasi */
     hbox_t *box;
     int nbox, cbox;
@@ -100,5 +113,7 @@ const char *html_text(const hdoc_t *d, const hbox_t *b);
 /* Matn qutisi uchun asosiy o'lcham (CSS 16px ga mos). */
 int html_base_size(void);
 extern float html_zoom; /* sahifa masshtabi (chimdish), 1.0 = asl */
+/* JavaScript yoqilgan: <noscript> ichidagi matn ko'rsatilmaydi (standart: 1). */
+extern int html_js_enabled;
 
 #endif

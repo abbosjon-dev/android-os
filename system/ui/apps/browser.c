@@ -19,6 +19,7 @@
 #include "../prefs.h"
 #include "../textedit.h"
 #include "../ui.h"
+#include "browser_js.h"
 
 #define HOME_URL   "about:home"
 #define MAX_HIST   64
@@ -263,6 +264,24 @@ static void *page_worker(void *arg) {
             html_add_css(d, (const char *)css, (int)cl);
         free(css);
     }
+    /* tashqi skriptlar (<script src>) — hammasi bajarilishdan oldin yuklanadi */
+    size_t js_total = 0;
+    for (int i = 0; d && html_js_enabled && i < d->nscripts; i++) {
+        hscript_t *sc_ = &d->scripts[i];
+        if (!sc_->src || sc_->code) continue;
+        pthread_mutex_lock(&mu);
+        int stale = gen != pg.gen;
+        pthread_mutex_unlock(&mu);
+        if (stale || js_total > (8u << 20)) break;
+        unsigned char *js = NULL;
+        size_t jl = 0;
+        char jerr[96];
+        if (http_fetch(sc_->src, &js, &jl, 4u << 20, 10000, jerr, sizeof(jerr), NULL) == 200 && js) {
+            sc_->code = malloc(jl + 1);
+            if (sc_->code) { memcpy(sc_->code, js, jl); sc_->code[jl] = 0; js_total += jl; }
+        }
+        free(js);
+    }
     pthread_mutex_lock(&mu);
     if (gen == pg.gen) {
         pg.status = st;
@@ -390,6 +409,116 @@ static void adopt_page(void) {
     install_doc(d, fu, secure, st);
 }
 
+/* ---------- JavaScript bilan bog'lanish ---------- */
+static char js_nav[2048];
+static int js_nav_on;
+
+static void js_navigate(const char *url) {
+    snprintf(js_nav, sizeof(js_nav), "%s", url);
+    js_nav_on = 1; /* JavaScript tugagach bajariladi (js_after) */
+}
+static void js_alert(const char *msg) { notify_post(doc && doc->title[0] ? doc->title : "Sahifa", msg); }
+static const char *js_field_get(int f) { return f >= 0 && f < nflds ? flds[f].buf : NULL; }
+static void js_field_set(int f, const char *v) {
+    if (f >= 0 && f < nflds) te_set(&flds[f].te, v);
+}
+static int js_width(void) {
+    int w = lay_w > 0 ? lay_w : last_pr.w - 2 * margin();
+    return (int)(w / (DP(1) * html_zoom * 1.0f) + 0.5f);
+}
+static const bjs_host_t js_host = { js_navigate, js_alert, js_field_get, js_field_set, js_width };
+
+static void init_field(int i) {
+    memset(&flds[i], 0, sizeof(flds[i])); /* te_init eski ls/le ni qayta ishlatadi */
+    flds[i].buf = calloc(1, 2048);
+    snprintf(flds[i].buf, 2048, "%s", doc->fields[i].value ? doc->fields[i].value : "");
+    te_init(&flds[i].te, flds[i].buf, 2048, doc->fields[i].type == HF_TEXTAREA);
+    flds[i].te.password = doc->fields[i].type == HF_PASSWORD;
+    flds[i].te.placeholder = doc->fields[i].placeholder;
+    flds[i].te.size = html_base_size();
+}
+
+/* JavaScript ishlagandan keyin: DOM o'zgarishlarini hujjatga yozish, yangi rasm/maydonlar, navigatsiya. */
+static void js_after(void) {
+    if (!doc || !doc->dom) return;
+    int synced = 0, grew = 0;
+    pthread_mutex_lock(&mu);
+    if (doc->dom->dirty) synced = dom_sync(doc);
+    if (doc->nimgs > nimgs) {
+        img_t *ni = realloc(imgs, sizeof(img_t) * (size_t)doc->nimgs);
+        if (ni) {
+            memset(ni + nimgs, 0, sizeof(img_t) * (size_t)(doc->nimgs - nimgs));
+            for (int i = nimgs; i < doc->nimgs; i++)
+                if (i >= MAX_IMGS) ni[i].state = 3;
+            imgs = ni;
+            nimgs = doc->nimgs;
+            grew = 1;
+        }
+    }
+    pthread_mutex_unlock(&mu);
+    if (doc->nfields > nflds) {
+        fld_t *nf = realloc(flds, sizeof(fld_t) * (size_t)doc->nfields);
+        if (nf) {
+            flds = nf;
+            for (int i = nflds; i < doc->nfields; i++) init_field(i);
+            nflds = doc->nfields;
+        }
+    }
+    doc->dom->res_changed = 0;
+    if (synced) lay_w = -1;
+    if (grew) start_images();
+    for (int i = 0; i < nflds; i++) /* JavaScript o'zgartirgan placeholder */
+        flds[i].te.placeholder = doc->fields[i].placeholder;
+    if (js_nav_on) {
+        js_nav_on = 0;
+        navigate(js_nav, NULL);
+    }
+}
+
+/* Hodisa yuborish. 1 — sahifa standart amalni bekor qildi yoki boshqa sahifaga o'tdi. */
+static int js_event(dnode_t *n, const char *type) {
+    if (!bjs_active(doc) || !n) return 0;
+    js_nav_on = 0;
+    pthread_mutex_lock(&mu);
+    int prevented = bjs_dispatch(doc, n, type);
+    int nav = js_nav_on;
+    pthread_mutex_unlock(&mu);
+    js_after();
+    return prevented || nav;
+}
+
+static void js_field_event(int f, const char *type) {
+    if (bjs_active(doc)) js_event(dom_find_res(doc, DOM_RES_FIELD, f), type);
+}
+
+/* Bosilgan nuqtadagi eng ichki element. */
+static dnode_t *js_target(rect_t pr, int x, int y) {
+    if (!doc || !doc->dom) return NULL;
+    int px = x - (pr.x + margin()), py = y - (pr.y + margin() - (int)sc.offset);
+    hbox_t *best = NULL;
+    long best_area = 0;
+    for (int i = doc->nbox - 1; i >= 0; i--) {
+        hbox_t *b = &doc->box[i];
+        if (px < b->x || px >= b->x + b->w || py < b->y || py >= b->y + b->h) continue;
+        if (b->kind != HB_RECT) { best = b; break; }
+        long a = (long)b->w * b->h;
+        if (!best || a < best_area) { best = b; best_area = a; }
+    }
+    if (!best) return dom_body(doc);
+    if (best->field >= 0) {
+        dnode_t *n = dom_find_res(doc, DOM_RES_FIELD, best->field);
+        if (n) return n;
+    }
+    if (best->kind == HB_IMG && best->img >= 0 && doc->dom) {
+        for (int i = 0; i < doc->dom->nby_op; i++) {
+            dnode_t *n = doc->dom->by_op[i];
+            if (n && n->type == DN_ELEM && n->a == best->img && !strcmp(dom_tag_name(n), "IMG")) return n;
+        }
+    }
+    dnode_t *n = dom_node_at(doc, best->op);
+    return n ? n : dom_body(doc);
+}
+
 /* Hujjatni joriy qilish: maydonlar va rasmlar shu hujjat uchun qayta tuziladi. */
 static void install_doc(hdoc_t *d, const char *fu, int secure, int st) {
     free_images();
@@ -409,14 +538,7 @@ static void install_doc(hdoc_t *d, const char *fu, int secure, int st) {
     /* maydonlar */
     nflds = doc->nfields;
     flds = calloc((size_t)(nflds ? nflds : 1), sizeof(fld_t));
-    for (int i = 0; i < nflds; i++) {
-        flds[i].buf = calloc(1, 2048);
-        snprintf(flds[i].buf, 2048, "%s", doc->fields[i].value ? doc->fields[i].value : "");
-        te_init(&flds[i].te, flds[i].buf, 2048, doc->fields[i].type == HF_TEXTAREA);
-        flds[i].te.password = doc->fields[i].type == HF_PASSWORD;
-        flds[i].te.placeholder = doc->fields[i].placeholder;
-        flds[i].te.size = html_base_size();
-    }
+    for (int i = 0; i < nflds; i++) init_field(i);
     /* rasmlar */
     pthread_mutex_lock(&mu);
     nimgs = doc->nimgs;
@@ -426,12 +548,20 @@ static void install_doc(hdoc_t *d, const char *fu, int secure, int st) {
     lay_w = -1;
     memset(&sc, 0, sizeof(sc));
     sc.offset = nhist > 0 ? hist[nhist - 1].scroll : 0;
+    if (doc->nscripts && !doc->js) { /* skriptlar bir marta (varaqqa qaytilganda qayta emas) */
+        js_nav_on = 0;
+        pthread_mutex_lock(&mu);
+        bjs_start(doc, &js_host);
+        pthread_mutex_unlock(&mu);
+    }
     start_images();
+    js_after();
 }
 
 /* Forma yuborish */
 static void submit_form(int form, int submitter) {
     if (!doc || form < 0 || form >= doc->nforms) return;
+    if (bjs_active(doc) && js_event(dom_find_res(doc, DOM_RES_FORM, form), "submit")) return;
     char q[4096] = "";
     int ql = 0;
     for (int i = 0; i < doc->nfields; i++) {
@@ -942,6 +1072,7 @@ static void pinch_event(const event_t *ev, rect_t pr) {
 
 static void event(const event_t *ev, rect_t c) {
     rect_t pr = page_rect(c);
+    if (doc && (lay_w < 0 || !doc->nbox) && !tab_view) ensure_layout(pr); /* JavaScript o'zgartirgan sahifa: qutilar yangilanadi */
     if (ev->type == EV_PINCH) { if (!tab_view && menu_link < 0) pinch_event(ev, pr); return; }
     /* ikkinchi barmoq tushganda bekor qilingan bosish — havola emas */
     if (ev->type == EV_POINTER_UP && ev->key == PTR_CANCEL) {
@@ -957,10 +1088,12 @@ static void event(const event_t *ev, rect_t c) {
             if (r & TE_SUBMIT) submit_address();
         } else if (focus >= 0 && focus < nflds) {
             rect_t fr = field_rect(pr, focus);
+            int f = focus;
             int r = te_event(&flds[focus].te, ev, field_inner(fr));
-            if (r & TE_SUBMIT) {
-                int f = focus;
+            if (r & TE_CHANGED) js_field_event(f, "input");
+            if ((r & TE_SUBMIT) && doc && f < doc->nfields) {
                 set_focus(-1);
+                js_field_event(f, "change");
                 submit_form(doc->fields[f].form, -1);
             }
         } else if (ev->type == EV_KEY_PRESS && doc) {
@@ -1035,7 +1168,10 @@ static void event(const event_t *ev, rect_t c) {
     /* Fokusdagi maydon (kursor va belgilash) */
     if (focus >= 0 && focus < nflds) {
         rect_t fr = field_rect(pr, focus);
-        if (te_event(&flds[focus].te, ev, field_inner(fr)) & TE_USED) return;
+        int f = focus;
+        int r = te_event(&flds[focus].te, ev, field_inner(fr));
+        if (r & TE_CHANGED) js_field_event(f, "input");
+        if (r & TE_USED) return;
         if (ev->type == EV_POINTER_DOWN && !rect_contains(fr, ev->x, ev->y)) set_focus(-1);
     }
     /* Bosh sahifa */
@@ -1054,6 +1190,14 @@ static void event(const event_t *ev, rect_t c) {
         lp_down = 0;
         if (sc.moved || lp_moved || lp_done) return;
         hbox_t *b = box_at(pr, ev->x, ev->y);
+        if (bjs_active(doc)) {
+            /* JavaScript: click hodisasi; qutilar sinxronlashdan keyin eskiradi — qayta topiladi */
+            int gen = doc_gen;
+            if (js_event(js_target(pr, ev->x, ev->y), "click")) return;
+            if (gen != doc_gen || !doc) return;
+            if (doc->nbox == 0) ensure_layout(pr);
+            b = box_at(pr, ev->x, ev->y);
+        }
         if (!b) return;
         if (b->kind == HB_FIELD || (b->field >= 0 && b->kind == HB_TEXT)) {
             hfield_t *f = &doc->fields[b->field];
@@ -1082,6 +1226,12 @@ static int tick(void) {
     int done = pg.done, busy = pg.busy, dirty = img_dirty;
     pthread_mutex_unlock(&mu);
     if (done) { adopt_page(); r = 1; }
+    if (bjs_active(doc) && !tab_view) {
+        pthread_mutex_lock(&mu);
+        int ran = bjs_tick(doc);
+        pthread_mutex_unlock(&mu);
+        if (ran) { js_after(); r = 1; }
+    }
     if (busy || dirty) r = 1;
     if (focus == -2) r |= te_tick(&addr);
     else if (focus >= 0 && focus < nflds) r |= te_tick(&flds[focus].te);

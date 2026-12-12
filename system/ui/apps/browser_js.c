@@ -1,0 +1,785 @@
+/* Nur OS — brauzer uchun JavaScript (QuickJS). Qarang: browser_js.h */
+#include "browser_js.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "../html_int.h"
+#include "../net.h"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wcast-function-type"
+#include "quickjs.h"
+#pragma GCC diagnostic pop
+
+#define JS_MEM_LIMIT   (64u << 20)
+#define JS_STACK       (512u << 10)
+#define SCRIPT_BUDGET  0.5   /* soniya: bitta skript */
+#define EVENT_BUDGET   0.2   /* soniya: hodisa yoki taymer */
+#define MAX_TIMERS     1000
+#define MAX_JOBS       10000
+
+typedef struct {
+    int id;
+    double when;
+    int interval;   /* ms, 0 — bir martalik */
+    JSValue fn;
+} jtimer_t;
+
+typedef struct {
+    JSRuntime *rt;
+    JSContext *ctx;
+    hdoc_t *d;
+    bjs_host_t host;
+    double deadline;
+    int killed;            /* vaqt tugadi — bu skript to'xtatildi */
+    jtimer_t *timers;
+    int ntimers, ctimers, next_id;
+    JSValue dispatch;      /* prelyudiyadagi __dispatch */
+    JSValue run_timer;     /* prelyudiyadagi __runTimer (string kod ham) */
+} jsx_t;
+
+static JSClassID node_class;
+
+static double mono(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static int interrupt(JSRuntime *rt, void *op) {
+    (void)rt;
+    jsx_t *x = op;
+    if (x->deadline > 0 && mono() > x->deadline) { x->killed = 1; return 1; }
+    return 0;
+}
+
+static jsx_t *X(JSContext *ctx) { return JS_GetContextOpaque(ctx); }
+
+/* ---------- Tugun ↔ obyekt ---------- */
+static JSValue wrap(JSContext *ctx, dnode_t *n) {
+    if (!n) return JS_NULL;
+    if (n->js) return JS_DupValue(ctx, *(JSValue *)n->js);
+    JSValue o = JS_NewObjectClass(ctx, (int)node_class);
+    if (JS_IsException(o)) return o;
+    JS_SetOpaque(o, n);
+    JSValue *p = malloc(sizeof(*p));
+    if (!p) { JS_FreeValue(ctx, o); return JS_ThrowOutOfMemory(ctx); }
+    *p = JS_DupValue(ctx, o);
+    n->js = p;
+    return o;
+}
+
+static dnode_t *unwrap(JSValueConst v) { return JS_GetOpaque(v, node_class); }
+
+static dnode_t *arg_node(JSContext *ctx, int argc, JSValueConst *argv, int i) {
+    (void)ctx;
+    return i < argc ? unwrap(argv[i]) : NULL;
+}
+
+/* argv[i] → yangi satr (malloc) */
+static char *arg_str(JSContext *ctx, int argc, JSValueConst *argv, int i) {
+    if (i >= argc || JS_IsUndefined(argv[i]) || JS_IsNull(argv[i])) return NULL;
+    size_t n;
+    const char *s = JS_ToCStringLen(ctx, &n, argv[i]);
+    if (!s) return NULL;
+    char *r = malloc(n + 1);
+    if (r) { memcpy(r, s, n); r[n] = 0; }
+    JS_FreeCString(ctx, s);
+    return r;
+}
+
+static JSValue str_or_null(JSContext *ctx, char *s) {
+    if (!s) return JS_NULL;
+    JSValue v = JS_NewString(ctx, s);
+    free(s);
+    return v;
+}
+
+#define NODE0()                                              \
+    dnode_t *n = arg_node(ctx, argc, argv, 0);               \
+    if (!n) return JS_ThrowTypeError(ctx, "tugun kutilgan"); \
+    hdoc_t *d = X(ctx)->d;                                   \
+    (void)d
+
+static JSValue n_type(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    return JS_NewInt32(ctx, n->type);
+}
+static JSValue n_tag(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    return JS_NewString(ctx, dom_tag_name(n));
+}
+static JSValue n_rel(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    int w = 0;
+    if (argc > 1) JS_ToInt32(ctx, &w, argv[1]);
+    dnode_t *r = w == 0 ? n->parent : w == 1 ? n->first : w == 2 ? n->last : w == 3 ? n->next : n->prev;
+    return wrap(ctx, r);
+}
+static JSValue n_kids(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    int elems = argc > 1 && JS_ToBool(ctx, argv[1]);
+    JSValue a = JS_NewArray(ctx);
+    uint32_t i = 0;
+    for (dnode_t *c = n->first; c; c = c->next) {
+        if (elems && c->type != DN_ELEM) continue;
+        JS_SetPropertyUint32(ctx, a, i++, wrap(ctx, c));
+    }
+    return a;
+}
+static JSValue n_text(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    return str_or_null(ctx, dom_text_content(n));
+}
+static JSValue n_set_text(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    char *s = arg_str(ctx, argc, argv, 1);
+    dom_set_text_content(d, n, s ? s : "");
+    free(s);
+    return JS_UNDEFINED;
+}
+static JSValue n_html(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    int outer = argc > 1 && JS_ToBool(ctx, argv[1]);
+    return str_or_null(ctx, dom_inner_html(d, n, outer));
+}
+static JSValue n_set_html(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    char *s = arg_str(ctx, argc, argv, 1);
+    dom_set_inner_html(d, n, s ? s : "");
+    free(s);
+    return JS_UNDEFINED;
+}
+static JSValue n_get_attr(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    char *k = arg_str(ctx, argc, argv, 1);
+    if (!k) return JS_NULL;
+    char *v = dom_get_attr(d, n, k);
+    free(k);
+    return str_or_null(ctx, v);
+}
+static JSValue n_set_attr(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    char *k = arg_str(ctx, argc, argv, 1), *v = arg_str(ctx, argc, argv, 2);
+    if (k) dom_set_attr(d, n, k, v ? v : "");
+    free(k);
+    free(v);
+    return JS_UNDEFINED;
+}
+static JSValue n_rm_attr(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    char *k = arg_str(ctx, argc, argv, 1);
+    if (k) dom_remove_attr(d, n, k);
+    free(k);
+    return JS_UNDEFINED;
+}
+static JSValue n_attr_names(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    JSValue a = JS_NewArray(ctx);
+    uint32_t i = 0;
+    for (dattr_t *at = n->attrs; at; at = at->next) JS_SetPropertyUint32(ctx, a, i++, JS_NewString(ctx, at->name));
+    return a;
+}
+static JSValue n_hidden(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    if (argc > 1) dom_set_hidden(d, n, JS_ToBool(ctx, argv[1]));
+    return JS_NewBool(ctx, (n->flags & F_HIDDEN) != 0);
+}
+static JSValue n_style_get(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    char *p = arg_str(ctx, argc, argv, 1);
+    if (!p) return JS_NewString(ctx, "");
+    JSValue v = str_or_null(ctx, dom_style_get(n, p));
+    free(p);
+    return v;
+}
+static JSValue n_style_set(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    char *p = arg_str(ctx, argc, argv, 1), *v = arg_str(ctx, argc, argv, 2);
+    if (p) dom_style_set(d, n, p, v ? v : "");
+    free(p);
+    free(v);
+    return JS_UNDEFINED;
+}
+static JSValue n_style_text(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    return JS_NewString(ctx, n->style ? n->style : "");
+}
+static JSValue n_insert(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    dnode_t *c = arg_node(ctx, argc, argv, 1), *ref = arg_node(ctx, argc, argv, 2);
+    if (!c) return JS_ThrowTypeError(ctx, "tugun kutilgan");
+    if (argc > 2 && !ref && !JS_IsNull(argv[2]) && !JS_IsUndefined(argv[2]))
+        return JS_ThrowTypeError(ctx, "tugun kutilgan");
+    if (dom_insert(d, n, c, ref) < 0) return JS_ThrowTypeError(ctx, "HierarchyRequestError");
+    return JS_DupValue(ctx, argv[1]);
+}
+static JSValue n_remove(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    dom_remove(d, n);
+    return JS_UNDEFINED;
+}
+static JSValue n_clone(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    int deep = argc > 1 && JS_ToBool(ctx, argv[1]);
+    return wrap(ctx, dom_clone(d, n, deep));
+}
+
+typedef struct { JSContext *ctx; JSValue arr; uint32_t n; int one; dnode_t *first; } qacc_t;
+static int q_cb(dnode_t *n, void *ud) {
+    qacc_t *q = ud;
+    if (q->one) { q->first = n; return 0; }
+    JS_SetPropertyUint32(q->ctx, q->arr, q->n++, wrap(q->ctx, n));
+    return 1;
+}
+static JSValue n_query(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    char *s = arg_str(ctx, argc, argv, 1);
+    int all = argc > 2 && JS_ToBool(ctx, argv[2]);
+    if (!s) return JS_ThrowSyntaxError(ctx, "selektor kerak");
+    qacc_t q = { ctx, all ? JS_NewArray(ctx) : JS_UNDEFINED, 0, !all, NULL };
+    int r = dom_query(d, n, s, q_cb, &q);
+    free(s);
+    if (r < 0) { JS_FreeValue(ctx, q.arr); return JS_ThrowSyntaxError(ctx, "selektor qo'llanmaydi"); }
+    return all ? q.arr : wrap(ctx, q.first);
+}
+static JSValue n_matches(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    char *s = arg_str(ctx, argc, argv, 1);
+    if (!s) return JS_FALSE;
+    int r = dom_matches(d, n, s);
+    free(s);
+    if (r < 0) return JS_ThrowSyntaxError(ctx, "selektor qo'llanmaydi");
+    return JS_NewBool(ctx, r);
+}
+static int is_field(const dnode_t *n) {
+    return n->type == DN_ELEM && n->a >= 0 && (n->tag == T_INPUT || n->tag == T_TEXTAREA || n->tag == T_BUTTON);
+}
+static JSValue n_value(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    if (!is_field(n) || n->a >= d->nfields) return JS_NewString(ctx, "");
+    const char *v = X(ctx)->host.field_get ? X(ctx)->host.field_get(n->a) : NULL;
+    if (!v) v = d->fields[n->a].value;
+    return JS_NewString(ctx, v ? v : "");
+}
+static JSValue n_set_value(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    if (!is_field(n) || n->a >= d->nfields) return JS_UNDEFINED;
+    char *v = arg_str(ctx, argc, argv, 1);
+    if (!v) v = strdup("");
+    hfield_t *f = &d->fields[n->a];
+    free(f->value);
+    f->value = strdup(v);
+    if (X(ctx)->host.field_set) X(ctx)->host.field_set(n->a, v);
+    if (d->dom) d->dom->dirty = 1; /* tugma matni o'zgargan bo'lishi mumkin */
+    free(v);
+    return JS_UNDEFINED;
+}
+
+/* ---------- document ---------- */
+static JSValue d_create(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    char *s = arg_str(ctx, argc, argv, 0);
+    if (!s) return JS_ThrowTypeError(ctx, "teg nomi kerak");
+    dnode_t *n = dom_create_element(X(ctx)->d, s);
+    free(s);
+    if (!n) return JS_ThrowRangeError(ctx, "tugunlar juda ko'p");
+    return wrap(ctx, n);
+}
+static JSValue d_create_text(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    char *s = arg_str(ctx, argc, argv, 0);
+    dnode_t *n = dom_create_text(X(ctx)->d, s ? s : "");
+    free(s);
+    if (!n) return JS_ThrowRangeError(ctx, "tugunlar juda ko'p");
+    return wrap(ctx, n);
+}
+static JSValue d_by_id(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    char *s = arg_str(ctx, argc, argv, 0);
+    dnode_t *n = s ? dom_by_id(X(ctx)->d, s) : NULL;
+    free(s);
+    return wrap(ctx, n);
+}
+static JSValue d_root(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; (void)argc; (void)argv;
+    return wrap(ctx, X(ctx)->d->dom->root);
+}
+static JSValue d_body(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; (void)argc; (void)argv;
+    return wrap(ctx, dom_body(X(ctx)->d));
+}
+static JSValue d_title(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    hdoc_t *d = X(ctx)->d;
+    if (argc > 0) {
+        char *s = arg_str(ctx, argc, argv, 0);
+        snprintf(d->title, sizeof(d->title), "%s", s ? s : "");
+        free(s);
+    }
+    return JS_NewString(ctx, d->title);
+}
+static JSValue d_url(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; (void)argc; (void)argv;
+    return JS_NewString(ctx, X(ctx)->d->base);
+}
+
+/* ---------- window ---------- */
+static JSValue w_log(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    fputs("js:", stderr);
+    for (int i = 0; i < argc; i++) {
+        const char *s = JS_ToCString(ctx, argv[i]);
+        fprintf(stderr, " %s", s ? s : "?");
+        JS_FreeCString(ctx, s);
+    }
+    fputc('\n', stderr);
+    return JS_UNDEFINED;
+}
+static JSValue w_alert(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    char *s = arg_str(ctx, argc, argv, 0);
+    if (X(ctx)->host.alert) X(ctx)->host.alert(s ? s : "");
+    free(s);
+    return JS_UNDEFINED;
+}
+static JSValue w_nav(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    char *s = arg_str(ctx, argc, argv, 0);
+    if (s && X(ctx)->host.navigate) {
+        char abs_[2048];
+        url_resolve(X(ctx)->d->base, s, abs_, sizeof(abs_));
+        X(ctx)->host.navigate(abs_);
+    }
+    free(s);
+    return JS_UNDEFINED;
+}
+static JSValue w_width(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; (void)argc; (void)argv;
+    return JS_NewInt32(ctx, X(ctx)->host.view_width ? X(ctx)->host.view_width() : 400);
+}
+static JSValue w_now(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; (void)argc; (void)argv;
+    static double t0;
+    if (!t0) t0 = mono();
+    return JS_NewFloat64(ctx, (mono() - t0) * 1000.0);
+}
+/* setTimer(fn, ms, repeat) → id */
+static JSValue w_set_timer(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    jsx_t *x = X(ctx);
+    if (argc < 1) return JS_NewInt32(ctx, 0);
+    if (x->ntimers >= MAX_TIMERS) return JS_ThrowRangeError(ctx, "taymerlar juda ko'p");
+    double ms = 0;
+    if (argc > 1) JS_ToFloat64(ctx, &ms, argv[1]);
+    if (!(ms >= 0)) ms = 0;
+    if (ms > 2147483647.0) ms = 2147483647.0;
+    int rep = argc > 2 && JS_ToBool(ctx, argv[2]);
+    if (rep && ms < 10) ms = 10;
+    if (x->ntimers >= x->ctimers) {
+        int nc = x->ctimers ? x->ctimers * 2 : 16;
+        jtimer_t *p = realloc(x->timers, sizeof(*p) * (size_t)nc);
+        if (!p) return JS_ThrowOutOfMemory(ctx);
+        x->timers = p;
+        x->ctimers = nc;
+    }
+    jtimer_t *tm = &x->timers[x->ntimers++];
+    tm->id = ++x->next_id;
+    tm->when = mono() + ms / 1000.0;
+    tm->interval = rep ? (int)ms : 0;
+    tm->fn = JS_DupValue(ctx, argv[0]);
+    return JS_NewInt32(ctx, tm->id);
+}
+static void timer_drop(jsx_t *x, int i) {
+    JS_FreeValue(x->ctx, x->timers[i].fn);
+    x->timers[i] = x->timers[--x->ntimers];
+}
+static JSValue w_clear_timer(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    jsx_t *x = X(ctx);
+    int id = 0;
+    if (argc > 0) JS_ToInt32(ctx, &id, argv[0]);
+    for (int i = 0; i < x->ntimers; i++)
+        if (x->timers[i].id == id) { timer_drop(x, i); break; }
+    return JS_UNDEFINED;
+}
+
+static const JSCFunctionListEntry dom_funcs[] = {
+    JS_CFUNC_DEF("type", 1, n_type),
+    JS_CFUNC_DEF("tag", 1, n_tag),
+    JS_CFUNC_DEF("rel", 2, n_rel),
+    JS_CFUNC_DEF("kids", 2, n_kids),
+    JS_CFUNC_DEF("text", 1, n_text),
+    JS_CFUNC_DEF("setText", 2, n_set_text),
+    JS_CFUNC_DEF("html", 2, n_html),
+    JS_CFUNC_DEF("setHtml", 2, n_set_html),
+    JS_CFUNC_DEF("getAttr", 2, n_get_attr),
+    JS_CFUNC_DEF("setAttr", 3, n_set_attr),
+    JS_CFUNC_DEF("rmAttr", 2, n_rm_attr),
+    JS_CFUNC_DEF("attrNames", 1, n_attr_names),
+    JS_CFUNC_DEF("hidden", 2, n_hidden),
+    JS_CFUNC_DEF("styleGet", 2, n_style_get),
+    JS_CFUNC_DEF("styleSet", 3, n_style_set),
+    JS_CFUNC_DEF("styleText", 1, n_style_text),
+    JS_CFUNC_DEF("insert", 3, n_insert),
+    JS_CFUNC_DEF("remove", 1, n_remove),
+    JS_CFUNC_DEF("clone", 2, n_clone),
+    JS_CFUNC_DEF("query", 3, n_query),
+    JS_CFUNC_DEF("matches", 2, n_matches),
+    JS_CFUNC_DEF("value", 1, n_value),
+    JS_CFUNC_DEF("setValue", 2, n_set_value),
+    JS_CFUNC_DEF("create", 1, d_create),
+    JS_CFUNC_DEF("createText", 1, d_create_text),
+    JS_CFUNC_DEF("byId", 1, d_by_id),
+    JS_CFUNC_DEF("root", 0, d_root),
+    JS_CFUNC_DEF("body", 0, d_body),
+    JS_CFUNC_DEF("title", 1, d_title),
+    JS_CFUNC_DEF("url", 0, d_url),
+    JS_CFUNC_DEF("log", 1, w_log),
+    JS_CFUNC_DEF("alert", 1, w_alert),
+    JS_CFUNC_DEF("navigate", 1, w_nav),
+    JS_CFUNC_DEF("width", 0, w_width),
+    JS_CFUNC_DEF("now", 0, w_now),
+    JS_CFUNC_DEF("setTimer", 3, w_set_timer),
+    JS_CFUNC_DEF("clearTimer", 1, w_clear_timer),
+};
+
+/* ---------- Prelyudiya: brauzer API'si JavaScript'da (C funksiyalar ustida) ---------- */
+static const char prelude[] =
+"(function(D){'use strict';\n"
+"const g=globalThis, P=D.proto, L=new WeakMap();\n"
+"const def=(o,k,get,set)=>Object.defineProperty(o,k,{get,set,configurable:true});\n"
+"const kebab=s=>s.replace(/[A-Z]/g,c=>'-'+c.toLowerCase());\n"
+"const toNode=x=>(x instanceof D.Node)?x:document.createTextNode(String(x));\n"
+"const frags=new WeakSet();\n"
+"function ins(p,c,ref){ if(frags.has(c)){ for(const k of D.kids(c,false)) D.insert(p,k,ref); return c; }"
+" return D.insert(p,c,ref===undefined?null:ref); }\n"
+"def(P,'nodeType',function(){return D.type(this)});\n"
+"def(P,'nodeName',function(){return D.tag(this)});\n"
+"def(P,'tagName',function(){return D.type(this)===1?D.tag(this):undefined});\n"
+"def(P,'localName',function(){return D.type(this)===1?D.tag(this).toLowerCase():undefined});\n"
+"def(P,'parentNode',function(){return D.rel(this,0)});\n"
+"def(P,'parentElement',function(){const p=D.rel(this,0);return p&&D.type(p)===1?p:null});\n"
+"def(P,'firstChild',function(){return D.rel(this,1)});\n"
+"def(P,'lastChild',function(){return D.rel(this,2)});\n"
+"def(P,'nextSibling',function(){return D.rel(this,3)});\n"
+"def(P,'previousSibling',function(){return D.rel(this,4)});\n"
+"def(P,'childNodes',function(){return D.kids(this,false)});\n"
+"def(P,'children',function(){return D.kids(this,true)});\n"
+"def(P,'childElementCount',function(){return D.kids(this,true).length});\n"
+"def(P,'firstElementChild',function(){return D.kids(this,true)[0]||null});\n"
+"def(P,'lastElementChild',function(){const k=D.kids(this,true);return k[k.length-1]||null});\n"
+"def(P,'nextElementSibling',function(){let n=D.rel(this,3);while(n&&D.type(n)!==1)n=D.rel(n,3);return n});\n"
+"def(P,'previousElementSibling',function(){let n=D.rel(this,4);while(n&&D.type(n)!==1)n=D.rel(n,4);return n});\n"
+"def(P,'isConnected',function(){let n=this;while(D.rel(n,0))n=D.rel(n,0);return n===document});\n"
+"def(P,'ownerDocument',function(){return document});\n"
+"def(P,'textContent',function(){return D.text(this)},function(v){D.setText(this,v==null?'':String(v))});\n"
+"def(P,'innerText',function(){return D.text(this)},function(v){D.setText(this,v==null?'':String(v))});\n"
+"def(P,'nodeValue',function(){return D.type(this)===3?D.text(this):null},function(v){if(D.type(this)===3)D.setText(this,String(v))});\n"
+"def(P,'data',function(){return D.type(this)===3?D.text(this):undefined},function(v){if(D.type(this)===3)D.setText(this,String(v))});\n"
+"def(P,'innerHTML',function(){return D.html(this,false)},function(v){D.setHtml(this,v==null?'':String(v))});\n"
+"def(P,'outerHTML',function(){return D.html(this,true)});\n"
+"for(const a of ['id','title','name','type','placeholder','href','src','alt','lang','dir','rel','target','action','method'])\n"
+"  def(P,a,function(){const v=D.getAttr(this,a);return v==null?'':v},function(v){D.setAttr(this,a,String(v))});\n"
+"def(P,'className',function(){return D.getAttr(this,'class')||''},function(v){D.setAttr(this,'class',String(v))});\n"
+"def(P,'hidden',function(){return D.hidden(this)},function(v){D.hidden(this,!!v)});\n"
+"def(P,'disabled',function(){return D.getAttr(this,'disabled')!=null},function(v){v?D.setAttr(this,'disabled',''):D.rmAttr(this,'disabled')});\n"
+"def(P,'checked',function(){return D.getAttr(this,'checked')!=null},function(v){v?D.setAttr(this,'checked',''):D.rmAttr(this,'checked')});\n"
+"def(P,'value',function(){return D.value(this)},function(v){D.setValue(this,v==null?'':String(v))});\n"
+"def(P,'defaultValue',function(){return D.getAttr(this,'value')||''},function(v){D.setAttr(this,'value',String(v))});\n"
+"class TokenList{constructor(n){this._n=n}\n"
+" _get(){return (D.getAttr(this._n,'class')||'').split(/\\s+/).filter(Boolean)}\n"
+" _set(a){D.setAttr(this._n,'class',a.join(' '))}\n"
+" get length(){return this._get().length} item(i){return this._get()[i]??null}\n"
+" contains(c){return this._get().includes(c)}\n"
+" add(...c){const a=this._get();for(const x of c)if(!a.includes(x))a.push(x);this._set(a)}\n"
+" remove(...c){this._set(this._get().filter(x=>!c.includes(x)))}\n"
+" toggle(c,f){const h=this.contains(c);const on=f===undefined?!h:!!f;if(on&&!h)this.add(c);if(!on&&h)this.remove(c);return on}\n"
+" replace(a,b){const l=this._get();const i=l.indexOf(a);if(i<0)return false;l[i]=b;this._set(l);return true}\n"
+" get value(){return D.getAttr(this._n,'class')||''} toString(){return this.value}\n"
+" forEach(f,t){this._get().forEach(f,t)} [Symbol.iterator](){return this._get()[Symbol.iterator]()}}\n"
+"def(P,'classList',function(){return new TokenList(this)});\n"
+"def(P,'style',function(){const n=this;return new Proxy({},{\n"
+" get(_,k){if(k==='cssText')return D.styleText(n);if(k==='setProperty')return (p,v)=>D.styleSet(n,p,v==null?'':String(v));\n"
+"  if(k==='getPropertyValue')return p=>D.styleGet(n,p);if(k==='removeProperty')return p=>{const o=D.styleGet(n,p);D.styleSet(n,p,'');return o};\n"
+"  if(typeof k!=='string')return undefined;return D.styleGet(n,kebab(k))},\n"
+" set(_,k,v){if(k==='cssText'){D.setAttr(n,'style',String(v));return true}if(typeof k==='string')D.styleSet(n,kebab(k),v==null?'':String(v));return true}})},\n"
+" function(v){D.setAttr(this,'style',String(v))});\n"
+"def(P,'dataset',function(){const n=this;const an=k=>'data-'+kebab(k);return new Proxy({},{\n"
+" get(_,k){if(typeof k!=='string')return undefined;const v=D.getAttr(n,an(k));return v==null?undefined:v},\n"
+" set(_,k,v){D.setAttr(n,an(k),String(v));return true},deleteProperty(_,k){D.rmAttr(n,an(k));return true},\n"
+" has(_,k){return D.getAttr(n,an(k))!=null},\n"
+" ownKeys(){return D.attrNames(n).filter(a=>a.startsWith('data-')).map(a=>a.slice(5).replace(/-([a-z])/g,(m,c)=>c.toUpperCase()))},\n"
+" getOwnPropertyDescriptor(_,k){const v=D.getAttr(n,an(k));return v==null?undefined:{value:v,enumerable:true,configurable:true}}})});\n"
+"Object.assign(P,{\n"
+" getAttribute(k){return D.getAttr(this,String(k))}, setAttribute(k,v){D.setAttr(this,String(k),String(v))},\n"
+" removeAttribute(k){D.rmAttr(this,String(k))}, hasAttribute(k){return D.getAttr(this,String(k))!=null},\n"
+" toggleAttribute(k,f){const h=this.hasAttribute(k);const on=f===undefined?!h:!!f;on?this.setAttribute(k,''):this.removeAttribute(k);return on},\n"
+" appendChild(c){return ins(this,c,null)}, insertBefore(c,r){return ins(this,c,r)},\n"
+" removeChild(c){if(D.rel(c,0)!==this)throw new Error('NotFoundError');D.remove(c);return c},\n"
+" replaceChild(nw,old){ins(this,nw,old);D.remove(old);return old},\n"
+" remove(){D.remove(this)},\n"
+" append(...a){for(const x of a)ins(this,toNode(x),null)},\n"
+" prepend(...a){const f=D.rel(this,1);for(const x of a)ins(this,toNode(x),f)},\n"
+" before(...a){const p=D.rel(this,0);if(p)for(const x of a)ins(p,toNode(x),this)},\n"
+" after(...a){const p=D.rel(this,0);if(!p)return;const r=D.rel(this,3);for(const x of a)ins(p,toNode(x),r)},\n"
+" replaceWith(...a){this.before(...a);D.remove(this)},\n"
+" replaceChildren(...a){D.setText(this,'');this.append(...a)},\n"
+" cloneNode(deep){return D.clone(this,!!deep)},\n"
+" contains(o){for(let n=o;n;n=D.rel(n,0))if(n===this)return true;return false},\n"
+" hasChildNodes(){return !!D.rel(this,1)},\n"
+" querySelector(s){return D.query(this,String(s),false)}, querySelectorAll(s){return D.query(this,String(s),true)},\n"
+" getElementsByTagName(t){return D.query(this,t==='*'?'*':String(t),true)},\n"
+" getElementsByClassName(c){return D.query(this,String(c).trim().split(/\\s+/).map(x=>'.'+x).join(''),true)},\n"
+" matches(s){return D.matches(this,String(s))},\n"
+" closest(s){for(let n=this;n&&D.type(n)===1;n=D.rel(n,0))if(D.matches(n,s))return n;return null},\n"
+" insertAdjacentHTML(pos,h){const t=document.createElement('div');D.setHtml(t,String(h));const k=D.kids(t,false);\n"
+"  pos=String(pos).toLowerCase();for(const x of k){if(pos==='beforebegin')this.before(x);else if(pos==='afterbegin')ins(this,x,D.rel(this,1));\n"
+"  else if(pos==='beforeend')ins(this,x,null);else if(pos==='afterend')this.after(x)}},\n"
+" insertAdjacentElement(pos,e){this.insertAdjacentHTML(pos,'');pos=String(pos).toLowerCase();if(pos==='beforebegin')this.before(e);\n"
+"  else if(pos==='afterbegin')ins(this,e,D.rel(this,1));else if(pos==='beforeend')ins(this,e,null);else this.after(e);return e},\n"
+" addEventListener(t,f,o){if(!f)return;let m=L.get(this);if(!m)L.set(this,m={});const a=m[t]||(m[t]=[]);\n"
+"  if(!a.some(e=>e.f===f))a.push({f,once:!!(o&&o.once)})},\n"
+" removeEventListener(t,f){const m=L.get(this);if(m&&m[t])m[t]=m[t].filter(e=>e.f!==f)},\n"
+" dispatchEvent(e){return !fire(this,e)},\n"
+" click(){fire(this,new Event('click',{bubbles:true}))}, focus(){}, blur(){}, scrollIntoView(){},\n"
+" getBoundingClientRect(){return {x:0,y:0,left:0,top:0,right:0,bottom:0,width:0,height:0}},\n"
+" toString(){return '[object '+(D.type(this)===3?'Text':'HTMLElement')+']'}});\n"
+"class Event{constructor(type,o){this.type=String(type);this.bubbles=!!(o&&o.bubbles);this.cancelable=true;\n"
+" this.defaultPrevented=false;this._stop=false;this.target=null;this.currentTarget=null;this.timeStamp=D.now()}\n"
+" preventDefault(){this.defaultPrevented=true} stopPropagation(){this._stop=true} stopImmediatePropagation(){this._stop=this._imm=true}}\n"
+"class CustomEvent extends Event{constructor(t,o){super(t,o);this.detail=o&&o.detail!==undefined?o.detail:null}}\n"
+"const attrFns=new WeakMap();\n"
+"function attrHandler(n,t){if(!(n instanceof N)||D.type(n)!==1)return null;const code=D.getAttr(n,'on'+t);if(!code)return null;\n"
+" let c=attrFns.get(n);if(!c)attrFns.set(n,c={});if(!c[t]||c[t].code!==code){let f=null;try{f=new Function('event',code)}catch(e){report(e)}c[t]={code,f}}return c[t].f}\n"
+"function report(e){D.log('Xato:',e&&e.stack?String(e)+'\\n'+e.stack:String(e))}\n"
+"function invoke(n,f,e){try{const r=f.call(n,e);if(r===false)e.preventDefault()}catch(x){report(x)}}\n"
+"function callAt(n,e){e.currentTarget=n;const m=L.get(n);const a=m&&m[e.type];\n"
+" if(a)for(const l of a.slice()){if(l.once)n.removeEventListener(e.type,l.f);invoke(n,l.f,e);if(e._imm)return}\n"
+" const h=n['on'+e.type];if(typeof h==='function')invoke(n,h,e);else{const f=attrHandler(n,e.type);if(f)invoke(n,f,e)}}\n"
+"function fire(t,e){e.target=t;const path=[];if(t instanceof N)for(let n=t;n;n=D.rel(n,0))path.push(n);else path.push(t);if(path[path.length-1]===document)path.push(g);\n"
+" for(const n of path){callAt(n,e);if(e._stop||!e.bubbles)break}return e.defaultPrevented}\n"
+"function N(){} N.prototype=P; P.constructor=N; D.Node=N;\n"
+"const document=D.root();\n"
+"Object.assign(document,{\n"
+" getElementById(i){return D.byId(String(i))}, createElement(t){return D.create(String(t))},\n"
+" createElementNS(ns,t){return D.create(String(t))},\n"
+" createTextNode(s){return D.createText(String(s))}, createComment(){return D.createText('')},\n"
+" createDocumentFragment(){const f=D.create('span');frags.add(f);return f},\n"
+" createEvent(){return new Event('')}, hasFocus(){return true}});\n"
+"def(document,'body',function(){return D.body()});\n"
+"def(document,'documentElement',function(){return D.query(document,'html',false)||D.body()});\n"
+"const head=D.create('span');def(document,'head',()=>head);\n"
+"def(document,'title',function(){return D.title()},function(v){D.title(String(v))});\n"
+"def(document,'URL',function(){return D.url()}); def(document,'readyState',()=>g.__ready?'complete':'loading');\n"
+"def(document,'cookie',()=>'',()=>{});\n"
+"def(document,'nodeName',()=>'#document');\n"
+"function parseURL(u){const m=/^([a-z][a-z0-9+.-]*:)\\/\\/([^\\/?#:]*)(:\\d+)?([^?#]*)(\\?[^#]*)?(#.*)?$/i.exec(u)||[];\n"
+" return {href:u,protocol:m[1]||'',hostname:m[2]||'',host:(m[2]||'')+(m[3]||''),port:(m[3]||'').slice(1),pathname:m[4]||'/',search:m[5]||'',hash:m[6]||'',\n"
+"  origin:(m[1]||'')+'//'+(m[2]||'')+(m[3]||'')}}\n"
+"const loc={assign(u){D.navigate(String(u))},replace(u){D.navigate(String(u))},reload(){D.navigate(D.url())},toString(){return D.url()}};\n"
+"for(const k of ['href','protocol','hostname','host','port','pathname','search','hash','origin'])\n"
+" def(loc,k,()=>parseURL(D.url())[k],k==='href'?(v=>D.navigate(String(v))):(k==='hash'?(()=>{}):undefined));\n"
+"const store=()=>{const m=new Map();return {getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{m.set(String(k),String(v))},\n"
+" removeItem:k=>{m.delete(String(k))},clear:()=>m.clear(),key:i=>[...m.keys()][i]??null,get length(){return m.size}}};\n"
+"const cons={};for(const k of ['log','info','warn','error','debug'])cons[k]=(...a)=>D.log(...a.map(x=>{try{return typeof x==='object'&&x!==null&&!(x instanceof N)?JSON.stringify(x):String(x)}catch(e){return String(x)}}));\n"
+"const timer=(f,ms,rep,args)=>D.setTimer(typeof f==='function'?(args.length?()=>f(...args):f):String(f),+ms||0,rep);\n"
+"Object.assign(g,{window:g,self:g,document,Event,CustomEvent,Node:N,HTMLElement:N,Element:N,location:loc,\n"
+" localStorage:store(),sessionStorage:store(),console:cons,\n"
+" navigator:{userAgent:'Mozilla/5.0 (Linux) NurOS Brauzer',language:'uz',languages:['uz','ru','en'],onLine:true,platform:'Linux'},\n"
+" alert:m=>D.alert(m===undefined?'':String(m)),confirm:m=>{D.alert(String(m));return true},prompt:()=>null,\n"
+" setTimeout:(f,ms,...a)=>timer(f,ms,false,a),setInterval:(f,ms,...a)=>timer(f,ms,true,a),\n"
+" clearTimeout:D.clearTimer,clearInterval:D.clearTimer,queueMicrotask:f=>Promise.resolve().then(f),\n"
+" requestAnimationFrame:f=>D.setTimer(()=>f(D.now()),16,false),cancelAnimationFrame:D.clearTimer,\n"
+" performance:{now:D.now},devicePixelRatio:1,scrollTo(){},scrollBy(){},scroll(){},\n"
+" getComputedStyle:e=>e.style,matchMedia:q=>({matches:false,media:q,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}}),\n"
+" history:{length:1,back(){},forward(){},go(){},pushState(){},replaceState(){},state:null},\n"
+" addEventListener:P.addEventListener,removeEventListener:P.removeEventListener,dispatchEvent:P.dispatchEvent});\n"
+"def(g,'innerWidth',()=>D.width()); def(g,'innerHeight',()=>Math.round(D.width()*1.8));\n"
+"g.__dispatch=(n,t)=>fire(n||g,new Event(t,{bubbles:t!=='load'&&t!=='focus'&&t!=='blur'}));\n"
+"g.__runTimer=f=>{if(typeof f==='function')f();else (0,eval)(f)};\n"
+"g.__report=report;\n"
+"})(__dom);\n";
+
+/* ---------- Bajarish ---------- */
+static void report_exc(jsx_t *x) {
+    JSValue e = JS_GetException(x->ctx);
+    if (x->killed) {
+        fprintf(stderr, "js: skript juda uzoq ishladi — to'xtatildi\n");
+    } else {
+        JSValue glob = JS_GetGlobalObject(x->ctx);
+        JSValue rep = JS_GetPropertyStr(x->ctx, glob, "__report");
+        JS_FreeValue(x->ctx, glob);
+        if (JS_IsFunction(x->ctx, rep)) {
+            x->deadline = mono() + 0.05;
+            JSValue r = JS_Call(x->ctx, rep, JS_UNDEFINED, 1, (JSValueConst *)&e);
+            JS_FreeValue(x->ctx, r);
+        } else {
+            const char *s = JS_ToCString(x->ctx, e);
+            fprintf(stderr, "js: %s\n", s ? s : "?");
+            JS_FreeCString(x->ctx, s);
+        }
+        JS_FreeValue(x->ctx, rep);
+    }
+    JS_FreeValue(x->ctx, e);
+}
+
+static void begin(jsx_t *x, double budget) {
+    JS_UpdateStackTop(x->rt);
+    x->killed = 0;
+    x->deadline = mono() + budget;
+}
+
+static void run_jobs(jsx_t *x) {
+    JSContext *c;
+    for (int i = 0; i < MAX_JOBS; i++) {
+        x->deadline = mono() + EVENT_BUDGET;
+        x->killed = 0;
+        int r = JS_ExecutePendingJob(x->rt, &c);
+        if (r <= 0) {
+            if (r < 0) report_exc(x);
+            break;
+        }
+    }
+    x->deadline = 0;
+}
+
+static void js_teardown(hdoc_t *d) {
+    jsx_t *x = d->js;
+    if (!x) return;
+    for (int i = 0; i < x->ntimers; i++) JS_FreeValue(x->ctx, x->timers[i].fn);
+    free(x->timers);
+    JS_FreeValue(x->ctx, x->dispatch);
+    JS_FreeValue(x->ctx, x->run_timer);
+    if (d->dom)
+        for (dnode_t *n = d->dom->all; n; n = n->all_next)
+            if (n->js) {
+                JS_FreeValue(x->ctx, *(JSValue *)n->js);
+                free(n->js);
+                n->js = NULL;
+            }
+    JS_FreeContext(x->ctx);
+    JS_FreeRuntime(x->rt);
+    free(x);
+    d->js = NULL;
+}
+
+int bjs_active(const hdoc_t *d) { return d && d->js; }
+
+static int dispatch_to(jsx_t *x, dnode_t *target, const char *type);
+
+int bjs_start(hdoc_t *d, const bjs_host_t *host) {
+    if (!d || d->js || !d->nscripts || !html_js_enabled) return 0;
+    if (!dom_build(d)) return -1;
+    if (!node_class) JS_NewClassID(&node_class);
+    jsx_t *x = calloc(1, sizeof(*x));
+    if (!x) return -1;
+    x->d = d;
+    x->host = *host;
+    x->dispatch = x->run_timer = JS_UNDEFINED;
+    x->rt = JS_NewRuntime();
+    if (!x->rt) { free(x); return -1; }
+    JS_SetMemoryLimit(x->rt, JS_MEM_LIMIT);
+    JS_SetMaxStackSize(x->rt, JS_STACK);
+    JS_SetInterruptHandler(x->rt, interrupt, x);
+    JSClassDef cd = { .class_name = "HTMLElement" };
+    JS_NewClass(x->rt, node_class, &cd);
+    x->ctx = JS_NewContext(x->rt);
+    if (!x->ctx) { JS_FreeRuntime(x->rt); free(x); return -1; }
+    JS_SetContextOpaque(x->ctx, x);
+    d->js = x;
+    d->js_free = js_teardown;
+
+    JSValue proto = JS_NewObject(x->ctx);
+    JS_SetClassProto(x->ctx, node_class, JS_DupValue(x->ctx, proto));
+    JSValue domo = JS_NewObject(x->ctx);
+    JS_SetPropertyFunctionList(x->ctx, domo, dom_funcs, (int)(sizeof(dom_funcs) / sizeof(dom_funcs[0])));
+    JS_SetPropertyStr(x->ctx, domo, "proto", proto);
+    JSValue glob = JS_GetGlobalObject(x->ctx);
+    JS_SetPropertyStr(x->ctx, glob, "__dom", domo);
+
+    begin(x, 2.0);
+    JSValue r = JS_Eval(x->ctx, prelude, sizeof(prelude) - 1, "<nur>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(r)) report_exc(x);
+    JS_FreeValue(x->ctx, r);
+    x->dispatch = JS_GetPropertyStr(x->ctx, glob, "__dispatch");
+    x->run_timer = JS_GetPropertyStr(x->ctx, glob, "__runTimer");
+    JSAtom at = JS_NewAtom(x->ctx, "__dom");
+    JS_DeleteProperty(x->ctx, glob, at, 0);
+    JS_FreeAtom(x->ctx, at);
+
+    for (int i = 0; i < d->nscripts; i++) {
+        hscript_t *s = &d->scripts[i];
+        if (!s->code) continue;
+        char name[64];
+        snprintf(name, sizeof(name), "script%d.js", i + 1);
+        begin(x, SCRIPT_BUDGET);
+        r = JS_Eval(x->ctx, s->code, strlen(s->code), name, JS_EVAL_TYPE_GLOBAL);
+        if (JS_IsException(r)) report_exc(x);
+        JS_FreeValue(x->ctx, r);
+        run_jobs(x);
+    }
+    JS_SetPropertyStr(x->ctx, glob, "__ready", JS_TRUE);
+    JS_FreeValue(x->ctx, glob);
+    bjs_dispatch(d, d->dom->root, "DOMContentLoaded");
+    dispatch_to(x, NULL, "load"); /* window */
+    return 0;
+}
+
+int bjs_dispatch(hdoc_t *d, dnode_t *target, const char *type) {
+    jsx_t *x = d ? d->js : NULL;
+    if (!x || !target) return 0;
+    return dispatch_to(x, target, type);
+}
+
+/* target = NULL — window */
+static int dispatch_to(jsx_t *x, dnode_t *target, const char *type) {
+    if (!JS_IsFunction(x->ctx, x->dispatch)) return 0;
+    begin(x, EVENT_BUDGET);
+    JSValue args[2] = { target ? wrap(x->ctx, target) : JS_NULL, JS_NewString(x->ctx, type) };
+    JSValue r = JS_Call(x->ctx, x->dispatch, JS_UNDEFINED, 2, (JSValueConst *)args);
+    int prevented = 0;
+    if (JS_IsException(r)) report_exc(x);
+    else prevented = JS_ToBool(x->ctx, r) > 0;
+    JS_FreeValue(x->ctx, r);
+    JS_FreeValue(x->ctx, args[0]);
+    JS_FreeValue(x->ctx, args[1]);
+    run_jobs(x);
+    return prevented;
+}
+
+double bjs_next_timer(hdoc_t *d) {
+    jsx_t *x = d ? d->js : NULL;
+    if (!x || !x->ntimers) return -1;
+    double m = 1e18, now = mono();
+    for (int i = 0; i < x->ntimers; i++)
+        if (x->timers[i].when < m) m = x->timers[i].when;
+    return m > now ? m - now : 0;
+}
+
+int bjs_tick(hdoc_t *d) {
+    jsx_t *x = d ? d->js : NULL;
+    if (!x || !x->ntimers) return 0;
+    double now = mono();
+    /* hozir vaqti kelganlar (bajarilayotganda qo'shilganlari keyingi safar) */
+    int ids[64], n = 0;
+    for (int i = 0; i < x->ntimers && n < 64; i++)
+        if (x->timers[i].when <= now) ids[n++] = x->timers[i].id;
+    for (int k = 0; k < n; k++) {
+        int i = 0;
+        while (i < x->ntimers && x->timers[i].id != ids[k]) i++;
+        if (i == x->ntimers) continue; /* oldingi taymer o'chirdi */
+        JSValue fn = JS_DupValue(x->ctx, x->timers[i].fn);
+        if (x->timers[i].interval) x->timers[i].when = now + x->timers[i].interval / 1000.0;
+        else timer_drop(x, i);
+        begin(x, EVENT_BUDGET);
+        JSValue r = JS_Call(x->ctx, x->run_timer, JS_UNDEFINED, 1, (JSValueConst *)&fn);
+        if (JS_IsException(r)) report_exc(x);
+        JS_FreeValue(x->ctx, r);
+        JS_FreeValue(x->ctx, fn);
+        run_jobs(x);
+    }
+    return n > 0;
+}

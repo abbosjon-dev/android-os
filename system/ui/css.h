@@ -72,6 +72,13 @@ int css_rule_count(const css_sheet_t *s);
 void css_parse_decls(const char *text, int len, css_decl_t *out);
 /* chain[0..n-1] — ildizdan elementgacha (oxirgisi — elementning o'zi). inline — style="" (NULL bo'lishi mumkin). */
 void css_compute(const css_sheet_t *s, const css_elem_t *chain, int n, const css_decl_t *inline_, css_decl_t *out);
+/* Selektor ro'yxati (JavaScript uchun). NULL — qo'llanmaydigan selektor. */
+typedef struct css_sel css_sel_t;
+css_sel_t *css_sel_compile(const char *sel);
+int css_sel_match(const css_sel_t *s, const css_elem_t *chain, int n);
+void css_sel_free(css_sel_t *s);
+/* d da berilgan xususiyatlarni o ga ko'chiradi (o'ng tomondagi ustun). */
+void css_decl_merge(css_decl_t *o, const css_decl_t *d);
 /* Rang matnini o'qish (#rgb, #rrggbb, rgb(), nomlar). 1 — muvaffaqiyat. */
 int css_color(const char *v, int n, uint32_t *out);
 

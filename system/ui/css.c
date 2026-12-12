@@ -716,6 +716,44 @@ static int match_at(const rule_t *r, int ci, const css_elem_t *chain, int ei) {
     return 0;
 }
 
+/* ---------- Selektorlar (JavaScript: querySelector, matches) ---------- */
+struct css_sel { rule_t *r; int n; };
+
+void css_sel_free(css_sel_t *s) {
+    if (!s) return;
+    for (int i = 0; i < s->n; i++)
+        for (int k = 0; k < MAX_COMP; k++) comp_free(&s->r[i].c[k]);
+    free(s->r);
+    free(s);
+}
+
+css_sel_t *css_sel_compile(const char *sel) {
+    css_sel_t *s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    const char *p = sel, *e = sel + strlen(sel);
+    while (p < e) {
+        const char *q = p;
+        while (q < e && *q != ',') q++;
+        rule_t *nr = realloc(s->r, sizeof(rule_t) * (size_t)(s->n + 1));
+        if (!nr) { css_sel_free(s); return NULL; }
+        s->r = nr;
+        rule_t *r = &s->r[s->n];
+        int ok = parse_selector(p, q, r);
+        s->n++;
+        if (!ok) { css_sel_free(s); return NULL; }
+        p = q < e ? q + 1 : q;
+    }
+    if (!s->n) { css_sel_free(s); return NULL; }
+    return s;
+}
+
+int css_sel_match(const css_sel_t *s, const css_elem_t *chain, int n) {
+    if (!s || n <= 0) return 0;
+    for (int i = 0; i < s->n; i++)
+        if (match_at(&s->r[i], s->r[i].n - 1, chain, n - 1)) return 1;
+    return 0;
+}
+
 /* ---------- Jadval ---------- */
 static int media_ok(const char *p, const char *e) {
     char buf[512];
@@ -878,6 +916,8 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
     if (m & CP_WIDTH) { o->width_unit = d->width_unit; o->width = d->width; }
     o->set |= m;
 }
+
+void css_decl_merge(css_decl_t *o, const css_decl_t *d) { apply(o, d, 0); }
 
 typedef struct { int spec, order, decl; } hit_t;
 
