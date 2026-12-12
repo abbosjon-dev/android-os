@@ -48,6 +48,10 @@ case "$NUR_ARCH" in
     ;;
 esac
 
+# Ko'p barmoqli sensor (QEMU 8.0+)
+MTOUCH=()
+if "$QEMU" -device help 2>/dev/null | grep -q virtio-multitouch-pci; then MTOUCH=(-device virtio-multitouch-pci,id=mt); fi
+
 exec "$QEMU" \
   "${ACCEL[@]}" "${MACHINE[@]}" -m "$MEM" -smp 2 \
   -kernel "$KERNEL" -initrd "$INITRD" \
@@ -55,7 +59,8 @@ exec "$QEMU" \
   -drive file="$DATA_IMG",if=none,id=data,format=raw -device virtio-blk-pci,drive=data \
   -device virtio-gpu-pci,xres="$WIDTH",yres="$HEIGHT" \
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
-  -device virtio-tablet-pci \
+  -device virtio-tablet-pci,id=tablet \
+  "${MTOUCH[@]}" \
   -device virtio-keyboard-pci \
   -serial "${QEMU_SERIAL:-mon:stdio}" \
   "${DISPLAY_ARGS[@]}" \

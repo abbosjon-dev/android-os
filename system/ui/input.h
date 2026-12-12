@@ -10,7 +10,15 @@ typedef enum {
     EV_KEY_RELEASE,
     EV_TEXT,    /* matn kiritildi (ekran yoki jismoniy klaviaturadan) */
     EV_PASTE,   /* so'ralgan almashinuv buferi keldi: ui_clip_text() */
+    EV_PINCH,   /* ikki barmoq: x,y — markaz, key — PINCH_*, mods — masshtab ×1000 (boshlanishga nisbatan; END — oxirgi qiymat) */
 } event_type_t;
+
+/* Ko'p barmoq. Birinchi barmoq odatdagi EV_POINTER_* hodisalarini beradi. Ikkinchi barmoq
+ * tushganda birinchisi bekor qilinadi (EV_POINTER_UP, key = PTR_CANCEL, ekrandan tashqarida)
+ * va EV_PINCH hodisalari boshlanadi. event_t tuzilishi o'zgarmagan — eski ilovalar ham ishlaydi. */
+enum { PINCH_BEGIN = 0, PINCH_UPDATE = 1, PINCH_END = 2 };
+#define PTR_CANCEL 1
+#define PINCH_SCALE(e) ((float)(e)->mods / 1000.0f)
 
 /* event_t.mods */
 #define MOD_SHIFT 1

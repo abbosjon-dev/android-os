@@ -80,7 +80,7 @@ static int pool_add(hdoc_t *d, const char *s, int n) {
 static void op(hdoc_t *d, int kind, int tag, int a, int b, int c) {
     if (d->nops >= MAX_OPS) return;
     GROW(d->ops, d->nops, d->cops);
-    d->ops[d->nops++] = (hop_t){ kind, tag, a, b, c };
+    d->ops[d->nops++] = (hop_t){ kind, tag, a, b, c, -1, -1, -1 };
 }
 
 /* ---------- Belgilar (entity) ---------- */
@@ -359,7 +359,31 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
         c = attr_find(at, na, "start") ? attr_int(attr_find(at, na, "start")) : 1;
         break;
     }
+    int before = d->nops;
     op(d, OP_OPEN, tag, a, flags, c);
+    if (d->nops == before) return;
+    hop_t *o = &d->ops[d->nops - 1];
+    const attr_t *id = attr_find(at, na, "id"), *cl = attr_find(at, na, "class"), *st = attr_find(at, na, "style");
+    if (id && id->vl) o->id = pool_add(d, id->val, id->vl);
+    if (cl && cl->vl) o->cls = pool_add(d, cl->val, cl->vl);
+    if (st && st->vl) {
+        css_decl_t dc;
+        memset(&dc, 0, sizeof(dc));
+        css_parse_decls(st->val, st->vl, &dc);
+        if (dc.set) {
+            GROW(d->inl, d->ninl, d->cinl);
+            d->inl[d->ninl] = dc;
+            o->sty = d->ninl++;
+        }
+    }
+}
+
+void html_add_css(hdoc_t *d, const char *text, int len) {
+    if (!d || !text || len <= 0) return;
+    if (!d->css) d->css = css_new();
+    css_parse(d->css, text, len);
+    free(d->ostyle_ok); /* kesh endi eskirgan */
+    d->ostyle_ok = NULL;
 }
 
 hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *ctype) {
@@ -411,6 +435,14 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
         char name[16];
         snprintf(name, sizeof(name), "%.*s", nlen < 15 ? nlen : 15, ns);
         for (char *c = name; *c; c++) *c = (char)tolower((unsigned char)*c);
+        if (!closing && !strcmp(name, "style")) {
+            const char *e = find_ci(p, end, "</style");
+            html_add_css(d, p, (int)((e ? e : end) - p));
+            if (!e) { p = end; continue; }
+            const char *ge = memchr(e, '>', (size_t)(end - e));
+            p = ge ? ge + 1 : end;
+            continue;
+        }
         /* Ichidagi matni ko'rsatilmaydigan teglar */
         static const char *const skip[] = { "script", "style", "template", "svg", "math", "iframe", "select",
                                             "object", "canvas", "audio", "noembed", "head-x" };
@@ -441,6 +473,16 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
         }
         attr_t at[24];
         int na = parse_attrs(ne, tag_end, at, 24);
+        if (!closing && !strcmp(name, "link")) {
+            const attr_t *rel = attr_find(at, na, "rel"), *h = attr_find(at, na, "href"), *m = attr_find(at, na, "media");
+            int print_only = m && find_ci(m->val, m->val + m->vl, "print") && !find_ci(m->val, m->val + m->vl, "screen");
+            if (rel && h && h->vl && find_ci(rel->val, rel->val + rel->vl, "stylesheet") &&
+                !find_ci(rel->val, rel->val + rel->vl, "alternate") && !print_only && d->ncss_urls < 8) {
+                add_link(d, h->val, h->vl);
+                d->css_urls[d->ncss_urls++] = d->links[--d->nlinks];
+            }
+            continue;
+        }
         if (!closing && !strcmp(name, "base")) {
             const attr_t *h = attr_find(at, na, "href");
             if (h) {
@@ -469,8 +511,9 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
                 }
                 const char *ge = s < end ? memchr(s, '>', (size_t)(end - s)) : NULL;
                 p = ge ? ge + 1 : end;
+                continue;
             }
-            continue;
+            if (tag == T_OTHER) continue;
         }
         if (!closing && tag == T_TEXTAREA) {
             handle_tag(d, tag, 0, at, na);
@@ -520,13 +563,17 @@ void html_free(hdoc_t *d) {
     }
     free(d->links); free(d->imgs); free(d->forms); free(d->fields);
     free(d->pool); free(d->ops); free(d->box);
+    for (int i = 0; i < d->ncss_urls; i++) free(d->css_urls[i]);
+    css_free(d->css);
+    free(d->inl); free(d->ostyle); free(d->ostyle_ok);
     free(d);
 }
 
 const char *html_text(const hdoc_t *d, const hbox_t *b) { return d->pool + b->off; }
 
 /* ---------- Joylashuv ---------- */
-#define CSS(v) ((int)((v) * 1.9f * ui_scale + 0.5f))
+float html_zoom = 1.0f;
+#define CSS(v) ((int)((v) * 1.9f * ui_scale * html_zoom + 0.5f))
 
 int html_base_size(void) { return CSS(16); }
 
@@ -534,6 +581,12 @@ typedef struct {
     int tag;
     int font, size, link, pre, hidden, center, underline, button, field;
     uint32_t color;
+    uint32_t ibg;           /* qatordagi matn foni (CSS, inline element) */
+    int right;              /* text-align: right */
+    int block;              /* blok element (CSS display hisobga olingan) */
+    int bg_box, bg_y0;      /* blok foni: HB_RECT indeksi va boshlanish y */
+    int mb;                 /* CSS margin-bottom (-1 — standart) */
+    int id, cls;            /* selektorlar uchun (pool ofseti, -1 — yo'q) */
     int indent;
     int list_ord, list_n;   /* ol uchun hisoblagich */
     int quote_box;          /* blockquote chizig'i */
@@ -570,7 +623,7 @@ static void finish_line(lay_t *L) {
     hdoc_t *d = L->d;
     if (L->line_start >= d->nbox && L->x == L->lx) return; /* bo'sh qator */
     int lh = L->line_h;
-    int minx = 1 << 30, maxx = 0, center = top(L)->center;
+    int minx = 1 << 30, maxx = 0, center = top(L)->center, right = top(L)->right;
     for (int i = L->line_start; i < d->nbox; i++) {
         hbox_t *b = &d->box[i];
         if (b->kind == HB_RECT && b->w == 0) continue;
@@ -580,6 +633,11 @@ static void finish_line(lay_t *L) {
             b->y = L->y + lh - b->h - (b->kind == HB_FIELD ? CSS(4) : 0);
         if (b->x < minx) minx = b->x;
         if (b->x + b->w > maxx) maxx = b->x + b->w;
+    }
+    if (right && maxx > minx && !center) {
+        int shift = L->width - maxx;
+        if (shift > 0)
+            for (int i = L->line_start; i < d->nbox; i++) d->box[i].x += shift;
     }
     if (center && maxx > minx) {
         int shift = (L->width - (maxx - minx)) / 2 - minx;
@@ -634,7 +692,7 @@ static void place_text(lay_t *L, const char *w, int n, int add_space) {
     hbox_t *last = d->nbox > L->line_start ? &d->box[d->nbox - 1] : NULL;
     /* oldingi quti bilan birlashtirish (bir xil uslub, matn pool oxirida) */
     if (last && last->kind == HB_TEXT && last->font == s->font && last->size == s->size && last->color == s->color &&
-        last->link == s->link && last->field == s->field && last->off + last->len + 1 == d->plen &&
+        last->link == s->link && last->field == s->field && last->bg == s->ibg && last->off + last->len + 1 == d->plen &&
         last->x + last->w == L->x) {
         if (d->plen + n + 2 > d->pcap) {
             d->pcap = d->pcap * 2 + n + 64;
@@ -660,6 +718,7 @@ static void place_text(lay_t *L, const char *w, int n, int add_space) {
     b->font = (uint8_t)s->font;
     b->size = s->size;
     b->color = s->color;
+    b->bg = s->ibg;
     b->underline = (uint8_t)s->underline;
     b->button = (uint8_t)s->button;
     b->link = s->link;
@@ -788,6 +847,63 @@ static void push(lay_t *L, int tag) {
     st_t *s = top(L);
     s->tag = tag;
     s->list_n = 0;
+    s->bg_box = -1;
+    s->mb = -1;
+    s->id = s->cls = -1;
+    s->block = is_block(tag);
+}
+
+/* ---------- CSS ---------- */
+static int css_active(const hdoc_t *d) { return (d->css && css_rule_count(d->css) > 0) || d->ninl > 0; }
+
+static int luma(uint32_t c) { return (int)((((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000); }
+
+/* Muallif rangini mavzuga moslash: tungi rejimda qora matn o'qilmaydi. */
+static uint32_t adapt_fg(uint32_t c) {
+    if ((c >> 24) < 40) return 0;
+    c |= 0xFF000000u;
+    if (theme.dark && luma(c) < 150) return color_mix(c, theme.text, 160);
+    if (!theme.dark && luma(c) > 225) return color_mix(c, theme.text, 160);
+    return c;
+}
+
+static uint32_t adapt_bg(uint32_t c) {
+    if ((c >> 24) < 40) return 0;
+    if (theme.dark) return luma(c) > 110 ? 0 : c | 0xFF000000u; /* tungi rejimda och fonlar chizilmaydi */
+    return c | 0xFF000000u;
+}
+
+/* Element uchun hisoblangan uslub (kesh bilan). chain — st[1..sp] (+ o, agar extra). */
+static const css_decl_t *style_of(lay_t *L, const hop_t *o, int extra) {
+    hdoc_t *d = L->d;
+    if (!css_active(d)) return NULL;
+    int idx = (int)(o - d->ops);
+    if (!d->ostyle_ok) {
+        free(d->ostyle);
+        d->ostyle = calloc((size_t)d->nops + 1, sizeof(css_decl_t));
+        d->ostyle_ok = calloc((size_t)d->nops + 1, 1);
+        if (!d->ostyle || !d->ostyle_ok) return NULL;
+    }
+    if (!d->ostyle_ok[idx]) {
+        css_elem_t chain[258];
+        int n = 0;
+        for (int i = 1; i <= L->sp; i++) {
+            st_t *t = &L->st[i];
+            chain[n++] = (css_elem_t){ tag_names[t->tag], t->id >= 0 ? d->pool + t->id : NULL,
+                                       t->cls >= 0 ? d->pool + t->cls : NULL };
+        }
+        if (extra)
+            chain[n++] = (css_elem_t){ tag_names[o->tag], o->id >= 0 ? d->pool + o->id : NULL,
+                                       o->cls >= 0 ? d->pool + o->cls : NULL };
+        css_compute(d->css, chain, n, o->sty >= 0 ? &d->inl[o->sty] : NULL, &d->ostyle[idx]);
+        d->ostyle_ok[idx] = 1;
+    }
+    return d->ostyle[idx].set ? &d->ostyle[idx] : NULL;
+}
+
+static int leaf_hidden(lay_t *L, const hop_t *o) {
+    const css_decl_t *c = style_of(L, o, 1);
+    return c && (((c->set & CP_DISPLAY) && c->display == CSS_DISP_NONE) || ((c->set & CP_VIS) && c->hidden));
 }
 
 static void pop_to(lay_t *L, int tag);
@@ -830,13 +946,15 @@ static void open_tag(lay_t *L, const hop_t *o) {
         L->last_margin = CSS(10);
         return;
     }
-    if (t == T_IMG) { place_img(L, o->a, o->c); return; }
-    if (t == T_INPUT) { if (o->a >= 0) place_field(L, o->a); return; }
+    if (t == T_IMG) { if (!leaf_hidden(L, o)) place_img(L, o->a, o->c); return; }
+    if (t == T_INPUT) { if (o->a >= 0 && !leaf_hidden(L, o)) place_field(L, o->a); return; }
     if (t == T_TEXTAREA) { if (o->a >= 0) place_field(L, o->a); push(L, t); top(L)->hidden = 1; return; }
 
     int bs = html_base_size();
     push(L, t);
     st_t *s = top(L);
+    s->id = o->id;
+    s->cls = o->cls;
     if (o->b & F_HIDDEN) s->hidden = 1;
     if (o->b & F_CENTER) s->center = 1;
     switch (t) {
@@ -864,7 +982,38 @@ static void open_tag(lay_t *L, const hop_t *o) {
         if (o->a >= 0) { s->button = 1; s->field = o->a; s->font = FONT_MEDIUM; }
         break;
     }
-    if (is_block(t)) {
+    /* Muallif uslublari (CSS) — standart uslublar ustidan */
+    const css_decl_t *cs = style_of(L, o, 0);
+    int css_mt = -1;
+    if (cs) {
+        st_t *par = &L->st[L->sp - 1];
+        if (cs->set & CP_DISPLAY) {
+            if (cs->display == CSS_DISP_NONE) s->hidden = 1;
+            else if (t != T_TD && t != T_TH) s->block = cs->display == CSS_DISP_BLOCK;
+        }
+        if ((cs->set & CP_VIS) && cs->hidden) s->hidden = 1;
+        if (cs->set & CP_COLOR) {
+            uint32_t c = adapt_fg(cs->color);
+            if (c) s->color = c;
+        }
+        if (cs->set & CP_FSIZE) {
+            int sz = cs->fsize_unit == CSS_FS_PX ? CSS(cs->fsize) : (int)((float)par->size * cs->fsize + 0.5f);
+            if (sz < CSS(8)) sz = CSS(8);
+            if (sz > CSS(80)) sz = CSS(80);
+            s->size = sz;
+        }
+        if (cs->set & CP_WEIGHT) s->font = cs->bold ? FONT_SEMIBOLD : FONT_REGULAR;
+        if ((cs->set & CP_ITALIC) && cs->italic && s->font == FONT_REGULAR) s->font = FONT_LIGHT;
+        if (cs->set & CP_ALIGN) {
+            s->center = cs->align == CSS_ALIGN_CENTER;
+            s->right = cs->align == CSS_ALIGN_RIGHT;
+        }
+        if (cs->set & CP_DECO) s->underline = cs->underline;
+        if (cs->set & CP_MT) css_mt = CSS(cs->mt);
+        if (cs->set & CP_MB) s->mb = CSS(cs->mb);
+        if ((cs->set & CP_ML) && s->block) s->indent += CSS(cs->ml);
+    }
+    if (s->block) {
         int margin = 0;
         switch (t) {
         case T_P: case T_UL: case T_OL: case T_DL: case T_PRE: case T_BLOCKQUOTE: case T_TABLE: case T_FIGURE:
@@ -874,6 +1023,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
         case T_LI: case T_TR: margin = CSS(3); break;
         }
         if ((t == T_UL || t == T_OL) && L->sp >= 2 && (L->st[L->sp - 1].tag == T_LI)) margin = 0;
+        if (css_mt >= 0) margin = css_mt;
         /* indent o'zgarishi block_break'da hisobga olinishi uchun */
         block_break(L, margin);
         if (t == T_BLOCKQUOTE) {
@@ -882,6 +1032,23 @@ static void open_tag(lay_t *L, const hop_t *o) {
             s->quote_box = L->d->nbox - 1;
             s->y0 = L->y;
             L->line_start = L->d->nbox;
+        }
+        if (cs && (cs->set & CP_BG) && !s->hidden) {
+            uint32_t bg = adapt_bg(cs->bg);
+            if (bg && (t == T_BODY || t == T_HTML)) L->d->bg = bg;
+            else if (bg) { /* blok foni: yopilganda balandligi aniqlanadi */
+                hbox_t *b = add_box(L, HB_RECT);
+                if (b) {
+                    b->x = L->lx; b->y = L->y; b->w = L->width - L->lx; b->h = 0; b->color = bg;
+                    s->bg_box = L->d->nbox - 1;
+                    s->bg_y0 = L->y;
+                    L->y += CSS(6);
+                    s->indent += CSS(8);
+                    L->width -= CSS(8); /* o'ng ichki chekinish; yopilganda qaytadi */
+                    L->lx = L->x = s->indent;
+                    L->line_start = L->d->nbox;
+                }
+            }
         }
         if (t == T_LI && !s->hidden) {
             st_t *par = L->sp >= 1 ? &L->st[L->sp - 1] : NULL;
@@ -898,9 +1065,12 @@ static void open_tag(lay_t *L, const hop_t *o) {
             s->link = save_link;
             L->x = save_x;
         }
-    } else if (t == T_TD || t == T_TH) {
-        if (L->x > L->lx) L->x += CSS(14);
-        L->space = 0;
+    } else {
+        if (t == T_TD || t == T_TH) {
+            if (L->x > L->lx) L->x += CSS(14);
+            L->space = 0;
+        }
+        if (cs && (cs->set & CP_BG) && !s->hidden) s->ibg = adapt_bg(cs->bg);
     }
 }
 
@@ -911,13 +1081,22 @@ static void close_top(lay_t *L) {
         finish_line(L);
         L->d->box[s->quote_box].h = L->y - s->y0;
     }
-    int block = is_block(t);
+    if (s->bg_box >= 0 && s->bg_box < L->d->nbox) {
+        finish_line(L);
+        L->y += CSS(6);
+        L->d->box[s->bg_box].h = L->y - s->bg_y0;
+        L->last_margin = 0;
+        L->width += CSS(8);
+    }
+    int block = s->block;
     int margin = 0;
     switch (t) {
     case T_P: case T_UL: case T_OL: case T_DL: case T_PRE: case T_BLOCKQUOTE: case T_TABLE: case T_FIGURE:
         margin = CSS(10); break;
     case T_H1: case T_H2: case T_H3: case T_H4: case T_H5: case T_H6: margin = CSS(8); break;
     }
+    if (s->mb >= 0) margin = s->mb;
+    if (block) finish_line(L); /* oxirgi qator shu elementning tekislanishi bilan */
     if (L->sp > 0) L->sp--;
     if (block) block_break(L, margin);
 }
@@ -944,7 +1123,9 @@ void html_layout(hdoc_t *d, int width) {
     memset(&L, 0, sizeof(L));
     L.d = d;
     L.width = width;
+    d->bg = 0;
     st_t *s = &L.st[0];
+    s->id = s->cls = s->bg_box = s->mb = -1;
     s->font = FONT_REGULAR;
     s->size = html_base_size();
     s->color = theme.text;

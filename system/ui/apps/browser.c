@@ -66,6 +66,9 @@ static hdoc_t *doc;
 static char doc_url[2048];
 static int doc_secure, doc_gen;
 static int lay_w = -1, lay_dark = -1;
+static float zoom0, pinch_anchor; /* chimdish: boshlang'ich masshtab, langar (hujjat ulushi) */
+static int pinch_cy, pinch_on;
+static double pinch_relayout_t;
 static scroll_t sc;
 static char status_msg[160];
 static double load_t0;
@@ -230,6 +233,19 @@ static void *page_worker(void *arg) {
     }
     free(data);
     free(post);
+    /* tashqi uslublar (<link rel=stylesheet>) — sahifa bilan birga, ko'rsatishdan oldin */
+    for (int i = 0; d && i < d->ncss_urls; i++) {
+        pthread_mutex_lock(&mu);
+        int stale = gen != pg.gen;
+        pthread_mutex_unlock(&mu);
+        if (stale) break;
+        unsigned char *css = NULL;
+        size_t cl = 0;
+        char cerr[96];
+        if (http_fetch(d->css_urls[i], &css, &cl, 1u << 20, 8000, cerr, sizeof(cerr), NULL) > 0 && css)
+            html_add_css(d, (const char *)css, (int)cl);
+        free(css);
+    }
     pthread_mutex_lock(&mu);
     if (gen == pg.gen) {
         pg.status = st;
@@ -466,9 +482,10 @@ static rect_t field_inner(rect_t fr) { return rect_make(fr.x + DP(14), fr.y + DP
 
 static void draw_page(surface_t *s, rect_t pr) {
     uint32_t bg = theme.dark ? RGB(22, 24, 30) : RGB(255, 255, 255);
+    if (doc) ensure_layout(pr);
+    if (doc && doc->bg >> 24) bg = doc->bg; /* body { background } (tungi rejimda faqat to'q ranglar) */
     gfx_fill_rect(s, pr, bg);
     if (!doc) return;
-    ensure_layout(pr);
     gfx_set_clip(s, rect_intersect(s->clip, pr));
     int ox = pr.x + margin(), oy = pr.y + margin() - (int)sc.offset;
     int top_ = pr.y - oy, bot = pr.y + pr.h - oy;
@@ -479,6 +496,7 @@ static void draw_page(surface_t *s, rect_t pr) {
         switch (b->kind) {
         case HB_TEXT:
             if (b->button) gfx_fill_rect(s, rect_make(x - DP(10), y - DP(4), b->w + DP(20), b->h + DP(8)), theme.surface2);
+            else if (b->bg >> 24) gfx_fill_rect(s, rect_make(x - DP(3), y - DP(2), b->w + DP(6), b->h + DP(4)), b->bg);
             text_draw_n(s, (font_weight_t)b->font, b->size, x, y, b->color, html_text(doc, b), b->len);
             if (b->underline)
                 gfx_fill_rect(s, rect_make(x, y + (int)(b->size * 1.12f), b->w, DP(2) > 1 ? DP(2) : 1),
@@ -643,8 +661,56 @@ static void set_focus(int f) {
     }
 }
 
+static void apply_zoom(rect_t pr) {
+    for (int i = 0; i < nflds; i++) flds[i].te.size = html_base_size();
+    lay_w = -1;
+    ensure_layout(pr);
+    if (doc && doc->height > 0) {
+        sc.offset = pinch_anchor * (float)doc->height - (float)(pinch_cy - pr.y);
+        if (sc.offset < 0) sc.offset = 0;
+    }
+}
+
+static void pinch_event(const event_t *ev, rect_t pr) {
+    if (!doc) return;
+    if (ev->key == PINCH_BEGIN) {
+        pinch_on = 1;
+        zoom0 = html_zoom;
+        pinch_cy = ev->y;
+        pinch_anchor = doc->height > 0 ? (sc.offset + (float)(ev->y - pr.y)) / (float)doc->height : 0;
+        sc.velocity = 0;
+        sc.dragging = 0;
+        lp_down = 0;
+        return;
+    }
+    if (!pinch_on) return;
+    if (ev->key == PINCH_UPDATE) { /* END masshtab olib kelmaydi — oxirgisi qoladi */
+        float z = zoom0 * PINCH_SCALE(ev);
+        if (z < 0.5f) z = 0.5f;
+        if (z > 3.0f) z = 3.0f;
+        html_zoom = z;
+    }
+    double t = now_s();
+    if (ev->key == PINCH_END) {
+        pinch_on = 0;
+        apply_zoom(pr);
+        ui_set_pref("browser_zoom", (int)(html_zoom * 100.0f + 0.5f));
+    } else if (t - pinch_relayout_t > 0.08) { /* tez-tez qayta joylamaslik */
+        pinch_relayout_t = t;
+        apply_zoom(pr);
+    }
+}
+
 static void event(const event_t *ev, rect_t c) {
     rect_t pr = page_rect(c);
+    if (ev->type == EV_PINCH) { pinch_event(ev, pr); return; }
+    /* ikkinchi barmoq tushganda bekor qilingan bosish — havola emas */
+    if (ev->type == EV_POINTER_UP && ev->key == PTR_CANCEL) {
+        lp_down = 0;
+        sc.moved = 0;
+        sc.dragging = 0;
+        return;
+    }
     /* Klaviatura: fokusdagi maydonga */
     if (ev->type == EV_TEXT || ev->type == EV_KEY_PRESS || ev->type == EV_PASTE) {
         if (focus == -2) {
@@ -770,6 +836,8 @@ static void open_app(void) {
         addr.size = DP(26);
         snprintf(doc_url, sizeof(doc_url), "%s", HOME_URL);
         nhist = 1;
+        int zp = prefs_get_int("browser_zoom", 100);
+        if (zp >= 50 && zp <= 300) html_zoom = (float)zp / 100.0f;
         snprintf(hist[0].url, sizeof(hist[0].url), "%s", HOME_URL);
         const char *start = getenv("NUR_BROWSER_URL"); /* test uchun */
         if (start && *start) navigate(start, NULL);

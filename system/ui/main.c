@@ -887,7 +887,7 @@ static void handle(const event_t *ev) {
         event_t *e = (event_t *)ev;
         e->mods = (shift_down ? MOD_SHIFT : 0) | (ctrl_down ? MOD_CTRL : 0);
     }
-    if (ev->type != EV_TEXT) ptr_update(ev);
+    if (ev->type != EV_TEXT && ev->type != EV_PINCH) ptr_update(ev);
 
     if (ev->type == EV_KEY_PRESS && (ev->key == KEY_ESC || ev->key == KEY_HOMEPAGE || ev->key == KEY_BACK)) {
         if (panel_target > 0) { panel_target = 0; if (!ui_animations()) panel_pos = 0; }

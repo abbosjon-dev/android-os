@@ -2,7 +2,7 @@
  *
  * Ikki bosqich:
  *   html_parse()  — HTML matnini teglar va matn ro'yxatiga aylantiradi (havolalar, rasmlar,
- *                   formalar shu yerda yig'iladi; JavaScript va CSS bajarilmaydi);
+ *                   formalar, <style> va <link> uslublari shu yerda yig'iladi; JavaScript bajarilmaydi);
  *   html_layout() — berilgan kenglik uchun qutilar (matn, rasm, maydon) joylashuvini hisoblaydi.
  * Rasm o'lchami ma'lum bo'lganda (yuklangandan keyin) qayta joylashtiriladi.
  */
@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 
+#include "css.h"
 #include "font.h"
 
 enum { HB_TEXT, HB_RECT, HB_IMG, HB_FIELD };
@@ -20,6 +21,7 @@ typedef struct {
     int x, y, w, h;
     int size;
     uint32_t color;
+    uint32_t bg;       /* HB_TEXT: CSS fon rangi (alfa 0 — yo'q) */
     int off, len;      /* HB_TEXT: matn doc->pool ichida */
     int link;          /* doc->links indeksi yoki -1 */
     int img;           /* HB_IMG: doc->imgs indeksi */
@@ -48,6 +50,7 @@ typedef struct {
 
 typedef struct {
     int kind, tag, a, b, c;  /* ichki: teglar va matn ro'yxati */
+    int id, cls, sty;        /* OP_OPEN: id / class (pool ofseti) va style="" (doc->inl indeksi), yo'q — -1 */
 } hop_t;
 
 typedef struct {
@@ -64,6 +67,15 @@ typedef struct {
     int nforms, cforms;
     hfield_t *fields;
     int nfields, cfields;
+    /* CSS */
+    css_sheet_t *css;
+    css_decl_t *inl;         /* style="" atributlari */
+    int ninl, cinl;
+    char *css_urls[8];       /* <link rel=stylesheet> — brauzer yuklab html_add_css() bilan qo'shadi */
+    int ncss_urls;
+    css_decl_t *ostyle;      /* har bir OP_OPEN uchun hisoblangan uslub (kesh) */
+    uint8_t *ostyle_ok;
+    uint32_t bg;             /* body/html foni (alfa 0 — yo'q) */
     char title[160];
     char base[2048];
     /* html_layout natijasi */
@@ -77,9 +89,12 @@ hdoc_t *html_parse(const char *html, int len, const char *url, const char *conte
 /* Oddiy matnni (text/plain) hujjatga aylantiradi. */
 hdoc_t *html_plain(const char *text, int len, const char *url);
 void html_layout(hdoc_t *d, int width);
+/* Tashqi uslublar jadvalini qo'shadi (keyingi html_layout qo'llaydi). */
+void html_add_css(hdoc_t *d, const char *text, int len);
 void html_free(hdoc_t *d);
 const char *html_text(const hdoc_t *d, const hbox_t *b);
 /* Matn qutisi uchun asosiy o'lcham (CSS 16px ga mos). */
 int html_base_size(void);
+extern float html_zoom; /* sahifa masshtabi (chimdish), 1.0 = asl */
 
 #endif
