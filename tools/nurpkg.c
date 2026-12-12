@@ -3,7 +3,7 @@
  *   nurpkg keygen <kalit.pem>                                  — muallif kaliti (ECDSA P-256)
  *   nurpkg build <manifest> <ilova> <kalit.pem> <chiqish.nurpkg> [arch]
  *   nurpkg info <fayl.nurpkg>
- *   nurpkg index <papka>                                       — do'kon uchun index.txt
+ *   nurpkg index <papka> [ombor_kaliti.pem] [kun]              — do'kon uchun index.txt (+ index.txt.sig)
  *   nurpkg fingerprint <kalit.pem | fayl.nurpkg>               — to'liq barmoq izi (ishonchli ro'yxat uchun)
  *
  * Kalitni yo'qotmang: ilovaning keyingi versiyalari ham shu kalit bilan imzolanishi kerak.
@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "../system/pkg/pkgfmt.h"
 
@@ -33,7 +34,7 @@ static char *slurp(const char *path, size_t *len) {
 
 static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-static int do_index(const char *dir) {
+static int do_index(const char *dir, const char *repo_key, int days) {
     DIR *d = opendir(dir);
     if (!d) { perror(dir); return 1; }
     char *names[256];
@@ -50,6 +51,7 @@ static int do_index(const char *dir) {
     FILE *out = fopen(out_path, "w");
     if (!out) { perror(out_path); return 1; }
     fprintf(out, "# Nur OS ilovalar ombori: id|nomi|versiya|versiya_kodi|fayl|hajm|ruxsatlar|rang1|rang2|belgi|tavsif|sha256|muallif_kaliti\n");
+    fprintf(out, "#expires=%lld\n", (long long)time(NULL) + (long long)days * 86400);
     for (int i = 0; i < n; i++) {
         char path[1024], err[160];
         snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
@@ -73,6 +75,11 @@ static int do_index(const char *dir) {
         free(names[i]);
     }
     fclose(out);
+    if (repo_key) {
+        char err[160];
+        if (pkg_index_sign(out_path, repo_key, err, sizeof(err)) < 0) { fprintf(stderr, "nurpkg: %s\n", err); return 1; }
+        printf("  imzo: %s.sig (%d kun amal qiladi)\n", out_path, days);
+    }
     return 0;
 }
 
@@ -114,7 +121,8 @@ int main(int argc, char **argv) {
         pkg_free(&p);
         return 0;
     }
-    if (argc == 3 && !strcmp(argv[1], "index")) return do_index(argv[2]);
+    if (argc >= 3 && argc <= 5 && !strcmp(argv[1], "index"))
+        return do_index(argv[2], argc >= 4 ? argv[3] : NULL, argc == 5 ? atoi(argv[4]) : 90);
     if (argc == 3 && !strcmp(argv[1], "fingerprint")) {
         size_t l = strlen(argv[2]);
         char fp[65];
@@ -135,7 +143,7 @@ int main(int argc, char **argv) {
             "  nurpkg keygen <kalit.pem>\n"
             "  nurpkg build <manifest> <ilova> <kalit.pem> <chiqish.nurpkg> [arch]\n"
             "  nurpkg info <fayl.nurpkg>\n"
-            "  nurpkg index <papka>\n"
+            "  nurpkg index <papka> [ombor_kaliti.pem] [kun]\n"
             "  nurpkg fingerprint <kalit.pem | fayl.nurpkg>\n");
     return 2;
 }

@@ -32,7 +32,9 @@ typedef struct {
 static item_t items[MAX_ITEMS];
 static int nitems, loaded, loading_err;
 static char base_url[256], err_msg[128];
-static fetch_t idx, dl;
+static fetch_t idx, sigf, dl;
+static int idx_ready, sig_ready;
+static char repo_name[96]; /* imzo tasdiqlangan ombor nomi */
 static int dl_item = -1;
 static char dl_path[512];
 static time_t loaded_at, last_check;
@@ -57,7 +59,8 @@ static void request_index(void) {
     repo_url(base_url, sizeof(base_url));
     repo_file_url("index.txt", url, sizeof(url));
     loading_err = 0;
-    fetch_start(&idx, url);
+    idx_ready = sig_ready = 0;
+    fetch_start(&idx, url); /* imzo indeksdan keyin (ketma-ket) */
 }
 
 static void refresh_installed(void) {
@@ -125,7 +128,10 @@ static void draw(surface_t *s, rect_t c) {
     char buf[200];
     const char *host = strstr(base_url, "://");
     int https = !strncmp(base_url, "https://", 8);
-    snprintf(buf, sizeof(buf), "Ombor: %.160s%s", host ? host + 3 : base_url, https ? " · HTTPS" : " · himoyasiz (HTTP)");
+    if (loaded && repo_name[0])
+        snprintf(buf, sizeof(buf), "%.80s · imzo ✓%s", repo_name, https ? " · HTTPS" : " · HTTP");
+    else
+        snprintf(buf, sizeof(buf), "Ombor: %.160s%s", host ? host + 3 : base_url, https ? " · HTTPS" : " · himoyasiz (HTTP)");
     text_draw(s, FONT_REGULAR, DP(23), c.x + DP(32), c.y + DP(100), https ? theme.text2 : theme.danger, buf);
     int nup = loaded ? updates_count() : 0;
     if (nup) {
@@ -137,7 +143,7 @@ static void draw(surface_t *s, rect_t c) {
 
     rect_t area = list_area(c);
     if (!loaded) {
-        const char *msg = loading_err && !idx.busy ? err_msg : "Ilovalar roʻyxati yuklanmoqda...";
+        const char *msg = loading_err && !idx.busy && !sigf.busy ? err_msg : "Ilovalar roʻyxati yuklanmoqda...";
         text_wrap(s, FONT_REGULAR, DP(27), rect_make(c.x + DP(48), area.y + DP(200), c.w - DP(96), DP(200)), DP(38),
                   theme.text2, msg, 4, NULL, NULL);
         if (loading_err && !idx.busy)
@@ -218,7 +224,25 @@ static void event(const event_t *ev, rect_t c) {
 static int tick(void) {
     int r = 0;
     if (fetch_poll(&idx)) {
+        idx_ready = 1;
         if (idx.status == 200) {
+            char url[384];
+            repo_file_url("index.txt.sig", url, sizeof(url));
+            fetch_start(&sigf, url);
+        }
+    }
+    if (fetch_poll(&sigf)) sig_ready = 1;
+    if (idx_ready && (sig_ready || idx.status != 200)) {
+        idx_ready = sig_ready = 0;
+        char verr[96];
+        if (idx.status == 200 &&
+            repo_verify(idx.body, sigf.status == 200 ? sigf.body : NULL, repo_name, sizeof(repo_name), verr, sizeof(verr)) < 0) {
+            /* imzosiz yoki soxta indeks — ilovalar ko'rsatilmaydi */
+            loading_err = 1;
+            loaded = 0;
+            repo_name[0] = 0;
+            snprintf(err_msg, sizeof(err_msg), "Ombor tekshiruvdan oʻtmadi: %s", verr);
+        } else if (idx.status == 200) {
             parse_index(idx.body);
             loaded = 1;
             loaded_at = time(NULL);

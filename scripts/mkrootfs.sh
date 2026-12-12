@@ -47,6 +47,15 @@ mkdir -p "$FS/system/etc/pkg"
   if [ -f "$ROOT/config/pkg-trusted" ]; then grep -v '^#' "$ROOT/config/pkg-trusted" || true; fi
 } > "$FS/system/etc/pkg/trusted"
 
+# Ishonchli omborlar (do'kon index.txt.sig imzosini shu kalitlar bilan tekshiradi).
+{
+  echo "# <ombor kaliti SHA-256> <ombor nomi>"
+  if [ -n "${REPO_KEY:-}" ] && [ -f "$REPO_KEY" ] && [ -x "${NURPKG:-}" ]; then
+    echo "$("$NURPKG" fingerprint "$REPO_KEY") Nur OS sinov ombori"
+  fi
+  if [ -f "$ROOT/config/pkg-repos" ]; then grep -v '^#' "$ROOT/config/pkg-repos" || true; fi
+} > "$FS/system/etc/pkg/repos"
+
 # Nomlar: sinov ombori QEMU'da kompyuterning o'zida (10.0.2.2)
 printf '127.0.0.1 localhost\n10.0.2.2 repo.nur.test\n' > "$FS/etc/hosts"
 

@@ -73,6 +73,20 @@ void pkg_fingerprint_full(const unsigned char *pub, size_t pub_len, char out[65]
 int pkg_trusted_hex(const char *fp_hex, char *name, int name_len);
 int pkg_trusted(const unsigned char *pub, size_t pub_len, char *name, int name_len);
 
+/* Ishonchli omborlar: /system/etc/pkg/repos (NUR_PKG_REPOS), format trusted bilan bir xil. */
+#define PKG_REPOS_FILE "/system/etc/pkg/repos"
+int pkg_repo_trusted_hex(const char *fp_hex, char *name, int name_len);
+
+/* Ombor indeksi imzosi (index.txt.sig):
+ *   NURSIG1\n<ochiq kalit DER, hex>\n<ECDSA imzo DER, hex>\n — index.txt baytlari SHA-256'i ustidan.
+ * Kalit ishonchli omborlar ro'yxatida bo'lishi, indeksda "#expires=<unix vaqt>" bo'lishi va muddati
+ * o'tmagan bo'lishi shart (eski indeksni qayta yuborib yangilanishlarni yashirishga qarshi).
+ * 0 — to'g'ri; name — ombor nomi. */
+int pkg_index_verify(const char *idx, size_t len, const char *sig, size_t sig_len, long long now, char *name,
+                     int name_len, char *err, int err_len);
+/* Kompyuterda: index.txt.sig yozadi. */
+int pkg_index_sign(const char *index_path, const char *key_pem, char *err, int err_len);
+
 /* Faylning SHA-256 xeshi (hex). 0 — muvaffaqiyat. */
 int pkg_file_sha256(const char *path, char out[65]);
 

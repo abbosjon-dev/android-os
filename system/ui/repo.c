@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "../pkg/pkgfmt.h"
 #include "pkgdb.h"
@@ -87,4 +88,9 @@ int repo_updates(const repo_item_t *items, int n) {
         if (v >= 0 && v < items[i].vcode) c++;
     }
     return c;
+}
+
+int repo_verify(const char *idx, const char *sig, char *name, int name_len, char *err, int err_len) {
+    return pkg_index_verify(idx, strlen(idx), sig, sig ? strlen(sig) : 0, (long long)time(NULL), name, name_len, err,
+                            err_len);
 }

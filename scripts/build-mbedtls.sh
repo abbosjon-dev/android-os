@@ -26,6 +26,15 @@ if [ ! -f "$SRC/library/Makefile" ]; then
   tar -C "$(dirname "$SRC")" -xjf "$TAR"
 fi
 
+# Bir nechta oqim bir vaqtda TLS ishlatadi (brauzer rasmlari, do'kon, yangilanishlar):
+# PSA kalit slotlari va RNG uchun mbedTLS'ning o'z qulflari kerak.
+CFG="$SRC/include/mbedtls/mbedtls_config.h"
+if ! grep -q '^#define MBEDTLS_THREADING_C' "$CFG"; then
+  python3 "$SRC/scripts/config.py" -f "$CFG" set MBEDTLS_THREADING_C
+  python3 "$SRC/scripts/config.py" -f "$CFG" set MBEDTLS_THREADING_PTHREAD
+  make -C "$SRC" clean >/dev/null
+fi
+
 echo ">> mbedTLS yig'ilmoqda..."
 make -C "$SRC" -j"${JOBS:-$(nproc)}" CC="${CROSS}gcc" AR="${CROSS}ar" lib >/dev/null
 echo ">> Tayyor: $SRC/library/libmbedtls.a"

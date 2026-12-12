@@ -44,6 +44,8 @@ LIBS    := -lm -lpthread
 CORE_SRC := $(filter-out system/ui/main.c system/ui/apphost.c,$(wildcard system/ui/*.c)) system/pkg/pkgfmt.c
 APPS_SRC := $(wildcard system/ui/apps/*.c)
 HDRS     := $(wildcard system/ui/*.h system/pkg/*.h)
+# mbedTLS sozlamasi (masalan, THREADING_C) strukturalar hajmini o'zgartiradi — hammasi qayta yig'iladi
+HDRS     += $(MBEDTLS_T)/include/mbedtls/mbedtls_config.h
 obj       = $(patsubst %.c,$(OUT)/obj/%.o,$(1))
 LIBNUR   := $(OUT)/sdk/lib/libnur.a
 
@@ -59,10 +61,10 @@ $(KIMG): config/kernel/common.fragment config/kernel/qemu-$(ARCH).fragment scrip
 
 # --- mbedTLS (HTTPS va paket imzolari) ---
 mbedtls: $(MBEDTLS_TA)
-$(MBEDTLS_TA) &:
+$(MBEDTLS_TA) &: scripts/build-mbedtls.sh
 	NUR_ARCH=$(ARCH) MBEDTLS_VER=$(MBEDTLS_VER) scripts/build-mbedtls.sh
 ifneq ($(MBEDTLS_T),$(MBEDTLS_H))
-$(MBEDTLS_HA) &:
+$(MBEDTLS_HA) &: scripts/build-mbedtls.sh
 	NUR_ARCH=x86_64 MBEDTLS_VER=$(MBEDTLS_VER) scripts/build-mbedtls.sh
 endif
 
@@ -111,14 +113,15 @@ TARGETS := $(addprefix $(OUT)/target/,init shell apphost netd wifid pkg)
 
 # Imzolash kaliti, ishonchli mualliflar ro'yxati va sinov ombori sertifikati uchun
 KEY      := out/keys/developer.pem
+REPO_KEY := out/keys/repo-index.pem
 NURPKG   := out/host/nurpkg
 REPO_CA  := out/keys/repo-ca.crt
 REPO_CRT := out/keys/repo.crt
 
 # --- initramfs ---
 rootfs: $(OUT)/initramfs.cpio.gz
-$(OUT)/initramfs.cpio.gz: $(TARGETS) scripts/mkrootfs.sh $(wildcard assets/fonts/*) $(KEY) $(NURPKG) $(REPO_CA)
-	NUR_ARCH=$(ARCH) NURPKG=$(NURPKG) DEV_KEY=$(KEY) REPO_CA=$(REPO_CA) scripts/mkrootfs.sh
+$(OUT)/initramfs.cpio.gz: $(TARGETS) scripts/mkrootfs.sh $(wildcard assets/fonts/*) $(KEY) $(REPO_KEY) $(NURPKG) $(REPO_CA)
+	NUR_ARCH=$(ARCH) NURPKG=$(NURPKG) DEV_KEY=$(KEY) REPO_KEY=$(REPO_KEY) REPO_CA=$(REPO_CA) scripts/mkrootfs.sh
 
 # --- SDK: boshqa ilovalar shu bilan yoziladi (sdk/README.md) ---
 SDK_HDRS := $(addprefix system/ui/,ui.h gfx.h font.h input.h net.h prefs.h notify.h keyboard.h sandbox.h runtime.h sysinfo.h textedit.h)
@@ -141,7 +144,7 @@ $(NURPKG): tools/nurpkg.c system/pkg/pkgfmt.c system/pkg/pkgfmt.h | $(MBEDTLS_HA
 	@mkdir -p $(dir $@)
 	$(CC_HOST) $(CFLAGS) -I$(MBEDTLS_H)/include -o $@ tools/nurpkg.c system/pkg/pkgfmt.c $(MBEDTLS_HA)
 
-$(KEY): | $(NURPKG)
+$(KEY) $(REPO_KEY): | $(NURPKG)
 	@mkdir -p $(dir $@)
 	$(NURPKG) keygen $@
 
@@ -149,8 +152,8 @@ $(REPO)/%.nurpkg: $(OUT)/apps/% sdk/examples/%/manifest $(KEY) $(NURPKG)
 	@mkdir -p $(dir $@)
 	$(NURPKG) build sdk/examples/$*/manifest $< $(KEY) $@ $(ARCH)
 
-repo: $(addprefix $(REPO)/,$(addsuffix .nurpkg,$(EXAMPLES)))
-	$(NURPKG) index $(REPO)
+repo: $(addprefix $(REPO)/,$(addsuffix .nurpkg,$(EXAMPLES))) $(REPO_KEY)
+	$(NURPKG) index $(REPO) $(REPO_KEY)
 
 # Sinov ombori uchun o'z CA'miz (faqat ishlab chiqish tasvirlari unga ishonadi) va repo.nur.test sertifikati
 $(REPO_CA):

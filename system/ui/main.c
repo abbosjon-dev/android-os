@@ -439,18 +439,33 @@ static int remote_read(const app_t *a, remote_t *r) {
 
 /* ---------- Yangilanishlarni tekshirish (yuklangandan 90 s keyin, so'ng har 6 soatda) ---------- */
 static void update_check(void) {
-    static fetch_t f;
+    static fetch_t f, fs;
     static time_t next;
-    static int notified = -1;
+    static int notified = -1, got_f, got_s;
     time_t now = time(NULL);
     if (!next) next = now + 90;
-    if (now >= next && !f.busy) {
+    if (now >= next && !f.busy && !fs.busy) {
         char url[384];
         repo_file_url("index.txt", url, sizeof(url));
         fetch_start(&f, url);
+        got_f = got_s = 0;
         next = now + 6 * 3600;
     }
-    if (fetch_poll(&f) && f.status == 200) {
+    if (fetch_poll(&f)) {
+        got_f = 1;
+        if (f.status == 200) { /* imzo — indeksdan keyin */
+            char url[384];
+            repo_file_url("index.txt.sig", url, sizeof(url));
+            fetch_start(&fs, url);
+        } else got_s = 1;
+    }
+    got_s |= fetch_poll(&fs);
+    if (!got_f || !got_s) return;
+    got_f = got_s = 0;
+    char verr[96];
+    if (f.status == 200 && repo_verify(f.body, fs.status == 200 ? fs.body : NULL, NULL, 0, verr, sizeof(verr)) < 0)
+        fprintf(stderr, "shell: ombor indeksi rad etildi: %s\n", verr);
+    else if (f.status == 200) {
         static repo_item_t items[REPO_MAX];
         int n = repo_parse(f.body, items, REPO_MAX), up = repo_updates(items, n);
         if (up > 0 && up != notified) {

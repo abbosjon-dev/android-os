@@ -205,8 +205,7 @@ void pkg_fingerprint_full(const unsigned char *pub, size_t pub_len, char out[65]
     to_hex(h, 32, out);
 }
 
-int pkg_trusted_hex(const char *fp_hex, char *name, int name_len) {
-    const char *path = getenv("NUR_PKG_TRUSTED") ? getenv("NUR_PKG_TRUSTED") : PKG_TRUSTED_FILE;
+static int list_lookup(const char *path, const char *fp_hex, char *name, int name_len, const char *dflt) {
     if (strlen(fp_hex) != 64) return 0;
     FILE *f = fopen(path, "r");
     if (!f) return 0;
@@ -217,10 +216,73 @@ int pkg_trusted_hex(const char *fp_hex, char *name, int name_len) {
         if (line[0] == '#' || strlen(line) < 64) continue;
         if (strncasecmp(line, fp_hex, 64) || (line[64] && line[64] != ' ')) continue;
         found = 1;
-        if (name) snprintf(name, (size_t)name_len, "%s", line[64] ? line + 65 : "Ishonchli muallif");
+        if (name) snprintf(name, (size_t)name_len, "%s", line[64] ? line + 65 : dflt);
     }
     fclose(f);
     return found;
+}
+
+int pkg_trusted_hex(const char *fp_hex, char *name, int name_len) {
+    const char *path = getenv("NUR_PKG_TRUSTED") ? getenv("NUR_PKG_TRUSTED") : PKG_TRUSTED_FILE;
+    return list_lookup(path, fp_hex, name, name_len, "Ishonchli muallif");
+}
+
+int pkg_repo_trusted_hex(const char *fp_hex, char *name, int name_len) {
+    const char *path = getenv("NUR_PKG_REPOS") ? getenv("NUR_PKG_REPOS") : PKG_REPOS_FILE;
+    return list_lookup(path, fp_hex, name, name_len, "Ishonchli ombor");
+}
+
+/* ---------- Ombor indeksi imzosi ---------- */
+static int unhex(const char *s, size_t n, unsigned char *out, size_t max) {
+    if (n % 2 || n / 2 > max) return -1;
+    for (size_t i = 0; i < n; i += 2) {
+        int hi = isxdigit((unsigned char)s[i]) ? (isdigit((unsigned char)s[i]) ? s[i] - '0' : (tolower(s[i]) - 'a' + 10)) : -1;
+        int lo = isxdigit((unsigned char)s[i + 1]) ? (isdigit((unsigned char)s[i + 1]) ? s[i + 1] - '0' : (tolower(s[i + 1]) - 'a' + 10)) : -1;
+        if (hi < 0 || lo < 0) return -1;
+        out[i / 2] = (unsigned char)(hi * 16 + lo);
+    }
+    return (int)(n / 2);
+}
+
+/* Matndan "#expires=<unix>" qiymati (yo'q bo'lsa 0). */
+static long long index_expires(const char *idx, size_t len) {
+    const char *k = "#expires=";
+    size_t kl = strlen(k);
+    for (size_t i = 0; i + kl < len; i++) {
+        if ((i == 0 || idx[i - 1] == '\n') && !strncmp(idx + i, k, kl)) return atoll(idx + i + kl);
+    }
+    return 0;
+}
+
+int pkg_index_verify(const char *idx, size_t len, const char *sig, size_t sig_len, long long now, char *name,
+                     int name_len, char *err, int err_len) {
+    if (!sig || sig_len < 8 || strncmp(sig, "NURSIG1\n", 8)) return ERR("ombor imzosi yo'q");
+    const char *p = sig + 8, *e = sig + sig_len;
+    const char *nl = memchr(p, '\n', (size_t)(e - p));
+    if (!nl) return ERR("ombor imzosi buzilgan");
+    unsigned char pub[256], sg[MBEDTLS_PK_SIGNATURE_MAX_SIZE];
+    int pl = unhex(p, (size_t)(nl - p), pub, sizeof(pub));
+    p = nl + 1;
+    nl = memchr(p, '\n', (size_t)(e - p));
+    int sl = nl ? unhex(p, (size_t)(nl - p), sg, sizeof(sg)) : -1;
+    if (pl <= 0 || sl <= 0) return ERR("ombor imzosi buzilgan");
+    char fp[65];
+    pkg_fingerprint_full(pub, (size_t)pl, fp);
+    if (!pkg_repo_trusted_hex(fp, name, name_len)) return ERR("ombor kaliti ishonchli emas");
+    psa_crypto_init();
+    unsigned char hash[32];
+    mbedtls_sha256((const unsigned char *)idx, len, hash, 0);
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    int rc = mbedtls_pk_parse_public_key(&pk, pub, (size_t)pl);
+    if (rc == 0 && !mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECDSA)) rc = -1;
+    if (rc == 0) rc = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, hash, sizeof(hash), sg, (size_t)sl);
+    mbedtls_pk_free(&pk);
+    if (rc != 0) return ERR("ombor indeksi imzosi noto'g'ri");
+    long long exp = index_expires(idx, len);
+    if (!exp) return ERR("ombor indeksida muddat yo'q");
+    if (now > exp) return ERR("ombor indeksi eskirgan");
+    return 0;
 }
 
 int pkg_trusted(const unsigned char *pub, size_t pub_len, char *name, int name_len) {
@@ -328,6 +390,44 @@ int pkg_write(const char *path, const char *manifest, size_t manifest_len, const
     if (f && fclose(f) != 0) ok = 0;
     free(buf);
     return ok ? 0 : ERR("%s: yozib bo'lmadi", path);
+}
+
+int pkg_index_sign(const char *index_path, const char *key_pem, char *err, int err_len) {
+    FILE *f = fopen(index_path, "rb");
+    if (!f) return ERR("%s: %s", index_path, strerror(errno));
+    mbedtls_sha256_context c;
+    mbedtls_sha256_init(&c);
+    mbedtls_sha256_starts(&c, 0);
+    unsigned char buf[16384], hash[32];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) mbedtls_sha256_update(&c, buf, n);
+    fclose(f);
+    mbedtls_sha256_finish(&c, hash);
+    mbedtls_sha256_free(&c);
+    rng_t r;
+    if (rng_init(&r) != 0) return ERR("tasodifiy sonlar generatori ishlamadi");
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    unsigned char sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE], der[256];
+    size_t sig_len = 0;
+    int rc = mbedtls_pk_parse_keyfile(&pk, key_pem, NULL, mbedtls_ctr_drbg_random, &r.drbg);
+    if (!rc && !mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECDSA)) rc = -1;
+    if (!rc) rc = mbedtls_pk_sign(&pk, MBEDTLS_MD_SHA256, hash, sizeof(hash), sig, sizeof(sig), &sig_len,
+                                  mbedtls_ctr_drbg_random, &r.drbg);
+    int dl = rc ? -1 : mbedtls_pk_write_pubkey_der(&pk, der, sizeof(der));
+    mbedtls_pk_free(&pk);
+    rng_free(&r);
+    if (rc || dl <= 0) return ERR("indeksni imzolab bo'lmadi (%s)", key_pem);
+    char path[1024], hx[2 * MBEDTLS_PK_SIGNATURE_MAX_SIZE + 1];
+    snprintf(path, sizeof(path), "%s.sig", index_path);
+    f = fopen(path, "w");
+    if (!f) return ERR("%s: %s", path, strerror(errno));
+    fputs("NURSIG1\n", f);
+    to_hex(der + sizeof(der) - (size_t)dl, dl, hx);
+    fprintf(f, "%s\n", hx);
+    to_hex(sig, (int)sig_len, hx);
+    fprintf(f, "%s\n", hx);
+    return fclose(f) == 0 ? 0 : ERR("%s: yozib bo'lmadi", path);
 }
 
 int pkg_pubkey_fingerprint(const char *key_pem, char out[65], char *err, int err_len) {
