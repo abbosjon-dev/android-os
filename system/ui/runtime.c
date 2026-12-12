@@ -162,6 +162,11 @@ int nur_app_run(const app_t *app) {
         case MSG_FRAME_DONE:
             can_draw = 1;
             break;
+        case MSG_PREF:
+            m.text[sizeof(m.text) - 1] = 0;
+            prefs_set_local(m.text, m.a);
+            dirty = 1;
+            break;
         }
     }
     return 0;

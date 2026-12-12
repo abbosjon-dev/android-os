@@ -17,7 +17,7 @@
 static int confirm; /* 0 — yo'q, 1 — qayta yuklash, 2 — o'chirish */
 static pkg_app_t inst[PKGDB_MAX];
 static int ninst;
-static int page;    /* 0 — asosiy, 1 — ilovalar va ruxsatlar, 2 — bitta ilova, 3 — Wi-Fi */
+static int page;    /* 0 — asosiy, 1 — ilovalar va ruxsatlar, 2 — bitta ilova, 3 — Wi-Fi, 4 — ekran va qulf */
 
 static void icon(surface_t *s, rect_t r) {
     float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, R = r.w * 0.27f;
@@ -67,7 +67,7 @@ static int collect(row_t *rows) {
     return n;
 }
 
-typedef struct { rect_t wifi, toggles, dark, anim, apps, info, reboot, power; } layout_t;
+typedef struct { rect_t wifi, toggles, dark, anim, group, apps, lock, info, reboot, power; } layout_t;
 
 static layout_t layout(rect_t c) {
     layout_t l;
@@ -76,8 +76,10 @@ static layout_t layout(rect_t c) {
     l.toggles = rect_make(x, l.wifi.y + l.wifi.h + DP(20), w, 2 * DP(96));
     l.dark = rect_make(x, l.toggles.y, w, DP(96));
     l.anim = rect_make(x, l.toggles.y + DP(96), w, DP(96));
-    l.apps = rect_make(x, l.toggles.y + l.toggles.h + DP(20), w, DP(96));
-    l.info = rect_make(x, l.apps.y + l.apps.h + DP(56), w, INFO_ROWS * DP(72));
+    l.group = rect_make(x, l.toggles.y + l.toggles.h + DP(20), w, 2 * DP(96));
+    l.apps = rect_make(x, l.group.y, w, DP(96));
+    l.lock = rect_make(x, l.group.y + DP(96), w, DP(96));
+    l.info = rect_make(x, l.group.y + l.group.h + DP(56), w, INFO_ROWS * DP(72));
     int by = l.info.y + l.info.h + DP(28), bw = (w - DP(16)) / 2;
     l.reboot = rect_make(x, by, bw, DP(88));
     l.power = rect_make(x + bw + DP(16), by, bw, DP(88));
@@ -284,6 +286,81 @@ static void apps_event(const event_t *ev, rect_t c) {
     }
 }
 
+/* ---------- Ekran va qulf ---------- */
+static const int timeouts[] = { 30, 60, 120, 300, 600, 0 };
+#define NTIMEOUTS ((int)(sizeof(timeouts) / sizeof(timeouts[0])))
+
+static void timeout_text(int t, char *buf, int len) {
+    if (t <= 0) snprintf(buf, (size_t)len, "Hech qachon");
+    else if (t < 60) snprintf(buf, (size_t)len, "%d soniya", t);
+    else snprintf(buf, (size_t)len, "%d daqiqa", t / 60);
+}
+
+typedef struct { rect_t pin, remove, timeout; } lock_layout_t;
+
+static lock_layout_t lock_layout(rect_t c) {
+    lock_layout_t l;
+    int x = c.x + DP(24), w = c.w - DP(48);
+    l.pin = rect_make(x, c.y + DP(220), w, DP(104));
+    l.remove = rect_make(x, c.y + DP(324), w, DP(96));
+    int has = prefs_get_int(PREF_LOCK_PIN, 0);
+    l.timeout = rect_make(x, (has ? l.remove.y + l.remove.h : l.pin.y + l.pin.h) + DP(96), w, DP(104));
+    return l;
+}
+
+static void draw_lock_page(surface_t *s, rect_t c) {
+    gfx_fill_rect(s, c, theme.bg);
+    draw_back(s, c, "‹ Sozlamalar");
+    text_draw(s, FONT_SEMIBOLD, DP(44), c.x + DP(32), c.y + DP(100), theme.text, "Ekran va qulf");
+    lock_layout_t l = lock_layout(c);
+    int has = prefs_get_int(PREF_LOCK_PIN, 0);
+
+    text_draw(s, FONT_SEMIBOLD, DP(22), l.pin.x + DP(8), l.pin.y - DP(40), theme.text2, "EKRAN QULFI");
+    rect_t card = has ? rect_make(l.pin.x, l.pin.y, l.pin.w, l.remove.y + l.remove.h - l.pin.y) : l.pin;
+    gfx_fill_rrect(s, card, DP(28), theme.surface);
+    if (ui_pressed(l.pin)) gfx_fill_rrect(s, rect_inset(l.pin, DP(2)), DP(26), theme.surface2);
+    text_draw(s, FONT_MEDIUM, DP(28), l.pin.x + DP(28), l.pin.y + DP(16), theme.text,
+              has ? "PIN kodni oʻzgartirish" : "PIN kod oʻrnatish");
+    text_draw(s, FONT_REGULAR, DP(22), l.pin.x + DP(28), l.pin.y + DP(58), has ? RGB(48, 170, 90) : theme.text2,
+              has ? "Yoqilgan" : "Qulf faqat surish bilan ochiladi");
+    text_draw_in(s, FONT_REGULAR, DP(36), rect_make(l.pin.x, l.pin.y, l.pin.w - DP(32), l.pin.h), ALIGN_RIGHT, theme.text2, "›");
+    if (has) {
+        gfx_fill_rect(s, rect_make(l.pin.x + DP(28), l.remove.y, l.pin.w - DP(56), 1), theme.divider);
+        if (ui_pressed(l.remove)) gfx_fill_rrect(s, rect_inset(l.remove, DP(2)), DP(26), theme.surface2);
+        text_draw_in(s, FONT_MEDIUM, DP(28), rect_make(l.remove.x + DP(28), l.remove.y, l.remove.w, l.remove.h), ALIGN_LEFT,
+                     theme.danger, "PIN kodni oʻchirish");
+    }
+
+    text_draw(s, FONT_SEMIBOLD, DP(22), l.timeout.x + DP(8), l.timeout.y - DP(40), theme.text2, "EKRAN");
+    gfx_fill_rrect(s, l.timeout, DP(28), ui_pressed(l.timeout) ? theme.surface2 : theme.surface);
+    char tv[32];
+    timeout_text(prefs_get_int(PREF_SCREEN_TIMEOUT, SCREEN_TIMEOUT_DEFAULT), tv, sizeof(tv));
+    text_draw(s, FONT_MEDIUM, DP(28), l.timeout.x + DP(28), l.timeout.y + DP(16), theme.text, "Ekranni oʻchirish");
+    text_draw(s, FONT_REGULAR, DP(22), l.timeout.x + DP(28), l.timeout.y + DP(58), theme.text2, "Harakatsizlikdan keyin");
+    text_draw_in(s, FONT_REGULAR, DP(26), rect_make(l.timeout.x, l.timeout.y, l.timeout.w - DP(32), l.timeout.h), ALIGN_RIGHT,
+                 theme.accent, tv);
+
+    text_wrap(s, FONT_REGULAR, DP(23), rect_make(l.timeout.x + DP(8), l.timeout.y + l.timeout.h + DP(28), l.timeout.w - DP(16), DP(200)),
+              DP(34), theme.text2,
+              "PIN kod qurilma yonganda va ekran oʻchgandan keyin soʻraladi. Uni tizim qobigʻi tekshiradi — "
+              "ilovalar PIN kodni koʻrmaydi. 5 marta notoʻgʻri kiritilsa, kutish vaqti har safar ikki baravar oshadi.",
+              5, NULL, NULL);
+}
+
+static void lock_page_event(const event_t *ev, rect_t c) {
+    if (ui_tapped(ev, back_button(c)) || (ev->type == EV_KEY_PRESS && ev->key == KEY_BACKSPACE)) { page = 0; return; }
+    lock_layout_t l = lock_layout(c);
+    int has = prefs_get_int(PREF_LOCK_PIN, 0);
+    if (ui_tapped(ev, l.pin)) ui_request_lock(1);
+    else if (has && ui_tapped(ev, l.remove)) ui_request_lock(2);
+    else if (ui_tapped(ev, l.timeout)) {
+        int cur = prefs_get_int(PREF_SCREEN_TIMEOUT, SCREEN_TIMEOUT_DEFAULT), k = 0;
+        for (int i = 0; i < NTIMEOUTS; i++)
+            if (timeouts[i] == cur) k = i + 1;
+        ui_set_pref(PREF_SCREEN_TIMEOUT, timeouts[k % NTIMEOUTS]);
+    }
+}
+
 static int wants_keyboard(void) { return page == 3 && wifi_page_keyboard(); }
 
 static int tick(void) {
@@ -314,6 +391,7 @@ static void draw(surface_t *s, rect_t c) {
     if (page == 3) { wifi_page_draw(s, c); return; }
     if (page == 1) { draw_apps(s, c); return; }
     if (page == 2) { draw_detail(s, c); return; }
+    if (page == 4) { draw_lock_page(s, c); return; }
     gfx_fill_rect(s, c, theme.bg);
     ui_header(s, c, "Sozlamalar");
     layout_t l = layout(c);
@@ -326,7 +404,10 @@ static void draw(surface_t *s, rect_t c) {
     toggle_row(s, l.dark, "Tungi rejim", theme.dark, 1);
     toggle_row(s, l.anim, "Animatsiyalar", ui_animations(), 0);
 
+    gfx_fill_rrect(s, l.group, DP(28), theme.surface);
     nav_row(s, l.apps, "Ilovalar va ruxsatlar", NULL);
+    nav_row(s, l.lock, "Ekran va qulf", prefs_get_int(PREF_LOCK_PIN, 0) ? "PIN" : "Yoʻq");
+    gfx_fill_rect(s, rect_make(l.lock.x + DP(28), l.lock.y, l.lock.w - DP(56), 1), theme.divider);
 
     text_draw(s, FONT_SEMIBOLD, DP(22), l.info.x + DP(8), l.info.y - DP(40), theme.text2, "QURILMA");
     gfx_fill_rrect(s, l.info, DP(28), theme.surface);
@@ -350,8 +431,10 @@ static void draw(surface_t *s, rect_t c) {
 
 static void event(const event_t *ev, rect_t c) {
     if (page == 3) { if (wifi_page_event(ev, c)) page = 0; return; }
+    if (page == 4) { lock_page_event(ev, c); return; }
     if (page) { apps_event(ev, c); return; }
     layout_t l = layout(c);
+    if (ui_tapped(ev, l.lock)) { page = 4; return; }
     if (ui_tapped(ev, l.wifi)) { page = 3; wifi_page_open(); return; }
     if (ui_tapped(ev, l.apps)) {
         page = 1;

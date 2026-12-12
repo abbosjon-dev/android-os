@@ -43,7 +43,8 @@ LIBS    := -lm -lpthread
 # Kutubxona (SDK): grafika, matn, kiritish, tarmoq, IPC ish sikli, sandbox, paket formati
 CORE_SRC := $(filter-out system/ui/main.c system/ui/apphost.c,$(wildcard system/ui/*.c)) system/pkg/pkgfmt.c
 APPS_SRC := $(wildcard system/ui/apps/*.c)
-HDRS     := $(wildcard system/ui/*.h system/pkg/*.h)
+SHELL_SRC := $(wildcard system/ui/shell/*.c)
+HDRS     := $(wildcard system/ui/*.h system/ui/shell/*.h system/pkg/*.h)
 # mbedTLS sozlamasi (masalan, THREADING_C) strukturalar hajmini o'zgartiradi — hammasi qayta yig'iladi
 HDRS     += $(MBEDTLS_T)/include/mbedtls/mbedtls_config.h
 obj       = $(patsubst %.c,$(OUT)/obj/%.o,$(1))
@@ -100,7 +101,7 @@ $(OUT)/target/wifid: system/netd/wifid.c system/netd/nl80211.c system/netd/wpa.c
 	$(TCC) $(TCFLAGS) -static -o $@ $(filter %.c,$^) $(MBEDTLS_TA)
 	$(TSTRIP) $@
 
-$(OUT)/target/shell: $(call obj,system/ui/main.c $(APPS_SRC)) $(LIBNUR)
+$(OUT)/target/shell: $(call obj,system/ui/main.c $(SHELL_SRC) $(APPS_SRC)) $(LIBNUR)
 	$(static_bin)
 
 $(OUT)/target/apphost: $(call obj,system/ui/apphost.c $(APPS_SRC)) $(LIBNUR)
@@ -187,9 +188,9 @@ screenshot: all
 
 # --- Kompyuterda UI tekshiruvi (ekransiz, ASan bilan) ---
 host: out/host/shell
-out/host/shell: system/ui/main.c $(CORE_SRC) $(APPS_SRC) $(HDRS) | $(MBEDTLS_HA)
+out/host/shell: system/ui/main.c $(SHELL_SRC) $(CORE_SRC) $(APPS_SRC) $(HDRS) | $(MBEDTLS_HA)
 	@mkdir -p $(dir $@)
-	$(CC_HOST) $(CFLAGS) -I$(MBEDTLS_H)/include -fsanitize=address,undefined -o $@ system/ui/main.c $(CORE_SRC) $(APPS_SRC) $(MBEDTLS_HA) $(LIBS)
+	$(CC_HOST) $(CFLAGS) -I$(MBEDTLS_H)/include -fsanitize=address,undefined -o $@ system/ui/main.c $(SHELL_SRC) $(CORE_SRC) $(APPS_SRC) $(MBEDTLS_HA) $(LIBS)
 
 snapshots: out/host/shell
 	tools/snapshots.sh

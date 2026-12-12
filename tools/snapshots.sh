@@ -56,3 +56,9 @@ NUR_DATA="$DIR/data-perm" shot perm-dialog --open weather
 rm -rf "$DIR/data-perm"
 shot panel --notify "Eslatma saqlandi" --panel
 shot home-dark --notify "Yangi eslatma saqlandi"
+# Qulf ekrani (alohida "disk": PIN faqat shu yerda o'rnatiladi)
+NUR_DATA="$DIR/data-lock" shot lock --lock
+NUR_DATA="$DIR/data-lock" shot lock-pin --pin 2580 --lock --swipe 360,1300,360,700 --text 25
+NUR_DATA="$DIR/data-lock" shot lock-wrong --lock --swipe 360,1300,360,700 --text 1111 --key 28
+NUR_DATA="$DIR/data-lock" shot settings-lock --lock --swipe 360,1300,360,700 --text 2580 --key 28 --open settings --tap 360,600
+rm -rf "$DIR/data-lock"

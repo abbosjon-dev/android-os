@@ -26,6 +26,7 @@ enum {
     MSG_EVENT,          /* kiritish hodisasi (ekran koordinatalarida) */
     MSG_CLIP_DATA,      /* almashinuv buferi (xabardan keyin a bayt matn) */
     MSG_FRAME_DONE,     /* oldingi kadr olindi, yangisini chizish mumkin */
+    MSG_PREF,           /* shell sozlamani o'zgartirdi: text = kalit, a = qiymat */
     /* ilova → shell */
     MSG_COMMIT = 100,   /* kadr tayyor; a = klaviatura kerakmi */
     MSG_NOTIFY,         /* bildirishnoma: text = ilova nomi, text2 = matn */
@@ -37,6 +38,7 @@ enum {
     MSG_CLIP_SET,       /* almashinuv buferiga yozish (xabardan keyin a bayt matn) */
     MSG_CLIP_GET,       /* buferni so'rash → MSG_CLIP_DATA (faqat oldingi plandagi ilova) */
     MSG_WIFI,           /* wifid buyrug'i (xabardan keyin a bayt matn; PERM_SYSTEM kerak) */
+    MSG_LOCK,           /* a = LOCK_OP_SET / LOCK_OP_REMOVE: shell PIN oynasini ochadi (PERM_SYSTEM kerak) */
 };
 
 typedef struct {

@@ -286,6 +286,13 @@ void ui_request_uninstall(const char *app_id) {
     if (ui_sysreq_hook) ui_sysreq_hook(MSG_UNINSTALL, app_id, 0, 0);
 }
 
+void (*ui_lock_hook)(int op);
+
+void ui_request_lock(int op) {
+    if (ui_sysreq_hook) ui_sysreq_hook(MSG_LOCK, "", op, 0);
+    else if (ui_lock_hook) ui_lock_hook(op);
+}
+
 void ui_request_install(const char *pkg_path) {
     if (ui_sysreq_hook) ui_sysreq_hook(MSG_INSTALL, pkg_path, 0, 0);
 }

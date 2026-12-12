@@ -39,6 +39,7 @@
 #include "pkgdb.h"
 #include "prefs.h"
 #include "repo.h"
+#include "shell/lock.h"
 #include "sysinfo.h"
 #include "ui.h"
 
@@ -367,6 +368,14 @@ static int remote_read(const app_t *a, remote_t *r) {
             }
             break;
         }
+        case MSG_LOCK:
+            if (!(a->perms & PERM_SYSTEM) || a->exec) {
+                notify_post(a->title, "Bu amal uchun ruxsat yoʻq");
+            } else if (m.a == LOCK_OP_SET || m.a == LOCK_OP_REMOVE) {
+                lock_setup(m.a);
+            }
+            changed = 1;
+            break;
         case MSG_CLIP_GET:
             if (a == current) { /* fondagi ilova buferni o'qiy olmaydi */
                 static ipc_big_t out;
@@ -905,6 +914,7 @@ static int render(void) {
     draw_perm_dialog(frame);
     panel_step();
     draw_panel(frame);
+    busy |= lock_draw(frame, wallpaper, status_h());
     busy |= draw_banner(frame);
     busy |= panel_moving() || animating();
     return busy;
@@ -912,6 +922,44 @@ static int render(void) {
 
 /* ---------- Hodisalar ---------- */
 static int shift_down, ctrl_down;
+
+/* ---------- Ekranni o'chirish va qulflash ---------- */
+static int screen_off, swallow_ptr;
+static double last_input;
+
+static void screen_sleep(void) {
+    screen_off = 1;
+    panel_pos = panel_target = 0;
+    lock_engage();
+    fprintf(stderr, "shell: ekran o'chdi\n");
+}
+
+static void screen_wake(void) {
+    screen_off = 0;
+    last_input = now_s();
+}
+
+/* Faolsizlik: "screen_timeout" soniyadan keyin ekran o'chadi va qulflanadi. */
+static int idle_check(void) {
+    int t = prefs_get_int(PREF_SCREEN_TIMEOUT, SCREEN_TIMEOUT_DEFAULT);
+    if (screen_off || t <= 0 || lock_active()) return 0;
+    if (last_input <= 0) last_input = now_s();
+    if (now_s() - last_input < t) return 0;
+    screen_sleep();
+    return 1;
+}
+
+static void lock_changed(const char *msg) {
+    int v = lock_has_pin();
+    prefs_set_int(PREF_LOCK_PIN, v);
+    for (int i = 0; i < NREMOTES; i++) {
+        if (remotes[i].pid <= 0) continue;
+        ipc_msg_t m = { .type = MSG_PREF, .a = v };
+        snprintf(m.text, sizeof(m.text), "%s", PREF_LOCK_PIN);
+        remote_send(&remotes[i], &m);
+    }
+    notify_post("Xavfsizlik", msg);
+}
 
 static void deliver(const event_t *ev) {
     if (!current || animating()) return;
@@ -967,7 +1015,24 @@ static void handle(const event_t *ev) {
         event_t *e = (event_t *)ev;
         e->mods = (shift_down ? MOD_SHIFT : 0) | (ctrl_down ? MOD_CTRL : 0);
     }
+    last_input = now_s();
+    if (ev->type == EV_KEY_PRESS && ev->key == KEY_POWER) {
+        if (screen_off) screen_wake();
+        else screen_sleep();
+        return;
+    }
+    if (screen_off) {
+        /* Uyg'otuvchi teginish ilovaga yetib bormaydi; barmoq ko'tarilguncha hodisalar yutiladi */
+        if (ev->type == EV_KEY_PRESS || ev->type == EV_POINTER_DOWN) screen_wake();
+        if (ev->type == EV_POINTER_DOWN) swallow_ptr = 1;
+        return;
+    }
+    if (swallow_ptr && ev->type <= EV_POINTER_UP) {
+        if (ev->type == EV_POINTER_UP) swallow_ptr = 0;
+        return;
+    }
     if (ev->type != EV_TEXT && ev->type != EV_PINCH) ptr_update(ev);
+    if (lock_handle(ev)) return;
 
     if (ev->type == EV_KEY_PRESS && (ev->key == KEY_ESC || ev->key == KEY_HOMEPAGE || ev->key == KEY_BACK)) {
         if (panel_target > 0) { panel_target = 0; if (!ui_animations()) panel_pos = 0; }
@@ -1042,6 +1107,10 @@ static void setup(int w, int h, const char *fonts) {
     build_wallpaper();
     sys_cpu_usage();
     apps_refresh();
+    lock_init(W, H);
+    lock_changed_hook = lock_changed;
+    ui_lock_hook = lock_setup;
+    if (prefs_get_int(PREF_LOCK_PIN, 0) != lock_has_pin()) prefs_set_int(PREF_LOCK_PIN, lock_has_pin());
 }
 
 static void tap(int x, int y) {
@@ -1064,6 +1133,22 @@ static int run_snapshot(int argc, char **argv, const char *fonts) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--dark")) theme_set(1);
         else if (!strcmp(argv[i], "--panel")) panel_pos = panel_target = 1;
+        else if (!strcmp(argv[i], "--lock")) lock_engage();
+        else if (!strcmp(argv[i], "--pin") && i + 1 < argc) lock_set_pin(argv[++i]);
+        else if (!strcmp(argv[i], "--swipe") && i + 1 < argc) {
+            int x0, y0, x1, y1;
+            if (sscanf(argv[++i], "%d,%d,%d,%d", &x0, &y0, &x1, &y1) != 4) continue;
+            event_t ev = { .type = EV_POINTER_DOWN, .x = x0, .y = y0 };
+            handle(&ev);
+            for (int k = 1; k <= 8; k++) {
+                ev.type = EV_POINTER_MOVE;
+                ev.x = x0 + (x1 - x0) * k / 8;
+                ev.y = y0 + (y1 - y0) * k / 8;
+                handle(&ev);
+            }
+            ev.type = EV_POINTER_UP;
+            handle(&ev);
+        }
         else if (!strcmp(argv[i], "--notify") && i + 1 < argc) notify_post("Tizim", argv[++i]);
         else if (!strcmp(argv[i], "--open") && i + 1 < argc) {
             const char *id = argv[++i];
@@ -1144,6 +1229,8 @@ int main(int argc, char **argv) {
     fprintf(stderr, "shell: %d ta kiritish qurilmasi\n", n);
 
     if (!getenv("NUR_NO_SPLASH")) boot_splash(d);
+    if (lock_has_pin()) lock_engage();
+    last_input = now_s();
 
     int dirty = 1, busy = 0;
     time_t last_sec = 0;
@@ -1164,6 +1251,12 @@ int main(int argc, char **argv) {
             for (int i = 0; i < 4; i++)
                 if (pkg_jobs[i].pid > 0) pkg_job_read(&pkg_jobs[i]);
             update_check();
+        }
+        if (idle_check()) dirty = 1;
+        if (screen_off) {
+            if (dirty) { gfx_clear(frame, RGB(0, 0, 0)); display_present(d, frame); }
+            dirty = 0;
+            busy = 0;
         }
         if (dirty) {
             busy = render();

@@ -17,6 +17,9 @@ int prefs_get_int(const char *key, int def);
 #define PREF_SECURE_PREFIX "sec_"
 #define PREF_UNKNOWN_SOURCES "sec_unknown_sources"
 #define PREF_AUTO_UPDATE "sec_auto_update"     /* yangilanishlarni fonda o'rnatish (standart: yoqilgan) */
+#define PREF_LOCK_PIN "sec_lock_pin"           /* PIN o'rnatilganmi (faqat ko'rsatish uchun; shell yozadi) */
+#define PREF_SCREEN_TIMEOUT "screen_timeout"   /* ekranni o'chirish, soniya (0 — hech qachon) */
+#define SCREEN_TIMEOUT_DEFAULT 300
 void prefs_set_int(const char *key, int value);
 /* Faqat xotirada o'zgartirish (diskka yozmaydi). */
 void prefs_set_local(const char *key, int value);

@@ -104,6 +104,9 @@ extern void (*ui_system_hook)(int what);
 void ui_request_perm(const char *app_id, unsigned perm, int granted);   /* Sozlamalar */
 void ui_request_uninstall(const char *app_id);                          /* Sozlamalar */
 void ui_request_install(const char *pkg_path);                          /* Do'kon */
+/* Ekran qulfi: 1 — PIN o'rnatish/o'zgartirish, 2 — o'chirish (Sozlamalar). Oynani shell chizadi. */
+void ui_request_lock(int op);
+extern void (*ui_lock_hook)(int op);   /* shell ichida (test rejimi) */
 extern void (*ui_sysreq_hook)(int type, const char *text, int a, int b);
 
 /* ---- Almashinuv buferi (nusxa olish / qo'yish) ----
