@@ -110,4 +110,19 @@ void fetch_download(fetch_t *f, const char *url, const char *path);
 /* Yangi natija tayyor bo'lsa 1 qaytaradi (bir marta). */
 int fetch_poll(fetch_t *f);
 
+/* ---- WebSocket mijozi (RFC 6455). Bitta oqimdan ishlatiladi (o'qish va yozish birga). ---- */
+typedef struct ws_conn ws_conn_t;
+/* Ulanish va qo'l berib ko'rishish. NULL — xato (err). proto_out — server tanlagan protokol. */
+ws_conn_t *ws_open(const char *url, const char *origin, const char *protocols, int timeout_ms,
+                   char *proto_out, int proto_len, char *err, int err_len);
+int ws_fd(const ws_conn_t *w);
+/* Buferda o'qilmagan ma'lumot bor (poll qilmasdan ws_recv chaqirish mumkin). */
+int ws_pending(ws_conn_t *w);
+/* Bitta kadr (niqoblangan). opcode: 1 matn, 2 binar, 8 yopish, 9 ping. 0 — muvaffaqiyat. */
+int ws_send(ws_conn_t *w, int opcode, const void *data, size_t len, int timeout_ms);
+/* Keyingi xabar: 1 matn, 2 binar, 8 yopish (out — kod + sabab); ping'ga o'zi javob beradi.
+ * timeout_ms — yangi kadrni kutish; kadr kelmasa 0. <0 — ulanish uzildi (-1), protokol xatosi (-2) yoki xabar juda katta (-3). out — malloc. */
+int ws_recv(ws_conn_t *w, int timeout_ms, unsigned char **out, size_t *out_len, size_t max_len);
+void ws_close(ws_conn_t *w);
+
 #endif

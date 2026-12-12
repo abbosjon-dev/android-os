@@ -796,3 +796,277 @@ int fetch_poll(fetch_t *f) {
     pthread_mutex_unlock(&f->lock);
     return d;
 }
+
+/* ---------------- WebSocket (RFC 6455) ---------------- */
+#include <mbedtls/base64.h>
+#include <mbedtls/sha1.h>
+
+struct ws_conn {
+    conn_t c;
+    unsigned char rbuf[16384];
+    int rpos, rlen;
+    unsigned char *frag;      /* bo'laklangan xabar yig'ilmoqda */
+    size_t flen;
+    int fop;
+};
+
+/* Buferdan aniq n bayt. 0 — muvaffaqiyat. */
+static int ws_read_full(ws_conn_t *w, unsigned char *out, size_t n) {
+    while (n > 0) {
+        if (w->rpos < w->rlen) {
+            size_t k = (size_t)(w->rlen - w->rpos);
+            if (k > n) k = n;
+            memcpy(out, w->rbuf + w->rpos, k);
+            w->rpos += (int)k;
+            out += k;
+            n -= k;
+            continue;
+        }
+        int r = conn_read(&w->c, (char *)w->rbuf, sizeof(w->rbuf));
+        if (r <= 0) return -1;
+        w->rpos = 0;
+        w->rlen = r;
+    }
+    return 0;
+}
+
+ws_conn_t *ws_open(const char *url, const char *origin, const char *protocols, int timeout_ms,
+                   char *proto_out, int proto_len, char *err, int err_len) {
+    char host[128], path[2048] = "/";
+    int tls, port;
+    if (proto_out && proto_len > 0) proto_out[0] = 0;
+    if (!strncasecmp(url, "wss://", 6)) { tls = 1; port = 443; url += 6; }
+    else if (!strncasecmp(url, "ws://", 5)) { tls = 0; port = 80; url += 5; }
+    else { snprintf(err, (size_t)err_len, "faqat ws:// va wss://"); return NULL; }
+    int hl = (int)strcspn(url, "/?#");
+    if (hl <= 0 || hl >= (int)sizeof(host)) { snprintf(err, (size_t)err_len, "noto'g'ri manzil"); return NULL; }
+    memcpy(host, url, (size_t)hl);
+    host[hl] = 0;
+    if (url[hl] == '/' || url[hl] == '?') snprintf(path, sizeof(path), "%s%s", url[hl] == '?' ? "/" : "", url + hl);
+    path[strcspn(path, "#")] = 0;
+    char *colon = strchr(host, ':');
+    if (colon) { *colon = 0; port = atoi(colon + 1); }
+    if (port <= 0 || port > 65535) { snprintf(err, (size_t)err_len, "noto'g'ri port"); return NULL; }
+    /* cookie'lar http(s) manzili bo'yicha */
+    char hurl[2300];
+    snprintf(hurl, sizeof(hurl), "%s://%s%s%s%s", tls ? "https" : "http", host, colon ? ":" : "", colon ? colon + 1 : "", path);
+
+    char ip[16];
+    if (dns_resolve(host, ip, sizeof(ip)) < 0) { snprintf(err, (size_t)err_len, "DNS: %s topilmadi", host); return NULL; }
+    ws_conn_t *w = calloc(1, sizeof(*w));
+    if (!w) { snprintf(err, (size_t)err_len, "xotira yetmadi"); return NULL; }
+    w->c.fd = connect_timeout(ip, port, timeout_ms);
+    w->c.deadline = now_ms() + timeout_ms;
+    if (w->c.fd < 0) { snprintf(err, (size_t)err_len, "ulanib bo'lmadi: %s", strerror(errno)); free(w); return NULL; }
+    if (tls && conn_tls_start(&w->c, host, err, err_len) < 0) { conn_close(&w->c); free(w); return NULL; }
+
+    unsigned char nonce[16], key[32];
+    size_t kl = 0;
+    pthread_once(&g_tls_once, tls_global_init); /* tasodifiy sonlar generatori */
+    if (drbg_random(&g_drbg, nonce, sizeof(nonce)) != 0) {
+        snprintf(err, (size_t)err_len, "tasodifiy son olinmadi");
+        ws_close(w);
+        return NULL;
+    }
+    mbedtls_base64_encode(key, sizeof(key), &kl, nonce, sizeof(nonce));
+    key[kl] = 0;
+    char req[8192], hostport[160];
+    if ((tls && port != 443) || (!tls && port != 80)) snprintf(hostport, sizeof(hostport), "%s:%d", host, port);
+    else snprintf(hostport, sizeof(hostport), "%s", host);
+    int rl = snprintf(req, sizeof(req),
+                      "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n"
+                      "User-Agent: Mozilla/5.0 (Linux; Mobile) NurOS/" NUR_NET_VERSION "\r\n",
+                      path, hostport, (char *)key);
+    if (origin && !strpbrk(origin, "\r\n") && rl < (int)sizeof(req) - 300)
+        rl += snprintf(req + rl, sizeof(req) - (size_t)rl, "Origin: %.200s\r\n", origin);
+    if (protocols && protocols[0] && !strpbrk(protocols, "\r\n") && rl < (int)sizeof(req) - 600)
+        rl += snprintf(req + rl, sizeof(req) - (size_t)rl, "Sec-WebSocket-Protocol: %.500s\r\n", protocols);
+    char ck[4096];
+    if (rl < (int)sizeof(req) - 4200 && cookie_get(hurl, ck, sizeof(ck), 0) > 0)
+        rl += snprintf(req + rl, sizeof(req) - (size_t)rl, "Cookie: %s\r\n", ck);
+    rl += snprintf(req + rl, sizeof(req) - (size_t)rl, "\r\n");
+    if (rl >= (int)sizeof(req) || conn_write(&w->c, req, rl) != rl) {
+        snprintf(err, (size_t)err_len, "so'rov yuborilmadi");
+        ws_close(w);
+        return NULL;
+    }
+    /* javob sarlavhalari: \r\n\r\n gacha; ortig'i rbuf'da qoladi (birinchi kadrlar) */
+    char hdr[8192];
+    int hn = 0, end = -1;
+    for (;;) {
+        if (w->rpos >= w->rlen) {
+            int r = conn_read(&w->c, (char *)w->rbuf, sizeof(w->rbuf));
+            if (r <= 0) { snprintf(err, (size_t)err_len, "server javob bermadi"); ws_close(w); return NULL; }
+            w->rpos = 0;
+            w->rlen = r;
+        }
+        while (w->rpos < w->rlen && hn < (int)sizeof(hdr) - 1) {
+            hdr[hn++] = (char)w->rbuf[w->rpos++];
+            if (hn >= 4 && !memcmp(hdr + hn - 4, "\r\n\r\n", 4)) { end = hn; break; }
+        }
+        if (end >= 0) break;
+        if (hn >= (int)sizeof(hdr) - 1) { snprintf(err, (size_t)err_len, "javob sarlavhasi juda katta"); ws_close(w); return NULL; }
+    }
+    hdr[hn] = 0;
+    int status = 0;
+    if (sscanf(hdr, "HTTP/1.%*d %d", &status) != 1 || status != 101) {
+        snprintf(err, (size_t)err_len, "server WebSocket'ni qabul qilmadi (HTTP %d)", status);
+        ws_close(w);
+        return NULL;
+    }
+    /* Set-Cookie */
+    for (char *p = hdr; (p = strcasestr(p, "\nSet-Cookie:")); p++) {
+        char line[4096];
+        int l = (int)strcspn(p + 12, "\r\n");
+        if (l >= (int)sizeof(line)) continue;
+        memcpy(line, p + 12, (size_t)l);
+        line[l] = 0;
+        cookie_set(hurl, line, 0);
+    }
+    char acc[128] = "", expect[64];
+    unsigned char sh[20];
+    char kg[128];
+    snprintf(kg, sizeof(kg), "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", (char *)key);
+    mbedtls_sha1((const unsigned char *)kg, strlen(kg), sh);
+    size_t el = 0;
+    mbedtls_base64_encode((unsigned char *)expect, sizeof(expect), &el, sh, sizeof(sh));
+    expect[el] = 0;
+    if (!header_value(hdr, "Sec-WebSocket-Accept", acc, sizeof(acc)) || strcmp(acc, expect) ||
+        !header_has(hdr, "Upgrade", "websocket")) {
+        snprintf(err, (size_t)err_len, "noto'g'ri WebSocket javobi");
+        ws_close(w);
+        return NULL;
+    }
+    char pr[256] = "";
+    if (header_value(hdr, "Sec-WebSocket-Protocol", pr, sizeof(pr))) {
+        /* server faqat so'ralganlardan birini tanlashi mumkin */
+        int ok = 0;
+        if (protocols && pr[0]) {
+            const char *p = protocols;
+            size_t pl = strlen(pr);
+            while (*p) {
+                while (*p == ' ' || *p == ',') p++;
+                size_t l = strcspn(p, ", ");
+                if (l == pl && !strncmp(p, pr, l)) ok = 1;
+                p += l;
+            }
+        }
+        if (!ok) { snprintf(err, (size_t)err_len, "server so'ralmagan protokolni tanladi"); ws_close(w); return NULL; }
+        if (proto_out) snprintf(proto_out, (size_t)proto_len, "%s", pr);
+    }
+    return w;
+}
+
+int ws_fd(const ws_conn_t *w) { return w->c.fd; }
+
+int ws_pending(ws_conn_t *w) {
+    if (w->rpos < w->rlen) return 1;
+    return w->c.tls && mbedtls_ssl_get_bytes_avail(&w->c.ssl) > 0;
+}
+
+int ws_send(ws_conn_t *w, int opcode, const void *data, size_t len, int timeout_ms) {
+    unsigned char h[14], mask[4];
+    int hl = 0;
+    h[hl++] = (unsigned char)(0x80 | (opcode & 15));
+    if (len < 126) h[hl++] = (unsigned char)(0x80 | len);
+    else if (len < 65536) { h[hl++] = 0x80 | 126; h[hl++] = (unsigned char)(len >> 8); h[hl++] = (unsigned char)len; }
+    else {
+        h[hl++] = 0x80 | 127;
+        for (int i = 7; i >= 0; i--) h[hl++] = (unsigned char)((uint64_t)len >> (8 * i));
+    }
+    drbg_random(&g_drbg, mask, 4);
+    memcpy(h + hl, mask, 4);
+    hl += 4;
+    w->c.deadline = now_ms() + timeout_ms;
+    if (conn_write(&w->c, (const char *)h, hl) != hl) return -1;
+    unsigned char buf[4096];
+    const unsigned char *d = data;
+    for (size_t off = 0; off < len;) {
+        size_t k = len - off > sizeof(buf) ? sizeof(buf) : len - off;
+        for (size_t i = 0; i < k; i++) buf[i] = d[off + i] ^ mask[(off + i) & 3];
+        if (conn_write(&w->c, (const char *)buf, (int)k) != (int)k) return -1;
+        off += k;
+    }
+    return 0;
+}
+
+int ws_recv(ws_conn_t *w, int timeout_ms, unsigned char **out, size_t *out_len, size_t max_len) {
+    *out = NULL;
+    *out_len = 0;
+    for (;;) {
+        /* kadr boshlanmagan bo'lsa — kutish vaqti tugashi xato emas (0) */
+        if (w->rpos >= w->rlen) {
+            w->c.deadline = now_ms() + timeout_ms;
+            errno = 0;
+            int r = conn_read(&w->c, (char *)w->rbuf, sizeof(w->rbuf));
+            if (r < 0 && (w->c.tls ? (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) : errno == EAGAIN))
+                return 0;
+            if (r <= 0) return -1;
+            w->rpos = 0;
+            w->rlen = r;
+        }
+        w->c.deadline = now_ms() + 15000; /* boshlangan kadr shu vaqt ichida kelishi kerak */
+        unsigned char h[2];
+        if (ws_read_full(w, h, 2)) return -1;
+        int fin = h[0] & 0x80, op = h[0] & 15;
+        if (h[0] & 0x70) return -2;           /* kengaytmalar kelishilmagan */
+        if (h[1] & 0x80) return -2;           /* server kadrlari niqoblanmaydi */
+        uint64_t len = h[1] & 127;
+        if (len == 126) {
+            unsigned char e[2];
+            if (ws_read_full(w, e, 2)) return -1;
+            len = (uint64_t)e[0] << 8 | e[1];
+        } else if (len == 127) {
+            unsigned char e[8];
+            if (ws_read_full(w, e, 8)) return -1;
+            len = 0;
+            for (int i = 0; i < 8; i++) len = len << 8 | e[i];
+        }
+        int control = op & 8;
+        if (control && (len > 125 || !fin)) return -2;
+        if (op != 0 && op != 1 && op != 2 && op != 8 && op != 9 && op != 10) return -2;
+        size_t have = control ? 0 : w->flen;
+        if (len > max_len || have + len > max_len) return -3;
+        unsigned char *p = malloc((size_t)(have + len) + 1);
+        if (!p) return -3;
+        if (have) memcpy(p, w->frag, have);
+        if (ws_read_full(w, p + have, (size_t)len)) { free(p); return -1; }
+        p[have + len] = 0;
+        if (control) {
+            if (op == 9) { /* ping -> pong */
+                int r = ws_send(w, 10, p, (size_t)len, 15000);
+                free(p);
+                if (r) return -1;
+                continue;
+            }
+            if (op == 10) { free(p); continue; }
+            *out = p;          /* close: 2 bayt kod + sabab */
+            *out_len = (size_t)len;
+            return 8;
+        }
+        if (op == 0 && !w->fop) { free(p); return -2; }   /* davomi, lekin boshi yo'q */
+        if (op != 0 && w->fop) { free(p); return -2; }    /* oldingi bo'laklanish tugamagan */
+        free(w->frag);
+        w->frag = NULL;
+        w->flen = 0;
+        if (!fin) {
+            w->frag = p;
+            w->flen = (size_t)(have + len);
+            if (op) w->fop = op;
+            continue;
+        }
+        int mop = op ? op : w->fop;
+        w->fop = 0;
+        *out = p;
+        *out_len = (size_t)(have + len);
+        return mop;
+    }
+}
+
+void ws_close(ws_conn_t *w) {
+    if (!w) return;
+    conn_close(&w->c);
+    free(w->frag);
+    free(w);
+}

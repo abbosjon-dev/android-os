@@ -4,7 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <pthread.h>
+#include <poll.h>
+#include <unistd.h>
+#include <fcntl.h>
 #include <time.h>
 
 #include "../html_int.h"
@@ -45,6 +49,35 @@ typedef struct {
 
 static pthread_mutex_t rq_mu = PTHREAD_MUTEX_INITIALIZER;
 
+#define MAX_WS        16           /* bir sahifada WebSocket'lar */
+#define WS_MAX_MSG    (4u << 20)   /* bitta kiruvchi xabar */
+#define WS_MAX_OUT    (16u << 20)  /* yuborish navbati */
+
+/* WebSocket navbatidagi element. Kiruvchi: type 1 open (data — protokol), 2 matn, 3 binar,
+ * 4 xato, 5 yopildi (code, data — sabab, clean). Chiquvchi: type — opcode. */
+typedef struct wsq {
+    struct wsq *next;
+    int type, code, clean;
+    unsigned char *data;
+    size_t len;
+} wsq_t;
+
+/* WebSocket: o'z oqimi ulanadi, o'qiydi va yozadi; sahifa bilan navbatlar orqali (ws_mu). */
+typedef struct {
+    int refs;
+    char *url;
+    char origin[256];
+    char protocols[512];
+    wsq_t *in_h, *in_t, *out_h, *out_t;
+    size_t out_bytes;
+    int close_req, close_code;  /* sahifa yopishni so'radi */
+    char close_reason[124];
+    int abandoned;              /* sahifa yopildi */
+    int wake[2];                /* oqimni uyg'otish */
+} jws_t;
+
+static pthread_mutex_t ws_mu = PTHREAD_MUTEX_INITIALIZER;
+
 typedef struct {
     int id;
     double when;
@@ -65,6 +98,8 @@ typedef struct {
     JSValue run_timer;     /* prelyudiyadagi __runTimer (string kod ham) */
     jreq_t *reqs[MAX_REQS];
     JSValue req_cb[MAX_REQS];
+    jws_t *ws[MAX_WS];
+    JSValue ws_cb[MAX_WS];
 } jsx_t;
 
 static JSClassID node_class;
@@ -601,6 +636,361 @@ static int req_poll(jsx_t *x) {
     return any;
 }
 
+/* ---------- WebSocket ---------- */
+static void wsq_free(wsq_t *q) {
+    while (q) {
+        wsq_t *n = q->next;
+        free(q->data);
+        free(q);
+        q = n;
+    }
+}
+
+static void jws_unref(jws_t *w) {
+    pthread_mutex_lock(&ws_mu);
+    int last = --w->refs == 0;
+    pthread_mutex_unlock(&ws_mu);
+    if (!last) return;
+    wsq_free(w->in_h);
+    wsq_free(w->out_h);
+    free(w->url);
+    close(w->wake[0]);
+    close(w->wake[1]);
+    free(w);
+}
+
+static void jws_wake(jws_t *w) {
+    char c = 1;
+    ssize_t r = write(w->wake[1], &c, 1);
+    (void)r;
+}
+
+/* Kiruvchi hodisa (data nusxalanmaydi — egasi o'tadi). */
+static void jws_push(jws_t *w, int type, unsigned char *data, size_t len, int code, int clean) {
+    wsq_t *q = calloc(1, sizeof(*q));
+    if (!q) { free(data); return; }
+    q->type = type;
+    q->data = data;
+    q->len = len;
+    q->code = code;
+    q->clean = clean;
+    pthread_mutex_lock(&ws_mu);
+    if (w->in_t) w->in_t->next = q;
+    else w->in_h = q;
+    w->in_t = q;
+    pthread_mutex_unlock(&ws_mu);
+}
+
+static unsigned char *dupmem(const char *s, size_t *len) {
+    size_t l = strlen(s);
+    unsigned char *p = malloc(l + 1);
+    if (p) memcpy(p, s, l + 1);
+    *len = p ? l : 0;
+    return p;
+}
+
+static void jws_closed(jws_t *w, int code, const char *reason, int clean) {
+    size_t l;
+    unsigned char *r = dupmem(reason ? reason : "", &l);
+    jws_push(w, 5, r, l, code, clean);
+}
+
+static void *jws_worker(void *arg) {
+    jws_t *w = arg;
+    char err[128] = "", proto[256] = "";
+    ws_conn_t *c = ws_open(w->url, w->origin, w->protocols[0] ? w->protocols : NULL, 15000,
+                           proto, sizeof(proto), err, sizeof(err));
+    if (!c) {
+        fprintf(stderr, "websocket: %s: %s\n", w->url, err);
+        jws_push(w, 4, NULL, 0, 0, 0);
+        jws_closed(w, 1006, "", 0);
+        jws_unref(w);
+        return NULL;
+    }
+    pthread_mutex_lock(&ws_mu);
+    int early = w->close_req || w->abandoned;
+    pthread_mutex_unlock(&ws_mu);
+    if (early) { /* ulanish paytida close(): ulanish muvaffaqiyatsiz deb hisoblanadi */
+        unsigned char b[2] = { 1001 >> 8, 1001 & 255 };
+        ws_send(c, 8, b, 2, 1000);
+        ws_close(c);
+        jws_push(w, 4, NULL, 0, 0, 0);
+        jws_closed(w, 1006, "", 0);
+        jws_unref(w);
+        return NULL;
+    }
+    size_t pl;
+    unsigned char *pd = dupmem(proto, &pl);
+    jws_push(w, 1, pd, pl, 0, 0);
+    int sent_close = 0;
+    double close_until = 0;
+    for (;;) {
+        pthread_mutex_lock(&ws_mu);
+        int gone = w->abandoned, creq = w->close_req, ccode = w->close_code;
+        char creason[124];
+        snprintf(creason, sizeof(creason), "%s", w->close_reason);
+        wsq_t *out = w->out_h;
+        w->out_h = w->out_t = NULL;
+        pthread_mutex_unlock(&ws_mu);
+        int fail = 0;
+        for (wsq_t *q = out; q && !fail && !sent_close && !gone; q = q->next) {
+            if (ws_send(c, q->type, q->data, q->len, 15000)) fail = 1;
+            pthread_mutex_lock(&ws_mu);
+            w->out_bytes -= q->len;
+            pthread_mutex_unlock(&ws_mu);
+        }
+        wsq_free(out);
+        if (fail) { jws_push(w, 4, NULL, 0, 0, 0); jws_closed(w, 1006, "", 0); break; }
+        if (gone) { /* sahifadan chiqildi: 1001 */
+            unsigned char b[2] = { 1001 >> 8, 1001 & 255 };
+            if (!sent_close) ws_send(c, 8, b, 2, 1000);
+            break;
+        }
+        if (creq && !sent_close) {
+            unsigned char b[2 + 123];
+            size_t bl = 0;
+            if (ccode) {
+                b[0] = (unsigned char)(ccode >> 8);
+                b[1] = (unsigned char)ccode;
+                size_t rl = strlen(creason);
+                memcpy(b + 2, creason, rl);
+                bl = 2 + rl;
+            }
+            sent_close = 1;
+            close_until = mono() + 5;
+            if (ws_send(c, 8, b, bl, 5000)) { jws_closed(w, 1006, "", 0); break; }
+        }
+        if (sent_close && mono() > close_until) { jws_closed(w, 1006, "", 0); break; }
+        if (!ws_pending(c)) {
+            struct pollfd pf[2] = { { .fd = ws_fd(c), .events = POLLIN }, { .fd = w->wake[0], .events = POLLIN } };
+            poll(pf, 2, 1000);
+            if (pf[1].revents & POLLIN) {
+                char buf[64];
+                while (read(w->wake[0], buf, sizeof(buf)) > 0) {}
+            }
+            if (!(pf[0].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+        }
+        unsigned char *m = NULL;
+        size_t ml = 0;
+        int r = ws_recv(c, 0, &m, &ml, WS_MAX_MSG);
+        if (r == 0) continue;
+        if (r == 1 || r == 2) {
+            if (sent_close) { free(m); continue; }
+            jws_push(w, r == 1 ? 2 : 3, m, ml, 0, 0);
+            continue;
+        }
+        if (r == 8) {
+            int code = 1005;
+            const char *reason = "";
+            if (ml >= 2) {
+                code = m[0] << 8 | m[1];
+                reason = (const char *)m + 2;
+            }
+            if (!sent_close) { /* javob sifatida yopish kadri */
+                ws_send(c, 8, m, ml >= 2 ? 2 : 0, 1000);
+            }
+            jws_closed(w, code, reason, 1);
+            free(m);
+            break;
+        }
+        /* -1 uzildi, -2 protokol xatosi, -3 juda katta */
+        if (r != -1) {
+            unsigned char b[2] = { (unsigned char)((r == -3 ? 1009 : 1002) >> 8), (unsigned char)((r == -3 ? 1009 : 1002) & 255) };
+            ws_send(c, 8, b, 2, 1000);
+        }
+        if (!sent_close || r != -1) jws_push(w, 4, NULL, 0, 0, 0);
+        jws_closed(w, 1006, "", 0);
+        break;
+    }
+    ws_close(c);
+    jws_unref(w);
+    return NULL;
+}
+
+/* wsOpen(url, protokollar, cb) -> id. cb(tur, ma'lumot, kod, clean). */
+static JSValue w_ws_open(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    jsx_t *x = X(ctx);
+    if (argc < 3 || !JS_IsFunction(ctx, argv[2])) return JS_ThrowTypeError(ctx, "wsOpen: noto'g'ri argumentlar");
+    int slot = -1;
+    for (int i = 0; i < MAX_WS; i++)
+        if (!x->ws[i]) { slot = i; break; }
+    if (slot < 0) return JS_ThrowRangeError(ctx, "WebSocket ulanishlari juda ko'p");
+    char *u = arg_str(ctx, argc, argv, 0), *pr = arg_str(ctx, argc, argv, 1);
+    JSValue ret = JS_UNDEFINED;
+    const char *page = x->host.page_url ? x->host.page_url() : x->d->base;
+    char abs_[2048];
+    jws_t *w = NULL;
+    if (!u || !pr) { ret = JS_ThrowOutOfMemory(ctx); goto out; }
+    if (!strncasecmp(u, "ws://", 5) || !strncasecmp(u, "wss://", 6)) snprintf(abs_, sizeof(abs_), "%s", u);
+    else {
+        url_resolve(page, u, abs_, sizeof(abs_));
+        if (!strncmp(abs_, "http://", 7)) memmove(abs_, abs_ + 2, strlen(abs_ + 2) + 1), memcpy(abs_, "ws", 2);
+        else if (!strncmp(abs_, "https://", 8)) memmove(abs_, abs_ + 2, strlen(abs_ + 2) + 1), memcpy(abs_, "wss", 3);
+    }
+    if (strncasecmp(abs_, "ws://", 5) && strncasecmp(abs_, "wss://", 6)) { ret = JS_ThrowSyntaxError(ctx, "WebSocket: faqat ws:// va wss:// manzillar"); goto out; }
+    if (strchr(abs_, '#')) { ret = JS_ThrowSyntaxError(ctx, "WebSocket: manzilda # bo'lmasligi kerak"); goto out; }
+    if (!strncmp(page ? page : "", "https://", 8) && !strncasecmp(abs_, "ws://", 5)) {
+        ret = JS_ThrowTypeError(ctx, "HTTPS sahifadan shifrlanmagan ws:// ulanish taqiqlangan");
+        goto out;
+    }
+    if (strlen(pr) >= sizeof(w->protocols)) { ret = JS_ThrowSyntaxError(ctx, "protokollar ro'yxati juda uzun"); goto out; }
+    w = calloc(1, sizeof(*w));
+    if (!w || !(w->url = strdup(abs_))) { ret = JS_ThrowOutOfMemory(ctx); goto out; }
+    if (pipe(w->wake)) { w->wake[0] = w->wake[1] = -1; ret = JS_ThrowInternalError(ctx, "pipe"); goto out; }
+    for (int k = 0; k < 2; k++) {
+        fcntl(w->wake[k], F_SETFL, O_NONBLOCK);
+        fcntl(w->wake[k], F_SETFD, FD_CLOEXEC);
+    }
+    snprintf(w->protocols, sizeof(w->protocols), "%s", pr);
+    origin_of(page ? page : "", w->origin, sizeof(w->origin));
+    w->refs = 2;
+    pthread_t th;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &at, jws_worker, w) != 0) {
+        pthread_attr_destroy(&at);
+        ret = JS_ThrowInternalError(ctx, "oqim yaratib bo'lmadi");
+        goto out;
+    }
+    pthread_attr_destroy(&at);
+    x->ws[slot] = w;
+    x->ws_cb[slot] = JS_DupValue(ctx, argv[2]);
+    ret = JS_NewInt32(ctx, slot);
+    w = NULL;
+out:
+    if (w) {
+        if (w->wake[0] > 0 && w->wake[1] > 0) { close(w->wake[0]); close(w->wake[1]); }
+        free(w->url);
+        free(w);
+    }
+    free(u);
+    free(pr);
+    return ret;
+}
+
+static jws_t *ws_arg(JSContext *ctx, int argc, JSValueConst *argv) {
+    int id = -1;
+    if (argc < 1 || JS_ToInt32(ctx, &id, argv[0]) || id < 0 || id >= MAX_WS) return NULL;
+    return X(ctx)->ws[id];
+}
+
+/* wsSend(id, string|ArrayBuffer) -> navbatdagi baytlar; -1 — navbat to'ldi */
+static JSValue w_ws_send(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    jws_t *w = ws_arg(ctx, argc, argv);
+    if (!w || argc < 2) return JS_NewInt32(ctx, 0);
+    wsq_t *q = calloc(1, sizeof(*q));
+    if (!q) return JS_ThrowOutOfMemory(ctx);
+    if (JS_IsString(argv[1])) {
+        size_t l = 0;
+        const char *str = JS_ToCStringLen(ctx, &l, argv[1]);
+        if (!str) { free(q); return JS_EXCEPTION; }
+        q->type = 1;
+        q->data = malloc(l + 1);
+        if (q->data) memcpy(q->data, str, l);
+        q->len = l;
+        JS_FreeCString(ctx, str);
+    } else {
+        size_t l = 0;
+        uint8_t *b = JS_GetArrayBuffer(ctx, &l, argv[1]);
+        if (!b) { free(q); return JS_EXCEPTION; }
+        q->type = 2;
+        q->data = malloc(l + 1);
+        if (q->data) memcpy(q->data, b, l);
+        q->len = l;
+    }
+    if (!q->data) { free(q); return JS_ThrowOutOfMemory(ctx); }
+    pthread_mutex_lock(&ws_mu);
+    int full = w->close_req || w->out_bytes + q->len > WS_MAX_OUT;
+    if (!full) {
+        if (w->out_t) w->out_t->next = q;
+        else w->out_h = q;
+        w->out_t = q;
+        w->out_bytes += q->len;
+    }
+    size_t ob = w->out_bytes;
+    pthread_mutex_unlock(&ws_mu);
+    if (full) { wsq_free(q); return JS_NewInt32(ctx, -1); }
+    jws_wake(w);
+    return JS_NewFloat64(ctx, (double)ob);
+}
+
+/* wsClose(id, code, reason) */
+static JSValue w_ws_close(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    jws_t *w = ws_arg(ctx, argc, argv);
+    if (!w) return JS_UNDEFINED;
+    int code = 0;
+    if (argc > 1) JS_ToInt32(ctx, &code, argv[1]);
+    char *r = arg_str(ctx, argc, argv, 2);
+    pthread_mutex_lock(&ws_mu);
+    if (!w->close_req) {
+        w->close_req = 1;
+        w->close_code = code;
+        snprintf(w->close_reason, sizeof(w->close_reason), "%s", r ? r : "");
+    }
+    pthread_mutex_unlock(&ws_mu);
+    free(r);
+    jws_wake(w);
+    return JS_UNDEFINED;
+}
+
+/* wsBuffered(id) */
+static JSValue w_ws_buffered(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    jws_t *w = ws_arg(ctx, argc, argv);
+    if (!w) return JS_NewInt32(ctx, 0);
+    pthread_mutex_lock(&ws_mu);
+    size_t ob = w->out_bytes;
+    pthread_mutex_unlock(&ws_mu);
+    return JS_NewFloat64(ctx, (double)ob);
+}
+
+/* Kelgan WebSocket hodisalari: cb(tur, ma'lumot, kod, clean). 1 — biror narsa bajarildi. */
+static int ws_poll(jsx_t *x) {
+    int any = 0;
+    for (int i = 0; i < MAX_WS; i++) {
+        jws_t *w = x->ws[i];
+        int n = 0;
+        while (w && x->ws[i] == w && n++ < 64) {
+            pthread_mutex_lock(&ws_mu);
+            wsq_t *q = w->in_h;
+            if (q) {
+                w->in_h = q->next;
+                if (!w->in_h) w->in_t = NULL;
+            }
+            pthread_mutex_unlock(&ws_mu);
+            if (!q) break;
+            JSValue cb = JS_DupValue(x->ctx, x->ws_cb[i]);
+            if (q->type == 5) { /* oxirgi hodisa: o'rin bo'shaydi */
+                x->ws[i] = NULL;
+                JS_FreeValue(x->ctx, x->ws_cb[i]);
+                x->ws_cb[i] = JS_UNDEFINED;
+                jws_unref(w);
+            }
+            JSValue a[4];
+            a[0] = JS_NewInt32(x->ctx, q->type);
+            if (q->type == 3) a[1] = JS_NewArrayBufferCopy(x->ctx, q->data, q->len);
+            else a[1] = JS_NewStringLen(x->ctx, q->data ? (const char *)q->data : "", q->data ? q->len : 0);
+            a[2] = JS_NewInt32(x->ctx, q->code);
+            a[3] = JS_NewBool(x->ctx, q->clean);
+            free(q->data);
+            free(q);
+            begin(x, EVENT_BUDGET);
+            JSValue res = JS_Call(x->ctx, cb, JS_UNDEFINED, 4, (JSValueConst *)a);
+            if (JS_IsException(res)) report_exc(x);
+            JS_FreeValue(x->ctx, res);
+            for (int k = 0; k < 4; k++) JS_FreeValue(x->ctx, a[k]);
+            JS_FreeValue(x->ctx, cb);
+            run_jobs(x);
+            any = 1;
+        }
+    }
+    return any;
+}
+
 static JSValue w_cookie(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
     (void)t;
     jsx_t *x = X(ctx);
@@ -755,6 +1145,10 @@ static const JSCFunctionListEntry dom_funcs[] = {
     JS_CFUNC_DEF("store", 4, w_store),
     JS_CFUNC_DEF("metrics", 1, w_metrics),
     JS_CFUNC_DEF("scrollSet", 3, w_scroll_set),
+    JS_CFUNC_DEF("wsOpen", 3, w_ws_open),
+    JS_CFUNC_DEF("wsSend", 2, w_ws_send),
+    JS_CFUNC_DEF("wsClose", 3, w_ws_close),
+    JS_CFUNC_DEF("wsBuffered", 1, w_ws_buffered),
 };
 
 /* ---------- Prelyudiya: brauzer API'si JavaScript'da (C funksiyalar ustida) ---------- */
@@ -982,7 +1376,28 @@ static const char prelude[] =
 "   if(this.responseType==='json'){try{this.response=JSON.parse(text)}catch(e){this.response=null}}else this.response=text;\n"
 "   this.readyState=2;this._fire('readystatechange');this.readyState=3;this._fire('readystatechange');this.readyState=4;this._fire('readystatechange');this._fire('load');this._fire('loadend')})}catch(e){report(e);D.setTimer(()=>{this.readyState=4;this._fire('readystatechange');this._fire('error');this._fire('loadend')},0,false)}}}\n"
 "Object.assign(XMLHttpRequest,{UNSENT:0,OPENED:1,HEADERS_RECEIVED:2,LOADING:3,DONE:4});\n"
-"Object.assign(g,{URL,URLSearchParams,Headers,Response,fetch,XMLHttpRequest});\n"
+"class WebSocket{constructor(url,protocols){const ps=protocols==null?[]:Array.isArray(protocols)?protocols.map(String):[String(protocols)];\n"
+"  const tok=/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/;if(new Set(ps).size!==ps.length||ps.some(p=>!tok.test(p))){const e=new Error('WebSocket: noto\\u2018g\\u2018ri protokol');e.name='SyntaxError';throw e}\n"
+"  const u=String(url);Object.assign(this,{url:/^wss?:/i.test(u)?u:D.resolve(u).replace(/^http/i,'ws'),readyState:0,protocol:'',extensions:'',binaryType:'blob',\n"
+"  onopen:null,onmessage:null,onerror:null,onclose:null});this._l={};this._id=D.wsOpen(u,ps.join(', '),(t,d,c,cl)=>this._ev(t,d,c,cl))}\n"
+" get bufferedAmount(){return this._id>=0?D.wsBuffered(this._id):0}\n"
+" addEventListener(t,f){if(typeof f!=='function'&&!(f&&f.handleEvent))return;const l=this._l[t]||(this._l[t]=[]);if(!l.includes(f))l.push(f)}\n"
+" removeEventListener(t,f){if(this._l[t])this._l[t]=this._l[t].filter(x=>x!==f)}\n"
+" dispatchEvent(e){this._fire(e.type,e);return true}\n"
+" _fire(t,props){const e=props instanceof Event?props:Object.assign(new Event(t),props||{});try{Object.defineProperty(e,'target',{value:this,configurable:true});Object.defineProperty(e,'currentTarget',{value:this,configurable:true})}catch(x){}\n"
+"  const f=this['on'+t];if(typeof f==='function')invoke(this,f,e);for(const g of (this._l[t]||[]).slice())invoke(this,typeof g==='function'?g:e=>g.handleEvent(e),e)}\n"
+" _ev(t,d,c,cl){if(t===1){if(this.readyState!==0)return;this.readyState=1;this.protocol=d;this._fire('open')}\n"
+"  else if(t===2||t===3){if(this.readyState!==1)return;this._fire('message',{data:d,origin:this.url.replace(/^(wss?:\\/\\/[^\\/?#]*).*$/i,'$1')})}\n"
+"  else if(t===4){this._err=1;this._fire('error')}\n"
+"  else if(t===5){this.readyState=3;this._id=-1;if(this._abort){if(!this._err)this._fire('error');c=1006;d='';cl=0}this._fire('close',{code:c,reason:d,wasClean:!!cl})}}\n"
+" send(d){if(this.readyState===0){const e=new Error('WebSocket hali ulanmagan');e.name='InvalidStateError';throw e}if(this.readyState!==1)return;\n"
+"  let v=d;if(typeof v!=='string'&&!(v instanceof ArrayBuffer))v=ArrayBuffer.isView(v)?v.buffer.slice(v.byteOffset,v.byteOffset+v.byteLength):String(v);\n"
+"  if(D.wsSend(this._id,v)<0){this.readyState=2;D.wsClose(this._id,1009,'')}}\n"
+" close(code,reason){if(code!==undefined){code=Number(code);if(!(code===1000||(code>=3000&&code<=4999))){const e=new Error('noto\\u2018g\\u2018ri yopish kodi');e.name='InvalidAccessError';throw e}}\n"
+"  reason=reason===undefined?'':String(reason);if(unescape(encodeURIComponent(reason)).length>123){const e=new Error('sabab juda uzun');e.name='SyntaxError';throw e}\n"
+"  if(this.readyState>=2)return;if(this.readyState===0)this._abort=1;this.readyState=2;D.wsClose(this._id,code===undefined?(reason?1000:0):code,reason)}}\n"
+"for(const o of [WebSocket,WebSocket.prototype])Object.assign(o,{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3});\n"
+"Object.assign(g,{URL,URLSearchParams,Headers,Response,fetch,XMLHttpRequest,WebSocket});\n"
 "g.__dispatch=(n,t)=>fire(n||g,new Event(t,{bubbles:t!=='load'&&t!=='focus'&&t!=='blur'}));\n"
 "g.__runTimer=f=>{if(typeof f==='function')f();else (0,eval)(f)};\n"
 "g.__report=report;\n"
@@ -1041,6 +1456,15 @@ static void js_teardown(hdoc_t *d) {
             req_unref(x->reqs[i]);
             JS_FreeValue(x->ctx, x->req_cb[i]);
         }
+    for (int i = 0; i < MAX_WS; i++) /* ochiq WebSocket'lar: oqim 1001 bilan yopadi */
+        if (x->ws[i]) {
+            pthread_mutex_lock(&ws_mu);
+            x->ws[i]->abandoned = 1;
+            pthread_mutex_unlock(&ws_mu);
+            jws_wake(x->ws[i]);
+            jws_unref(x->ws[i]);
+            JS_FreeValue(x->ctx, x->ws_cb[i]);
+        }
     JS_FreeValue(x->ctx, x->dispatch);
     JS_FreeValue(x->ctx, x->run_timer);
     if (d->dom)
@@ -1070,6 +1494,7 @@ int bjs_start(hdoc_t *d, const bjs_host_t *host) {
     x->host = *host;
     x->dispatch = x->run_timer = JS_UNDEFINED;
     for (int i = 0; i < MAX_REQS; i++) x->req_cb[i] = JS_UNDEFINED;
+    for (int i = 0; i < MAX_WS; i++) x->ws_cb[i] = JS_UNDEFINED;
     x->rt = JS_NewRuntime();
     if (!x->rt) { free(x); return -1; }
     JS_SetMemoryLimit(x->rt, JS_MEM_LIMIT);
@@ -1154,6 +1579,7 @@ int bjs_tick(hdoc_t *d) {
     jsx_t *x = d ? d->js : NULL;
     if (!x) return 0;
     int net = req_poll(x);
+    net |= ws_poll(x);
     if (!x->ntimers) return net;
     double now = mono();
     /* hozir vaqti kelganlar (bajarilayotganda qo'shilganlari keyingi safar) */
