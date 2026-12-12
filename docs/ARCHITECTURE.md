@@ -249,8 +249,26 @@ bo'lsa qutilar barqaror saralanadi (chizish tartibi), bosish esa eng yuqori quti
 qo'shiladi; ichidagi har bir quti uning indeksini (`clip`) oladi, `HB_CLIP` ning o'z `clip` i esa
 tashqi kesuvchini ko'rsatadi (zanjir). Kesuvchi oddiy quti bo'lgani uchun flex/position siljishlari
 uni ham ko'chiradi, `z_sort` esa indekslarni qayta xaritalaydi. Brauzer chizishda va bosishda
-zanjir kesishmasini (padding qutisi) qo'llaydi. `auto`/`scroll` uchun ichki aylantirish hali yo'q —
-mazmun ko'rinib turadi.
+zanjir kesishmasini (padding qutisi) qo'llaydi.
+
+**Ichki aylantirish** (`overflow: auto/scroll`). `overflow` niqobi: 1/2 — x/y kesish, 4/8 — x/y
+aylantirish. `HB_CLIP` langari mazmun o'lchamini ham saqlaydi (`off` — kenglik, `len` — balandlik),
+`max-height` faqat kesuvchi bloklarda qo'llanadi. Aylantirish holati brauzerda (`isc[]`: langar
+indeksi + `sx/sy`), maketda emas — qayta joylashtirish (reflow) uni buzmaydi. Chizish, bosish va
+maydonlar har quti uchun zanjirdagi siljishlar yig'indisini (`box_tr`) qo'shadi. Barmoq harakati
+DP(12) dan keyin o'qni tanlaydi; ichki blok chetga yetsa harakat sahifaga o'tadi; qo'yib yuborilganda
+inersiya. JS metrikalari (`scrollTop`, `getBoundingClientRect`…) `host.flush` orqali kerak bo'lsa
+maketni yangilab, CSS pikselda (`html_css_scale()`) qaytariladi. Brauzer mutex'i rekursiv — JS
+taymeri ichidan o'lchov so'ralganda ham.
+
+**WebSocket** (`net.c` → `ws_open/ws_send/ws_recv`, `browser_js.c` → `jws_t`). Har ulanish o'z
+oqimida: qo'l berib ko'rishish (`Sec-WebSocket-Accept` SHA-1 tekshiruvi, subprotokol so'ralganlardan
+bo'lishi shart, cookie yuboriladi va `Set-Cookie` qabul qilinadi, `Origin` har doim), keyin bitta
+`poll()` sikli: socket + uyg'otish quvuri (pipe). Sahifa bilan ikki navbat orqali (`ws_mu`):
+chiquvchi kadrlar va kiruvchi hodisalar (open/message/error/close); `bjs_tick` → `ws_poll`
+ularni JS'ga yetkazadi. Ping'ga avtomatik pong, bo'laklangan xabarlar yig'iladi, kiruvchi xabar
+4 MB gacha (oshsa 1009 bilan yopiladi), yuborish navbati 16 MB, sahifada 16 ulanish. Sahifadan
+chiqilganda ochiq ulanishlar 1001 bilan yopiladi.
 
 **Grid** (`grid_plan`). Flex mexanizmidan foydalanadi: reja har bolaga ustun (x, kenglik) va
 qator raqamini beradi, joylashtirish va qatorni tekislash/cho'zish `flex_item_begin`/
