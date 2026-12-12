@@ -609,6 +609,7 @@ float html_zoom = 1.0f;
 #define CSS(v) ((int)((v) * 1.9f * ui_scale * html_zoom + 0.5f))
 
 int html_base_size(void) { return CSS(16); }
+float html_css_scale(void) { return 1.9f * ui_scale * html_zoom; }
 
 typedef struct {
     int tag;
@@ -643,6 +644,7 @@ typedef struct {
     int pr;                 /* o'ng chekinish (padding + border) */
     int cy0, minh;          /* mazmun boshi va height/min-height */
     int clip, clipb, exact; /* faol kesuvchi (avlodlarga o'tadi), o'z HB_CLIP qutisi, height aniq (overflow) */
+    int maxh;               /* max-height (faqat overflow bilan), 0 — yo'q */
     uint8_t offu[4];
     int16_t off[4];
 } st_t;
@@ -945,6 +947,7 @@ static void push(lay_t *L, int tag) {
     s->pr = 0;
     s->clipb = -1;
     s->exact = 0;
+    s->maxh = 0;
 }
 
 /* ---------- CSS position ---------- */
@@ -1916,8 +1919,10 @@ static void open_tag(lay_t *L, const hop_t *o) {
             a->bw[0] = cs->overflow;
             a->x = s->cbx; a->y = L->y; a->w = s->cbw;
             s->clipb = s->clip = L->d->nbox - 1;
+            if (L->line_start == s->clipb) L->line_start = L->d->nbox; /* qatorni bo'sh deb hisoblash */
         }
         if ((cs->overflow & 2) && (cs->set2 & CP2_HEIGHT)) s->exact = 1; /* mazmun ko'p bo'lsa ham balandlik aniq */
+        if ((cs->overflow & 2) && (cs->set2 & CP2_MAXH)) s->maxh = CSS(cs->maxh);
     }
 }
 
@@ -1929,9 +1934,10 @@ static void close_top(lay_t *L) {
         finish_line(L);
         L->d->box[s->quote_box].h = L->y - s->y0;
     }
-    if (s->minh > 0 || s->exact) { /* height / min-height */
+    if (s->minh > 0 || s->exact || s->maxh > 0) { /* height / min-height / max-height */
         finish_line(L);
         if (s->exact || L->y - s->cy0 < s->minh) L->y = s->cy0 + s->minh;
+        if (s->maxh > 0 && L->y - s->cy0 > s->maxh) L->y = s->cy0 + (s->maxh > s->minh ? s->maxh : s->minh);
     }
     if (s->deco) {
         finish_line(L);
@@ -1953,6 +1959,17 @@ static void close_top(lay_t *L) {
             a->h = L->y - a->y;
         }
         if (a->h < 0) a->h = 0;
+        /* aylantiriladigan blok: mazmun o'lchami (off — kenglik, len — balandlik), anchor'ga nisbatan */
+        int mr = a->x + a->w, mb = a->y + a->h;
+        for (int i = s->clipb + 1; i < L->d->nbox; i++) {
+            const hbox_t *b = &L->d->box[i];
+            if (b->kind == HB_CLIP || b->fixed) continue;
+            if (b->x + b->w > mr) mr = b->x + b->w;
+            if (b->y + b->h > mb) mb = b->y + b->h;
+        }
+        int pad_b = s->bg_box >= 0 ? CSS(8) : 0; /* oxirgi qator chetga yopishmasin */
+        a->off = mr - a->x;
+        a->len = mb - a->y + (mb > a->y + a->h ? pad_b : 0);
     }
     if (pos_close(L, s, L->sp)) { /* absolute/fixed: oqim tiklandi */
         if (L->sp > 0) L->sp--;

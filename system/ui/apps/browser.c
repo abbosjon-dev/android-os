@@ -5,6 +5,7 @@
  * Ilova sandbox ichida, faqat Internet ruxsati bilan ishlaydi.
  */
 #include <linux/input-event-codes.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -432,11 +433,184 @@ static void js_field_set(int f, const char *v) {
 }
 static int js_width(void) {
     int w = lay_w > 0 ? lay_w : last_pr.w - 2 * margin();
-    return (int)(w / (DP(1) * html_zoom * 1.0f) + 0.5f);
+    return (int)(w / html_css_scale() + 0.5f);
 }
 static const char *js_page_url(void) { return doc_url; }
 static int js_session_id(void) { return tabs[cur_tab].sid; }
-static const bjs_host_t js_host = { js_navigate, js_alert, js_field_get, js_field_set, js_width, js_page_url, js_session_id };
+
+/* ---------- overflow: auto — ichki aylantirish ----------
+ * Har aylantiriladigan blok (HB_CLIP, bw[0] & 12) uchun siljish elementning op'i bo'yicha saqlanadi
+ * (qayta joylashtirishda saqlanib qoladi). Qutining ekrandagi joyi — zanjirdagi siljishlar yig'indisi ayirilgan. */
+#define MAX_ISC 64
+typedef struct { int op; float sx, sy; } isc_t;
+static isc_t isc[MAX_ISC];
+static int nisc;
+static struct { int active, anchor, op, axis, sx0, sy0, lx, ly; float v; double lt; } idrag;
+static int ifl_op = -1, ifl_axis;
+static float ifl_v;
+
+static void isc_reset(void) { nisc = 0; idrag.active = 0; ifl_op = -1; }
+
+static isc_t *isc_find(int op, int create) {
+    for (int i = 0; i < nisc; i++)
+        if (isc[i].op == op) return &isc[i];
+    if (!create) return NULL;
+    if (nisc >= MAX_ISC) { memmove(&isc[0], &isc[1], sizeof(isc_t) * (MAX_ISC - 1)); nisc--; }
+    isc[nisc] = (isc_t){ op, 0, 0 };
+    return &isc[nisc++];
+}
+
+static int scroll_max_x(const hbox_t *a) { int m = a->off - a->w; return m > 0 ? m : 0; }
+static int scroll_max_y(const hbox_t *a) { int m = a->len - a->h; return m > 0 ? m : 0; }
+
+/* Aylantiriladigan blokning joriy siljishi (chegaralangan). */
+static void anchor_scroll(const hbox_t *a, int *sx, int *sy) {
+    *sx = *sy = 0;
+    if (!(a->bw[0] & 12) || a->op < 0) return;
+    isc_t *e = isc_find(a->op, 0);
+    if (!e) return;
+    float x = e->sx, y = e->sy, mx = (float)scroll_max_x(a), my = (float)scroll_max_y(a);
+    if (x > mx) x = mx;
+    if (y > my) y = my;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (a->bw[0] & 4) *sx = (int)x;
+    if (a->bw[0] & 8) *sy = (int)y;
+}
+
+/* Quti mazmuni qancha siljigan (kesuvchilar zanjiri bo'yicha). */
+static void box_tr(const hbox_t *b, int *dx, int *dy) {
+    *dx = *dy = 0;
+    int c = b->clip;
+    for (int guard = 0; c >= 0 && c < doc->nbox && guard < 64; guard++) {
+        int sx, sy;
+        anchor_scroll(&doc->box[c], &sx, &sy);
+        *dx += sx;
+        *dy += sy;
+        c = doc->box[c].clip;
+    }
+}
+
+/* overflow — qutining kesish to'rtburchagi ekran koordinatalarida (zanjir kesishmasi).
+ * ox/oy — hujjat boshlanishi (aylantirish bilan), fy — fixed qutilar uchun y boshi. */
+static rect_t box_clip(const hbox_t *b, rect_t pr, int ox, int oy, int fy) {
+    rect_t r = pr;
+    int c = b->clip;
+    for (int guard = 0; c >= 0 && c < doc->nbox && guard < 64; guard++) {
+        const hbox_t *a = &doc->box[c];
+        int tx, ty;
+        box_tr(a, &tx, &ty);
+        rect_t ar = rect_make(ox + a->x - tx, (a->fixed ? fy : oy) + a->y - ty, a->w, a->h);
+        if (!(a->bw[0] & 1)) { ar.x = pr.x; ar.w = pr.w; }
+        if (!(a->bw[0] & 2)) { ar.y = pr.y; ar.h = pr.h; }
+        r = rect_intersect(r, ar);
+        c = a->clip;
+    }
+    return r;
+}
+
+/* Nuqtadagi eng ichki aylantiriladigan blok (doc->box indeksi), yo'q — -1. */
+static int scroller_at(rect_t pr, int x, int y) {
+    int ox = pr.x + margin(), oy = pr.y + margin() - (int)sc.offset, fy = pr.y + margin();
+    int best = -1, best_depth = -1;
+    for (int i = 0; i < doc->nbox; i++) {
+        const hbox_t *a = &doc->box[i];
+        if (a->kind != HB_CLIP || !(a->bw[0] & 12)) continue;
+        if (scroll_max_x(a) == 0 && scroll_max_y(a) == 0) continue;
+        int tx, ty;
+        box_tr(a, &tx, &ty);
+        rect_t r = rect_intersect(rect_make(ox + a->x - tx, (a->fixed ? fy : oy) + a->y - ty, a->w, a->h),
+                                  box_clip(a, pr, ox, oy, fy));
+        if (!rect_contains(r, x, y)) continue;
+        int depth = 0;
+        for (int c = a->clip; c >= 0 && c < doc->nbox && depth < 64; c = doc->box[c].clip) depth++;
+        if (depth > best_depth) { best = i; best_depth = depth; }
+    }
+    return best;
+}
+
+/* Ichki blokni surish. 0 — chegarada (siljimadi). */
+static int iscroll_by(int anchor, int axis, float d) {
+    if (anchor < 0 || anchor >= doc->nbox) return 0;
+    const hbox_t *a = &doc->box[anchor];
+    isc_t *e = isc_find(a->op, 1);
+    float *p = axis == 1 ? &e->sx : &e->sy, mx = (float)(axis == 1 ? scroll_max_x(a) : scroll_max_y(a));
+    if (*p > mx) *p = mx;
+    float old = *p;
+    *p += d;
+    if (*p < 0) *p = 0;
+    if (*p > mx) *p = mx;
+    return *p != old;
+}
+
+static int js_metrics(int op, double *m) {
+    if (!doc) return 0;
+    double k = html_css_scale();
+    rect_t pr = last_pr;
+    int vw = lay_w > 0 ? lay_w : pr.w - 2 * margin();
+    if (op < 0) {
+        double v[10] = { 0, 0, vw / k, pr.h / k, 0, sc.offset / k, vw / k, doc->height / k, vw / k, pr.h / k };
+        for (int i = 0; i < 10; i++) m[i] = round(v[i]);
+        return 1;
+    }
+    int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30), found = 0, anchor = -1, fixed = 0, tx = 0, ty = 0;
+    for (int i = 0; i < doc->nbox; i++) {
+        const hbox_t *b = &doc->box[i];
+        if (b->op != op) continue;
+        if (b->kind == HB_CLIP) { anchor = i; continue; }
+        if (!found) { if (b->clip >= 0) box_tr(b, &tx, &ty); fixed = b->fixed; }
+        found = 1;
+        if (b->x < x0) x0 = b->x;
+        if (b->y < y0) y0 = b->y;
+        if (b->x + b->w > x1) x1 = b->x + b->w;
+        if (b->y + b->h > y1) y1 = b->y + b->h;
+    }
+    if (anchor >= 0) {
+        const hbox_t *a = &doc->box[anchor];
+        if (!found) { x0 = a->x; y0 = a->y; x1 = a->x + a->w; y1 = a->y + a->h; fixed = a->fixed; box_tr(a, &tx, &ty); found = 1; }
+        int sx, sy;
+        anchor_scroll(a, &sx, &sy);
+        m[4] = sx / k; m[5] = sy / k;
+        m[6] = (a->off > a->w ? a->off : a->w) / k;
+        m[7] = (a->len > a->h ? a->len : a->h) / k;
+        m[8] = a->w / k; m[9] = a->h / k;
+    }
+    if (!found) return 0;
+    m[0] = (x0 - tx) / k;
+    m[1] = (y0 - ty - (fixed ? 0 : sc.offset)) / k;
+    m[2] = (x1 - x0) / k;
+    m[3] = (y1 - y0) / k;
+    if (anchor < 0) { m[6] = m[8] = m[2]; m[7] = m[9] = m[3]; }
+    for (int i = 0; i < 10; i++) m[i] = round(m[i]);
+    return 1;
+}
+
+static void js_scroll_to(int op, double left, double top) {
+    if (!doc) return;
+    double k = html_css_scale();
+    if (op < 0) {
+        if (!isnan(top)) {
+            float max = (float)(doc->height - last_pr.h);
+            float v = (float)(top * k);
+            if (v > max) v = max;
+            sc.offset = v < 0 ? 0 : v;
+            sc.velocity = 0;
+        }
+        return;
+    }
+    for (int i = 0; i < doc->nbox; i++)
+        if (doc->box[i].kind == HB_CLIP && doc->box[i].op == op && (doc->box[i].bw[0] & 12)) {
+            isc_t *e = isc_find(op, 1);
+            /* chegara chizishda qo'llanadi: mazmun hali qayta joylashtirilmagan bo'lishi mumkin */
+            if (!isnan(left)) e->sx = left > 0 ? (float)(left * k) : 0;
+            if (!isnan(top)) e->sy = top > 0 ? (float)(top * k) : 0;
+            return;
+        }
+}
+
+static void js_flush(void);
+static const bjs_host_t js_host = { js_navigate, js_alert, js_field_get, js_field_set, js_width, js_page_url, js_session_id,
+                                    js_metrics, js_scroll_to, js_flush };
 
 static void init_field(int i) {
     memset(&flds[i], 0, sizeof(flds[i])); /* te_init eski ls/le ni qayta ishlatadi */
@@ -448,8 +622,8 @@ static void init_field(int i) {
     flds[i].te.size = html_base_size();
 }
 
-/* JavaScript ishlagandan keyin: DOM o'zgarishlarini hujjatga yozish, yangi rasm/maydonlar, navigatsiya. */
-static void js_after(void) {
+/* DOM'ni ops'ga yozib, brauzer massivlarini (rasmlar, maydonlar) moslaydi. */
+static void js_sync_res(void) {
     if (!doc || !doc->dom) return;
     int synced = 0, grew = 0;
     pthread_mutex_lock(&mu);
@@ -479,6 +653,22 @@ static void js_after(void) {
     if (grew) start_images();
     for (int i = 0; i < nflds; i++) /* JavaScript o'zgartirgan placeholder */
         flds[i].te.placeholder = doc->fields[i].placeholder;
+}
+
+static void ensure_layout(rect_t pr);
+
+/* JavaScript o'lcham so'radi: sahifa hozir joylashtiriladi (sinxron reflow). */
+static void js_flush(void) {
+    if (!doc) return;
+    js_sync_res();
+    /* hali chizilmagan bo'lsa (birinchi skript) — taxminiy ekran (720x1440 dp dizayn) */
+    if (last_pr.w <= 0) last_pr = page_rect(rect_make(0, DP(64), DP(720), DP(1440) - DP(64) - DP(48)));
+    ensure_layout(last_pr);
+}
+
+static void js_after(void) {
+    if (!doc || !doc->dom) return;
+    js_sync_res();
     if (js_nav_on) {
         js_nav_on = 0;
         navigate(js_nav, NULL);
@@ -501,22 +691,6 @@ static void js_field_event(int f, const char *type) {
     if (bjs_active(doc)) js_event(dom_find_res(doc, DOM_RES_FIELD, f), type);
 }
 
-/* overflow: hidden — qutining kesish to'rtburchagi ekran koordinatalarida (zanjir kesishmasi).
- * ox/oy — hujjat boshlanishi (aylantirish bilan), fy — fixed qutilar uchun y boshi. */
-static rect_t box_clip(const hbox_t *b, rect_t pr, int ox, int oy, int fy) {
-    rect_t r = pr;
-    int c = b->clip;
-    for (int guard = 0; c >= 0 && c < doc->nbox && guard < 64; guard++) {
-        const hbox_t *a = &doc->box[c];
-        rect_t ar = rect_make(ox + a->x, (a->fixed ? fy : oy) + a->y, a->w, a->h);
-        if (!(a->bw[0] & 1)) { ar.x = pr.x; ar.w = pr.w; }
-        if (!(a->bw[0] & 2)) { ar.y = pr.y; ar.h = pr.h; }
-        r = rect_intersect(r, ar);
-        c = a->clip;
-    }
-    return r;
-}
-
 /* Nuqta qutining ko'rinadigan (kesilmagan) qismidami. */
 static int clip_hit(const hbox_t *b, rect_t pr, int x, int y) {
     if (b->clip < 0) return 1;
@@ -535,7 +709,9 @@ static dnode_t *js_target(rect_t pr, int x, int y) {
         int py = b->fixed ? y - (pr.y + margin()) : py0;
         if (b->kind == HB_CLIP) continue;
         if (best && b->z < best->z) break; /* yuqori qatlamda topildi */
-        if (px < b->x || px >= b->x + b->w || py < b->y || py >= b->y + b->h) continue;
+        int tx = 0, ty = 0;
+        if (b->clip >= 0) box_tr(b, &tx, &ty);
+        if (px + tx < b->x || px + tx >= b->x + b->w || py + ty < b->y || py + ty >= b->y + b->h) continue;
         if (!clip_hit(b, pr, x, y)) continue;
         if (b->kind != HB_RECT) { best = b; break; }
         long a = (long)b->w * b->h;
@@ -566,6 +742,7 @@ static void install_doc(hdoc_t *d, const char *fu, int secure, int st) {
     pthread_mutex_unlock(&mu);
     html_free(old);
     doc_gen++;
+    isc_reset();
     snprintf(doc_url, sizeof(doc_url), "%s", fu);
     if (nhist > 0) snprintf(hist[nhist - 1].url, sizeof(hist[nhist - 1].url), "%s", fu);
     doc_secure = secure;
@@ -819,16 +996,18 @@ static void draw_page(surface_t *s, rect_t pr) {
     int ox = pr.x + margin(), oy = pr.y + margin() - (int)sc.offset;
     int top_ = pr.y - oy, bot = pr.y + pr.h - oy;
     rect_t page_clip = s->clip;
-    int cur_clip = -1;
+    int cur_clip = -1, tx = 0, ty = 0;
     for (int i = 0; i < doc->nbox; i++) {
         hbox_t *b = &doc->box[i];
         if (b->kind == HB_CLIP) continue;
-        if (!b->fixed && (b->y + b->h < top_ || b->y > bot)) continue;
-        int x = ox + b->x, y = (b->fixed ? pr.y + margin() : oy) + b->y; /* fixed — aylantirilmaydi */
         if (b->clip != cur_clip) {
             cur_clip = b->clip;
             gfx_set_clip(s, cur_clip < 0 ? page_clip : rect_intersect(page_clip, box_clip(b, pr, ox, oy, pr.y + margin())));
+            tx = ty = 0;
+            if (cur_clip >= 0) box_tr(b, &tx, &ty);
         }
+        if (!b->fixed && (b->y - ty + b->h < top_ || b->y - ty > bot)) continue;
+        int x = ox + b->x - tx, y = (b->fixed ? pr.y + margin() : oy) + b->y - ty; /* fixed — aylantirilmaydi */
         if (s->clip.w <= 0 || s->clip.h <= 0) continue;
         switch (b->kind) {
         case HB_TEXT:
@@ -1061,8 +1240,10 @@ static hbox_t *box_at(rect_t pr, int x, int y) {
     int slop = DP(8);
     for (int i = doc->nbox - 1; i >= 0; i--) {
         hbox_t *b = &doc->box[i];
-        int py = b->fixed ? y - (pr.y + margin()) : py0;
-        if (px >= b->x - slop && px < b->x + b->w + slop && py >= b->y - slop && py < b->y + b->h + slop &&
+        int py = b->fixed ? y - (pr.y + margin()) : py0, tx = 0, ty = 0;
+        if (b->clip >= 0) box_tr(b, &tx, &ty);
+        int qx = px + tx, qy = py + ty;
+        if (qx >= b->x - slop && qx < b->x + b->w + slop && qy >= b->y - slop && qy < b->y + b->h + slop &&
             (b->link >= 0 || b->field >= 0) && clip_hit(b, pr, x, y))
             return b;
     }
@@ -1073,7 +1254,9 @@ static rect_t field_rect(rect_t pr, int fi) {
     for (int i = 0; doc && i < doc->nbox; i++)
         if (doc->box[i].kind == HB_FIELD && doc->box[i].field == fi) {
             hbox_t *b = &doc->box[i];
-            return rect_make(pr.x + margin() + b->x, pr.y + margin() - (b->fixed ? 0 : (int)sc.offset) + b->y, b->w, b->h);
+            int tx = 0, ty = 0;
+            if (b->clip >= 0) box_tr(b, &tx, &ty);
+            return rect_make(pr.x + margin() + b->x - tx, pr.y + margin() - (b->fixed ? 0 : (int)sc.offset) + b->y - ty, b->w, b->h);
         }
     return rect_make(-10000, -10000, 0, 0);
 }
@@ -1133,6 +1316,7 @@ static void pinch_event(const event_t *ev, rect_t pr) {
 
 static void event(const event_t *ev, rect_t c) {
     rect_t pr = page_rect(c);
+    last_pr = pr;
     if (doc && (lay_w < 0 || !doc->nbox) && !tab_view) ensure_layout(pr); /* JavaScript o'zgartirgan sahifa: qutilar yangilanadi */
     if (ev->type == EV_PINCH) { if (!tab_view && menu_link < 0) pinch_event(ev, pr); return; }
     /* ikkinchi barmoq tushganda bekor qilingan bosish — havola emas */
@@ -1247,6 +1431,53 @@ static void event(const event_t *ev, rect_t c) {
         }
         return;
     }
+    /* ichki aylantiriladigan blok (overflow: auto) barmoqni birinchi bo'lib oladi */
+    if (ev->type == EV_POINTER_DOWN) {
+        idrag.active = 0;
+        int a = scroller_at(pr, ev->x, ev->y);
+        if (a >= 0) {
+            memset(&idrag, 0, sizeof(idrag));
+            idrag.active = 1;
+            idrag.anchor = a;
+            idrag.op = doc->box[a].op;
+            idrag.sx0 = idrag.lx = ev->x;
+            idrag.sy0 = idrag.ly = ev->y;
+            idrag.lt = now_s();
+            ifl_op = -1;
+        }
+    } else if (ev->type == EV_POINTER_MOVE && idrag.active && idrag.axis >= 0 && idrag.anchor < doc->nbox) {
+        if (idrag.axis == 0) {
+            int ddx = ev->x - idrag.sx0, ddy = ev->y - idrag.sy0;
+            if (abs(ddx) > DP(12) || abs(ddy) > DP(12)) {
+                const hbox_t *a = &doc->box[idrag.anchor];
+                int ay = abs(ddy) >= abs(ddx);
+                int can = ay ? (a->bw[0] & 8) && scroll_max_y(a) > 0 : (a->bw[0] & 4) && scroll_max_x(a) > 0;
+                int sx, sy;
+                anchor_scroll(a, &sx, &sy);
+                /* chegarada bo'lsa sahifa aylanadi (zanjir) */
+                if (can && ay) can = ddy < 0 ? sy < scroll_max_y(a) : sy > 0;
+                if (can && !ay) can = ddx < 0 ? sx < scroll_max_x(a) : sx > 0;
+                idrag.axis = can ? (ay ? 2 : 1) : -1;
+                idrag.lx = idrag.sx0;
+                idrag.ly = idrag.sy0;
+            }
+        }
+        if (idrag.axis > 0) {
+            float d = idrag.axis == 1 ? (float)(idrag.lx - ev->x) : (float)(idrag.ly - ev->y);
+            iscroll_by(idrag.anchor, idrag.axis, d);
+            double t = now_s(), dt = t - idrag.lt;
+            if (dt > 0) idrag.v = 0.6f * idrag.v + 0.4f * (float)(d / dt);
+            idrag.lt = t;
+            idrag.lx = ev->x;
+            idrag.ly = ev->y;
+            lp_moved = 1;
+            return;
+        }
+    } else if (ev->type == EV_POINTER_UP && idrag.active) {
+        if (idrag.axis > 0 && now_s() - idrag.lt < 0.1) { ifl_op = idrag.op; ifl_axis = idrag.axis; ifl_v = idrag.v; }
+        if (idrag.axis > 0) lp_moved = 1;
+        idrag.active = 0;
+    }
     scroll_event(&sc, ev, pr);
     if (ev->type == EV_POINTER_DOWN) {
         lp_down = 1; lp_moved = 0; lp_done = 0; lp_x = ev->x; lp_y = ev->y; lp_t = now_s();
@@ -1314,6 +1545,19 @@ static int tick(void) {
         r = 1;
     }
     if (doc) r |= scroll_tick(&sc, doc->height);
+    if (doc && ifl_op >= 0) { /* ichki blok inertsiyasi */
+        static double lt;
+        double t = now_s(), dt = t - lt;
+        if (dt > 0.05) dt = 0.016;
+        lt = t;
+        int a = -1;
+        for (int i = 0; i < doc->nbox; i++)
+            if (doc->box[i].kind == HB_CLIP && doc->box[i].op == ifl_op) { a = i; break; }
+        if (a < 0 || !iscroll_by(a, ifl_axis, ifl_v * (float)dt)) ifl_op = -1;
+        ifl_v *= 0.94f;
+        if (ifl_v > -20 && ifl_v < 20) ifl_op = -1;
+        r = 1;
+    }
     return r;
 }
 
@@ -1323,6 +1567,12 @@ static void open_app(void) {
     static int inited;
     if (!inited) {
         inited = 1;
+        /* rekursiv: JavaScript (mu ostida) o'lcham so'rasa, sinxron joylashtirish ham mu'ni oladi */
+        pthread_mutexattr_t ma;
+        pthread_mutexattr_init(&ma);
+        pthread_mutexattr_settype(&ma, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init(&mu, &ma);
+        pthread_mutexattr_destroy(&ma);
         te_init(&addr, addr_buf, sizeof(addr_buf), 0);
         char ck[512];
         app_data_path("browser", ck, sizeof(ck), "cookies.txt");

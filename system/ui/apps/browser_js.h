@@ -18,6 +18,12 @@ typedef struct {
     int (*view_width)(void);                  /* window.innerWidth (CSS px) */
     const char *(*page_url)(void);            /* sahifa manzili (cookie va so'rovlar manbasi) */
     int (*session_id)(void);                  /* varaq identifikatori (sessionStorage), > 0 */
+    /* Element o'lchamlari (CSS px): x, y (oynaga nisbatan), w, h, scrollLeft, scrollTop, scrollWidth,
+     * scrollHeight, clientWidth, clientHeight. op < 0 — sahifaning o'zi. 0 — topilmadi. */
+    int (*metrics)(int op, double m[10]);
+    /* Aylantirish (CSS px); NAN — o'zgarmaydi. op < 0 — sahifa. */
+    void (*scroll_to)(int op, double left, double top);
+    void (*flush)(void);                      /* DOM'ni sinxronlab qayta joylashtirish (o'lcham so'ralganda) */
 } bjs_host_t;
 
 /* Hujjat skriptlarini ishga tushiradi (DOM quriladi). 0 — muvaffaqiyat; skript yo'q bo'lsa hech narsa qilmaydi. */

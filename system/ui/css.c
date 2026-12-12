@@ -513,18 +513,29 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
             bit2 = CP2_GRIDCOL;
         }
     } else if (!strcmp(prop, "overflow") || !strcmp(prop, "overflow-x") || !strcmp(prop, "overflow-y")) {
-        /* hidden/clip — kesiladi; auto/scroll — ichki aylantirish yo'q, mazmun ko'rinib turadi */
+        /* hidden/clip — kesiladi; auto/scroll — kesiladi va ichida aylantiriladi */
         const char *tok[2];
         int tl[2], k = split_tokens(v, vl, tok, tl, 2);
         if (k >= 1) {
-            int hx = word_eq(tok[0], tl[0], "hidden") || word_eq(tok[0], tl[0], "clip");
-            int hy = k > 1 ? (word_eq(tok[1], tl[1], "hidden") || word_eq(tok[1], tl[1], "clip")) : hx;
+            int ax[2];
+            for (int i = 0; i < 2; i++) {
+                const char *t = tok[i < k ? i : 0];
+                int l = tl[i < k ? i : 0];
+                ax[i] = (word_eq(t, l, "hidden") || word_eq(t, l, "clip")) ? 1
+                      : (word_eq(t, l, "auto") || word_eq(t, l, "scroll") || word_eq(t, l, "overlay")) ? 2 : 0;
+            }
+            int mx = (ax[0] ? 1 : 0) | (ax[0] == 2 ? 4 : 0), my = (ax[1] ? 2 : 0) | (ax[1] == 2 ? 8 : 0);
             if (prop[8] == '-') {
                 int keep = d->set2 & CP2_OVERFLOW ? d->overflow : 0;
-                d->overflow = (uint8_t)(prop[9] == 'x' ? ((keep & 2) | hx) : ((keep & 1) | (hx ? 2 : 0)));
-            } else d->overflow = (uint8_t)(hx | (hy ? 2 : 0));
+                int one = (ax[0] ? 1 : 0) | (ax[0] == 2 ? 4 : 0);
+                if (prop[9] == 'x') d->overflow = (uint8_t)((keep & 10) | one);
+                else d->overflow = (uint8_t)((keep & 5) | (one << 1));
+            } else d->overflow = (uint8_t)(mx | my);
             bit2 = CP2_OVERFLOW;
         }
+    } else if (!strcmp(prop, "max-height")) {
+        float px;
+        if (length_px(v, vl, &px)) { d->maxh = (int16_t)(px < 0 ? 0 : px > 30000 ? 30000 : px); bit2 = CP2_MAXH; }
     } else if (!strcmp(prop, "height") || !strcmp(prop, "min-height")) {
         float px;
         if (length_px(v, vl, &px)) {
@@ -1119,6 +1130,7 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
         if (m2 & CP2_HEIGHT) o->height = d->height;
         if (m2 & CP2_MINH) o->minh = d->minh;
         if (m2 & CP2_OVERFLOW) o->overflow = d->overflow;
+        if (m2 & CP2_MAXH) o->maxh = d->maxh;
         if (m2 & CP2_GRIDCOLS) {
             o->ntrack = d->ntrack; o->autofill = d->autofill;
             memcpy(o->trk_unit, d->trk_unit, sizeof(o->trk_unit));

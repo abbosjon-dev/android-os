@@ -43,7 +43,7 @@ enum { CSS_FS_PX, CSS_FS_EM }; /* font-size: CSS px yoki ota-onaga nisbatan */
 enum {
     CP2_POS = 1 << 0, CP2_TOP = 1 << 1, CP2_RIGHT = 1 << 2, CP2_BOTTOM = 1 << 3, CP2_LEFT = 1 << 4,
     CP2_Z = 1 << 5, CP2_HEIGHT = 1 << 6, CP2_MINH = 1 << 7, CP2_OVERFLOW = 1 << 8,
-    CP2_GRIDCOLS = 1 << 9, CP2_GRIDCOL = 1 << 10,
+    CP2_GRIDCOLS = 1 << 9, CP2_GRIDCOL = 1 << 10, CP2_MAXH = 1 << 11,
 };
 #define CSS_Z_AUTO (-32768)
 enum { CSS_POS_STATIC, CSS_POS_RELATIVE, CSS_POS_ABSOLUTE, CSS_POS_FIXED, CSS_POS_STICKY };
@@ -74,7 +74,8 @@ typedef struct {
     int16_t off[4];                        /* CSS px (manfiy bo'lishi mumkin) yoki foiz */
     int16_t z;                             /* z-index (auto — 0, CP2_Z yo'q) */
     int16_t height, minh;                  /* CSS px */
-    uint8_t overflow;                      /* 1 — x kesiladi (hidden/clip), 2 — y kesiladi */
+    uint8_t overflow;                      /* 1 — x kesiladi, 2 — y kesiladi; 4 — x aylanadi, 8 — y aylanadi (auto/scroll) */
+    int16_t maxh;                          /* max-height, CSS px */
     /* grid (set2): grid-template-columns va grid-column */
     uint8_t ntrack;                        /* ustunlar soni (autofill bo'lsa — 1 ta namuna) */
     uint8_t autofill;                      /* repeat(auto-fill|auto-fit, ...) — soni kenglikdan */

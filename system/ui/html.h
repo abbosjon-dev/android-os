@@ -119,6 +119,8 @@ void html_free(hdoc_t *d);
 const char *html_text(const hdoc_t *d, const hbox_t *b);
 /* Matn qutisi uchun asosiy o'lcham (CSS 16px ga mos). */
 int html_base_size(void);
+/* Joylashtirish pikseli / CSS px (masshtab bilan). */
+float html_css_scale(void);
 extern float html_zoom; /* sahifa masshtabi (chimdish), 1.0 = asl */
 /* Ko'rinadigan oyna (position: fixed uchun): balandlik va hujjat chetidagi chekinish, joylashtirish pikselida. */
 extern int html_view_h, html_view_margin;

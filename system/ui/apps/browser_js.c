@@ -8,6 +8,8 @@
 #include <time.h>
 
 #include "../html_int.h"
+#include <math.h>
+
 #include "../cookies.h"
 #include "../webstore.h"
 #include "../net.h"
@@ -658,6 +660,46 @@ static JSValue w_store(JSContext *ctx, JSValueConst t, int argc, JSValueConst *a
     return ret;
 }
 
+/* Tugunning ops indeksi (oxirgi dom_sync bo'yicha), -1 — yo'q. */
+static int op_of(hdoc_t *d, dnode_t *n) {
+    if (!n || !d->dom) return -1;
+    for (int i = 0; i < d->dom->nby_op; i++)
+        if (d->dom->by_op[i] == n) return i;
+    return -1;
+}
+
+static JSValue w_metrics(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    jsx_t *x = X(ctx);
+    if (x->host.flush) x->host.flush();
+    int op = -1;
+    if (argc > 0 && !JS_IsNull(argv[0]) && !JS_IsUndefined(argv[0])) {
+        op = op_of(x->d, arg_node(ctx, argc, argv, 0));
+        if (op < 0) return JS_NULL;
+    }
+    double m[10] = { 0 };
+    if (!x->host.metrics || !x->host.metrics(op, m)) return JS_NULL;
+    JSValue a = JS_NewArray(ctx);
+    for (int i = 0; i < 10; i++) JS_SetPropertyUint32(ctx, a, (uint32_t)i, JS_NewFloat64(ctx, m[i]));
+    return a;
+}
+
+static JSValue w_scroll_set(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    jsx_t *x = X(ctx);
+    if (x->host.flush) x->host.flush();
+    int op = -1;
+    if (argc > 0 && !JS_IsNull(argv[0]) && !JS_IsUndefined(argv[0])) {
+        op = op_of(x->d, arg_node(ctx, argc, argv, 0));
+        if (op < 0) return JS_UNDEFINED;
+    }
+    double l = NAN, tp = NAN;
+    if (argc > 1) JS_ToFloat64(ctx, &l, argv[1]);
+    if (argc > 2) JS_ToFloat64(ctx, &tp, argv[2]);
+    if (x->host.scroll_to) x->host.scroll_to(op, l, tp);
+    return JS_UNDEFINED;
+}
+
 static JSValue w_resolve(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
     (void)t;
     char *ref = arg_str(ctx, argc, argv, 0), *base = arg_str(ctx, argc, argv, 1);
@@ -711,6 +753,8 @@ static const JSCFunctionListEntry dom_funcs[] = {
     JS_CFUNC_DEF("cookie", 1, w_cookie),
     JS_CFUNC_DEF("resolve", 2, w_resolve),
     JS_CFUNC_DEF("store", 4, w_store),
+    JS_CFUNC_DEF("metrics", 1, w_metrics),
+    JS_CFUNC_DEF("scrollSet", 3, w_scroll_set),
 };
 
 /* ---------- Prelyudiya: brauzer API'si JavaScript'da (C funksiyalar ustida) ---------- */
@@ -811,8 +855,11 @@ static const char prelude[] =
 "  if(!a.some(e=>e.f===f))a.push({f,once:!!(o&&o.once)})},\n"
 " removeEventListener(t,f){const m=L.get(this);if(m&&m[t])m[t]=m[t].filter(e=>e.f!==f)},\n"
 " dispatchEvent(e){return !fire(this,e)},\n"
-" click(){fire(this,new Event('click',{bubbles:true}))}, focus(){}, blur(){}, scrollIntoView(){},\n"
-" getBoundingClientRect(){return {x:0,y:0,left:0,top:0,right:0,bottom:0,width:0,height:0}},\n"
+" click(){fire(this,new Event('click',{bubbles:true}))}, focus(){}, blur(){},\n"
+" scrollIntoView(){const m=D.metrics(this),p=D.metrics(null);if(m&&p)D.scrollSet(null,NaN,p[5]+m[1])},\n"
+" scrollTo(a,b){if(a&&typeof a==='object'){b=a.top;a=a.left}D.scrollSet(this,a===undefined?NaN:+a,b===undefined?NaN:+b)},\n"
+" scrollBy(a,b){if(a&&typeof a==='object'){b=a.top;a=a.left}const m=D.metrics(this);if(m)D.scrollSet(this,m[4]+(+a||0),m[5]+(+b||0))},\n"
+" getBoundingClientRect(){const m=D.metrics(this)||[0,0,0,0];return {x:m[0],y:m[1],left:m[0],top:m[1],right:m[0]+m[2],bottom:m[1]+m[3],width:m[2],height:m[3]}},\n"
 " toString(){return '[object '+(D.type(this)===3?'Text':'HTMLElement')+']'}});\n"
 "class Event{constructor(type,o){this.type=String(type);this.bubbles=!!(o&&o.bubbles);this.cancelable=true;\n"
 " this.defaultPrevented=false;this._stop=false;this.target=null;this.currentTarget=null;this.timeStamp=D.now()}\n"
@@ -871,11 +918,22 @@ static const char prelude[] =
 " setTimeout:(f,ms,...a)=>timer(f,ms,false,a),setInterval:(f,ms,...a)=>timer(f,ms,true,a),\n"
 " clearTimeout:D.clearTimer,clearInterval:D.clearTimer,queueMicrotask:f=>Promise.resolve().then(f),\n"
 " requestAnimationFrame:f=>D.setTimer(()=>f(D.now()),16,false),cancelAnimationFrame:D.clearTimer,\n"
-" performance:{now:D.now},devicePixelRatio:1,scrollTo(){},scrollBy(){},scroll(){},\n"
+" performance:{now:D.now},devicePixelRatio:1,\n"
+" scrollTo(a,b){if(a&&typeof a==='object')b=a.top;D.scrollSet(null,0,b===undefined?NaN:+b)},\n"
+" scroll(a,b){if(a&&typeof a==='object')b=a.top;D.scrollSet(null,0,b===undefined?NaN:+b)},\n"
+" scrollBy(a,b){if(a&&typeof a==='object')b=a.top;const m=D.metrics(null);if(m)D.scrollSet(null,0,m[5]+(+b||0))},\n"
 " getComputedStyle:e=>e.style,matchMedia:q=>({matches:false,media:q,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}}),\n"
 " history:{length:1,back(){},forward(){},go(){},pushState(){},replaceState(){},state:null},\n"
 " addEventListener:P.addEventListener,removeEventListener:P.removeEventListener,dispatchEvent:P.dispatchEvent});\n"
-"def(g,'innerWidth',()=>D.width()); def(g,'innerHeight',()=>Math.round(D.width()*1.8));\n"
+"{const mi=(o,i)=>{const m=D.metrics(o);return m?m[i]:0};\n"
+" def(P,'scrollLeft',function(){return mi(this,4)},function(v){D.scrollSet(this,+v||0,NaN)});\n"
+" def(P,'scrollTop',function(){return mi(this,5)},function(v){D.scrollSet(this,NaN,+v||0)});\n"
+" def(P,'scrollWidth',function(){return mi(this,6)}); def(P,'scrollHeight',function(){return mi(this,7)});\n"
+" def(P,'clientWidth',function(){return mi(this,8)}); def(P,'clientHeight',function(){return mi(this,9)});\n"
+" def(P,'offsetWidth',function(){return mi(this,2)}); def(P,'offsetHeight',function(){return mi(this,3)});\n"
+" def(P,'offsetTop',function(){return mi(this,1)+mi(null,5)}); def(P,'offsetLeft',function(){return mi(this,0)});\n"
+" for(const k of ['scrollY','pageYOffset'])def(g,k,()=>mi(null,5)); for(const k of ['scrollX','pageXOffset'])def(g,k,()=>0);}\n"
+"def(g,'innerWidth',()=>D.width()); def(g,'innerHeight',()=>{const m=D.metrics(null);return m?Math.round(m[9]):Math.round(D.width()*1.8)});\n"
 "const enc=s=>encodeURIComponent(s).replace(/%20/g,'+'), dec=s=>{try{return decodeURIComponent(s.replace(/\\+/g,' '))}catch(e){return s}};\n"
 "class URLSearchParams{constructor(i){this._l=[];if(i==null)return;if(typeof i==='object'){for(const [k,v] of (i._l||(Symbol.iterator in i?i:Object.entries(i))))this._l.push([String(k),String(v)]);return}\n"
 " i=String(i);if(i[0]==='?')i=i.slice(1);for(const p of i.split('&')){if(!p)continue;const e=p.indexOf('=');this._l.push(e<0?[dec(p),'']:[dec(p.slice(0,e)),dec(p.slice(e+1))])}}\n"
