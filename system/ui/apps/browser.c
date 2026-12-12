@@ -13,6 +13,7 @@
 #include <time.h>
 
 #include "../cookies.h"
+#include "../webstore.h"
 #include "../html.h"
 #include "../image.h"
 #include "../net.h"
@@ -114,9 +115,10 @@ typedef struct {
     char url[2048];
     int secure;
     char title[160];
+    int sid; /* sessionStorage identifikatori */
 } tab_t;
 static tab_t tabs[MAX_TABS];
-static int ntabs = 1, cur_tab, tab_view;
+static int ntabs = 1, cur_tab, tab_view, next_sid = 1;
 
 /* ---------- Yordamchilar ---------- */
 static rect_t bar_rect(rect_t c) { return rect_make(c.x, c.y, c.w, DP(112)); }
@@ -433,7 +435,8 @@ static int js_width(void) {
     return (int)(w / (DP(1) * html_zoom * 1.0f) + 0.5f);
 }
 static const char *js_page_url(void) { return doc_url; }
-static const bjs_host_t js_host = { js_navigate, js_alert, js_field_get, js_field_set, js_width, js_page_url };
+static int js_session_id(void) { return tabs[cur_tab].sid; }
+static const bjs_host_t js_host = { js_navigate, js_alert, js_field_get, js_field_set, js_width, js_page_url, js_session_id };
 
 static void init_field(int i) {
     memset(&flds[i], 0, sizeof(flds[i])); /* te_init eski ls/le ni qayta ishlatadi */
@@ -663,6 +666,7 @@ static void new_tab(const char *url) {
     stash_tab();
     tab_t *t = &tabs[ntabs];
     memset(t, 0, sizeof(*t));
+    t->sid = next_sid++;
     cur_tab = ntabs++;
     nhist = 0;
     memset(&sc, 0, sizeof(sc));
@@ -674,11 +678,13 @@ static void close_tab(int i) {
     if (i == cur_tab) {
         stash_tab();
         html_free(tabs[i].doc);
+        ws_drop_session(tabs[i].sid);
         memmove(&tabs[i], &tabs[i + 1], sizeof(tab_t) * (size_t)(ntabs - i - 1));
         ntabs--;
         if (ntabs == 0) { /* oxirgisi yopildi — bo'sh varaq */
             ntabs = 1;
             memset(&tabs[0], 0, sizeof(tabs[0]));
+            tabs[0].sid = next_sid++;
             cur_tab = 0;
             nhist = 0;
             navigate(HOME_URL, NULL);
@@ -688,6 +694,7 @@ static void close_tab(int i) {
         return;
     }
     html_free(tabs[i].doc);
+    ws_drop_session(tabs[i].sid);
     memmove(&tabs[i], &tabs[i + 1], sizeof(tab_t) * (size_t)(ntabs - i - 1));
     ntabs--;
     if (cur_tab > i) cur_tab--;
@@ -863,10 +870,10 @@ static void draw_home(surface_t *s, rect_t pr) {
     rect_t er = engine_rect(pr);
     gfx_fill_rrect(s, er, er.h / 2, ui_pressed(er) ? theme.surface2 : theme.surface);
     text_draw_in(s, FONT_MEDIUM, DP(24), er, ALIGN_CENTER, theme.accent, eng);
-    int nck = cookie_count();
+    int nck = cookie_count() + ws_count_origins();
     if (nck > 0) {
         char ct[96];
-        snprintf(ct, sizeof(ct), "Cookie'larni tozalash (%d)", nck);
+        snprintf(ct, sizeof(ct), "Sayt maʼlumotlarini tozalash (%d)", nck);
         rect_t cr = clear_rect(pr);
         gfx_fill_rrect(s, cr, cr.h / 2, ui_pressed(cr) ? theme.surface2 : theme.surface);
         text_draw_in(s, FONT_MEDIUM, DP(24), cr, ALIGN_CENTER, theme.danger, ct);
@@ -1200,9 +1207,10 @@ static void event(const event_t *ev, rect_t c) {
         for (int i = 0; i < NSHORT; i++)
             if (ui_tapped(ev, shortcut_rect(pr, i))) { navigate(shortcuts[i].url, NULL); return; }
         if (ui_tapped(ev, engine_rect(pr))) ui_set_pref("browser_search", (engine() + 1) % NENGINES);
-        else if (cookie_count() > 0 && ui_tapped(ev, clear_rect(pr))) {
+        else if (cookie_count() + ws_count_origins() > 0 && ui_tapped(ev, clear_rect(pr))) {
             cookie_clear();
-            notify_post("Brauzer", "Cookie'lar oʻchirildi");
+            ws_clear_all();
+            notify_post("Brauzer", "Cookie va sayt xotirasi oʻchirildi");
         }
         return;
     }
@@ -1286,6 +1294,9 @@ static void open_app(void) {
         char ck[512];
         app_data_path("browser", ck, sizeof(ck), "cookies.txt");
         cookie_init(ck);
+        app_data_path("browser", ck, sizeof(ck), "storage");
+        ws_init(ck);
+        tabs[0].sid = next_sid++;
         addr.size = DP(26);
         snprintf(doc_url, sizeof(doc_url), "%s", HOME_URL);
         nhist = 1;

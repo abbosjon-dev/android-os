@@ -9,6 +9,7 @@
 
 #include "../html_int.h"
 #include "../cookies.h"
+#include "../webstore.h"
 #include "../net.h"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wcast-function-type"
@@ -613,6 +614,50 @@ static JSValue w_cookie(JSContext *ctx, JSValueConst t, int argc, JSValueConst *
     return JS_NewString(ctx, buf);
 }
 
+/* Web Storage: store(op, kind, a, b). op: 0 length, 1 key(i), 2 get(k), 3 set(k,v) -> bool, 4 remove(k), 5 clear.
+ * kind: 0 localStorage, 1 sessionStorage (varaq sid'i bilan). */
+static JSValue w_store(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    jsx_t *x = X(ctx);
+    int op = 0, kind = 0;
+    if (argc < 2 || JS_ToInt32(ctx, &op, argv[0]) || JS_ToInt32(ctx, &kind, argv[1])) return JS_UNDEFINED;
+    const char *page = x->host.page_url ? x->host.page_url() : x->d->base;
+    char origin[160];
+    origin_of(page ? page : "", origin, sizeof(origin));
+    if (strncmp(origin, "http://", 7) && strncmp(origin, "https://", 8)) snprintf(origin, sizeof(origin), "null");
+    int sid = 0;
+    if (kind) {
+        sid = x->host.session_id ? x->host.session_id() : 1;
+        if (sid <= 0) sid = 1;
+    }
+    size_t kl = 0, vl = 0;
+    const char *k = NULL, *v = NULL;
+    JSValue ret = JS_UNDEFINED;
+    if (op == 0) return JS_NewInt32(ctx, ws_length(origin, sid));
+    if (op == 5) { ws_clear(origin, sid); return JS_UNDEFINED; }
+    if (op == 1) {
+        int i = 0;
+        if (argc < 3 || JS_ToInt32(ctx, &i, argv[2])) return JS_NULL;
+        const char *key = ws_key(origin, sid, i, &kl);
+        return key ? JS_NewStringLen(ctx, key, kl) : JS_NULL;
+    }
+    if (argc < 3) return JS_UNDEFINED;
+    k = JS_ToCStringLen(ctx, &kl, argv[2]);
+    if (!k) return JS_EXCEPTION;
+    if (op == 2) {
+        const char *val = ws_get(origin, sid, k, kl, &vl);
+        ret = val ? JS_NewStringLen(ctx, val, vl) : JS_NULL;
+    } else if (op == 3) {
+        v = argc > 3 ? JS_ToCStringLen(ctx, &vl, argv[3]) : NULL;
+        ret = JS_NewBool(ctx, v && ws_set(origin, sid, k, kl, v, vl) == 0);
+        if (v) JS_FreeCString(ctx, v);
+    } else if (op == 4) {
+        ws_remove(origin, sid, k, kl);
+    }
+    JS_FreeCString(ctx, k);
+    return ret;
+}
+
 static JSValue w_resolve(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
     (void)t;
     char *ref = arg_str(ctx, argc, argv, 0), *base = arg_str(ctx, argc, argv, 1);
@@ -665,6 +710,7 @@ static const JSCFunctionListEntry dom_funcs[] = {
     JS_CFUNC_DEF("http", 6, w_http),
     JS_CFUNC_DEF("cookie", 1, w_cookie),
     JS_CFUNC_DEF("resolve", 2, w_resolve),
+    JS_CFUNC_DEF("store", 4, w_store),
 };
 
 /* ---------- Prelyudiya: brauzer API'si JavaScript'da (C funksiyalar ustida) ---------- */
@@ -803,12 +849,23 @@ static const char prelude[] =
 "const loc={assign(u){D.navigate(String(u))},replace(u){D.navigate(String(u))},reload(){D.navigate(D.url())},toString(){return D.url()}};\n"
 "for(const k of ['href','protocol','hostname','host','port','pathname','search','hash','origin'])\n"
 " def(loc,k,()=>parseURL(D.url())[k],k==='href'?(v=>D.navigate(String(v))):(k==='hash'?(()=>{}):undefined));\n"
-"const store=()=>{const m=new Map();return {getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{m.set(String(k),String(v))},\n"
-" removeItem:k=>{m.delete(String(k))},clear:()=>m.clear(),key:i=>[...m.keys()][i]??null,get length(){return m.size}}};\n"
+"function Storage(){throw new TypeError('Illegal constructor')}\n"
+"const store=kind=>{const pr=Object.create(Storage.prototype,{\n"
+" getItem:{value(k){return D.store(2,kind,String(k))}},\n"
+" setItem:{value(k,v){if(!D.store(3,kind,String(k),String(v))){const e=new Error('Xotira chegarasi tugadi (localStorage)');e.name='QuotaExceededError';e.code=22;throw e}}},\n"
+" removeItem:{value(k){D.store(4,kind,String(k))}},clear:{value(){D.store(5,kind)}},\n"
+" key:{value(i){return D.store(1,kind,i|0)}},length:{get(){return D.store(0,kind)}}});\n"
+" const t=Object.create(pr),own=p=>typeof p==='string'&&!(p in pr);\n"
+" return new Proxy(t,{get(o,p){if(!own(p))return Reflect.get(pr,p,o);const v=D.store(2,kind,p);return v===null?undefined:v},\n"
+"  set(o,p,v){if(!own(p))return Reflect.set(o,p,v);pr.setItem(p,v);return true},\n"
+"  deleteProperty(o,p){if(own(p))D.store(4,kind,p);return true},has(o,p){return own(p)?D.store(2,kind,p)!==null:p in pr},\n"
+"  ownKeys(){const n=D.store(0,kind),r=[];for(let i=0;i<n;i++){const k=D.store(1,kind,i);if(own(k))r.push(k)}return r},\n"
+"  getOwnPropertyDescriptor(o,p){if(!own(p))return undefined;const v=D.store(2,kind,p);return v===null?undefined:{value:v,writable:true,enumerable:true,configurable:true}},\n"
+"  defineProperty(o,p,d){if(own(p)&&'value' in d){pr.setItem(p,d.value);return true}return false}})};\n"
 "const cons={};for(const k of ['log','info','warn','error','debug'])cons[k]=(...a)=>D.log(...a.map(x=>{try{return typeof x==='object'&&x!==null&&!(x instanceof N)?JSON.stringify(x):String(x)}catch(e){return String(x)}}));\n"
 "const timer=(f,ms,rep,args)=>D.setTimer(typeof f==='function'?(args.length?()=>f(...args):f):String(f),+ms||0,rep);\n"
 "Object.assign(g,{window:g,self:g,document,Event,CustomEvent,Node:N,HTMLElement:N,Element:N,location:loc,\n"
-" localStorage:store(),sessionStorage:store(),console:cons,\n"
+" localStorage:store(0),sessionStorage:store(1),Storage,console:cons,\n"
 " navigator:{userAgent:'Mozilla/5.0 (Linux) NurOS Brauzer',language:'uz',languages:['uz','ru','en'],onLine:true,platform:'Linux'},\n"
 " alert:m=>D.alert(m===undefined?'':String(m)),confirm:m=>{D.alert(String(m));return true},prompt:()=>null,\n"
 " setTimeout:(f,ms,...a)=>timer(f,ms,false,a),setInterval:(f,ms,...a)=>timer(f,ms,true,a),\n"
