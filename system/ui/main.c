@@ -28,6 +28,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../pkg/pkgfmt.h"
 #include "apps.h"
 #include "display.h"
 #include "ipc.h"
@@ -443,14 +444,70 @@ static int remote_read(const app_t *a, remote_t *r) {
     return changed;
 }
 
-/* ---------- Yangilanishlarni tekshirish (yuklangandan 90 s keyin, so'ng har 6 soatda) ---------- */
+/* ---------- Yangilanishlar (yuklangandan 90 s keyin, so'ng har 6 soatda) ----------
+ * Indeks imzosi tekshiriladi. "Avtomatik yangilash" yoqilgan bo'lsa (Sozlamalar → Ilovalar),
+ * yangi versiyalar navbat bilan /data/system/updates/ ga yuklanib, SHA-256 indeksdagi bilan
+ * solishtiriladi va pkg orqali o'rnatiladi (pkg imzo, muallif kaliti va versiyani yana tekshiradi).
+ * Hozir ochiq turgan ilova yangilanmaydi — keyingi tekshiruvda. O'chirilgan bo'lsa faqat bildirishnoma. */
+static repo_item_t upd_items[REPO_MAX];
+static int upd_n, upd_next = -1; /* upd_next — navbatdagi element, -1 — navbat yo'q */
+static fetch_t upd_dl;
+static char upd_path[320];
+
+static int pkg_job_running(void) {
+    for (int i = 0; i < 4; i++)
+        if (pkg_jobs[i].pid > 0) return 1;
+    return 0;
+}
+
+static void auto_update_step(void) {
+    if (upd_dl.busy) {
+        if (!fetch_poll(&upd_dl)) return;
+    } else if (upd_path[0]) {
+        fetch_poll(&upd_dl);
+    }
+    if (upd_path[0] && !upd_dl.busy) { /* yuklash tugadi */
+        repo_item_t *it = &upd_items[upd_next];
+        char sha[65] = "";
+        if (upd_dl.status == 200 && pkg_file_sha256(upd_path, sha) == 0 && !strcmp(sha, it->sha256)) {
+            fprintf(stderr, "shell: avtomatik yangilash: %s %s\n", it->id, it->version);
+            run_pkg("install", upd_path); /* fayl ish tugagach o'chiriladi */
+        } else {
+            fprintf(stderr, "shell: %s yuklanmadi yoki SHA-256 mos emas (HTTP %d %s)\n", it->id, upd_dl.status,
+                    upd_dl.err);
+            unlink(upd_path);
+        }
+        upd_path[0] = 0;
+        upd_next++;
+        return;
+    }
+    if (upd_next < 0 || pkg_job_running()) return;
+    for (; upd_next < upd_n; upd_next++) {
+        repo_item_t *it = &upd_items[upd_next];
+        int cur = pkgdb_version(it->id);
+        if (cur < 0 || cur >= it->vcode || !it->sha256[0]) continue;
+        if (current && !strcmp(current->id, it->id)) continue; /* foydalanuvchi hozir ishlatmoqda */
+        size_t fl = strlen(it->file);
+        if (fl < 8 || strchr(it->file, '/') || it->file[0] == '.' || strcmp(it->file + fl - 7, ".nurpkg")) continue;
+        char dir[256], url[384];
+        snprintf(dir, sizeof(dir), "%s/system/updates", data_dir());
+        mkdir(dir, 0700);
+        snprintf(upd_path, sizeof(upd_path), "%s/%s", dir, it->file);
+        repo_file_url(it->file, url, sizeof(url));
+        fetch_download(&upd_dl, url, upd_path);
+        return;
+    }
+    upd_next = -1; /* navbat tugadi */
+}
+
 static void update_check(void) {
     static fetch_t f, fs;
     static time_t next;
     static int notified = -1, got_f, got_s;
     time_t now = time(NULL);
+    auto_update_step();
     if (!next) next = now + 90;
-    if (now >= next && !f.busy && !fs.busy) {
+    if (now >= next && !f.busy && !fs.busy && upd_next < 0) {
         char url[384];
         repo_file_url("index.txt", url, sizeof(url));
         fetch_start(&f, url);
@@ -472,9 +529,11 @@ static void update_check(void) {
     if (f.status == 200 && repo_verify(f.body, fs.status == 200 ? fs.body : NULL, NULL, 0, verr, sizeof(verr)) < 0)
         fprintf(stderr, "shell: ombor indeksi rad etildi: %s\n", verr);
     else if (f.status == 200) {
-        static repo_item_t items[REPO_MAX];
-        int n = repo_parse(f.body, items, REPO_MAX), up = repo_updates(items, n);
-        if (up > 0 && up != notified) {
+        upd_n = repo_parse(f.body, upd_items, REPO_MAX);
+        int up = repo_updates(upd_items, upd_n);
+        if (up > 0 && prefs_get_int(PREF_AUTO_UPDATE, 1)) {
+            upd_next = 0; /* fonda o'rnatish; har biri tugaganda pkg natijasi bildirishnoma bo'ladi */
+        } else if (up > 0 && up != notified) {
             char msg[96];
             snprintf(msg, sizeof(msg), "%d ta ilova uchun yangilanish bor — Doʻkonni oching", up);
             notify_post("Doʻkon", msg);

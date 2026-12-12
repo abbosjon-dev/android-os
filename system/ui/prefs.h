@@ -16,6 +16,7 @@ int prefs_get_int(const char *key, int def);
 /* "sec_" bilan boshlanuvchi sozlamalarni faqat PERM_SYSTEM ilovasi (Sozlamalar) o'zgartira oladi. */
 #define PREF_SECURE_PREFIX "sec_"
 #define PREF_UNKNOWN_SOURCES "sec_unknown_sources"
+#define PREF_AUTO_UPDATE "sec_auto_update"     /* yangilanishlarni fonda o'rnatish (standart: yoqilgan) */
 void prefs_set_int(const char *key, int value);
 /* Faqat xotirada o'zgartirish (diskka yozmaydi). */
 void prefs_set_local(const char *key, int value);

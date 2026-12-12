@@ -133,16 +133,23 @@ static void draw_back(surface_t *s, rect_t c, const char *label) {
 }
 
 #define ROW_H DP(100)
-static rect_t apps_area(rect_t c) { return rect_make(c.x, c.y + DP(310), c.w, c.h - DP(310)); }
-static rect_t unknown_row(rect_t c) { return rect_make(c.x + DP(24), c.y + DP(180), c.w - DP(48), DP(108)); }
+static rect_t apps_area(rect_t c) { return rect_make(c.x, c.y + DP(410), c.w, c.h - DP(410)); }
+static rect_t unknown_row(rect_t c) { return rect_make(c.x + DP(24), c.y + DP(180), c.w - DP(48), DP(104)); }
+static rect_t auto_row(rect_t c) { return rect_make(c.x + DP(24), c.y + DP(284), c.w - DP(48), DP(104)); }
 
 static void draw_apps(surface_t *s, rect_t c) {
     gfx_fill_rect(s, c, theme.bg);
     draw_back(s, c, "‹ Sozlamalar");
     text_draw(s, FONT_SEMIBOLD, DP(44), c.x + DP(32), c.y + DP(100), theme.text, "Ilovalar va ruxsatlar");
 
-    rect_t u = unknown_row(c);
-    gfx_fill_rrect(s, u, DP(28), theme.surface);
+    rect_t u = unknown_row(c), au = auto_row(c);
+    gfx_fill_rrect(s, rect_make(u.x, u.y, u.w, au.y + au.h - u.y), DP(28), theme.surface);
+    gfx_fill_rect(s, rect_make(u.x + DP(28), au.y, u.w - DP(56), 1), theme.divider);
+    int aon = prefs_get_int(PREF_AUTO_UPDATE, 1);
+    text_draw(s, FONT_MEDIUM, DP(28), au.x + DP(28), au.y + DP(16), theme.text, "Avtomatik yangilash");
+    text_draw(s, FONT_REGULAR, DP(22), au.x + DP(28), au.y + DP(58), theme.text2,
+              aon ? "Yangi versiyalar fonda oʻrnatiladi" : "Faqat bildirishnoma chiqadi");
+    ui_toggle(s, rect_make(au.x + au.w - DP(28) - DP(84), au.y + (au.h - DP(48)) / 2, DP(84), DP(48)), aon);
     int unk = prefs_get_int(PREF_UNKNOWN_SOURCES, 0);
     text_draw(s, FONT_MEDIUM, DP(28), u.x + DP(28), u.y + DP(16), theme.text, "Nomaʼlum mualliflar");
     text_draw(s, FONT_REGULAR, DP(22), u.x + DP(28), u.y + DP(58), unk ? theme.danger : theme.text2,
@@ -257,6 +264,10 @@ static void apps_event(const event_t *ev, rect_t c) {
     if (ui_tapped(ev, back_button(c)) || (ev->type == EV_KEY_PRESS && ev->key == KEY_BACKSPACE)) { page = 0; return; }
     if (ui_tapped(ev, unknown_row(c))) {
         ui_set_pref(PREF_UNKNOWN_SOURCES, !prefs_get_int(PREF_UNKNOWN_SOURCES, 0));
+        return;
+    }
+    if (ui_tapped(ev, auto_row(c))) {
+        ui_set_pref(PREF_AUTO_UPDATE, !prefs_get_int(PREF_AUTO_UPDATE, 1));
         return;
     }
     rect_t area = apps_area(c);
