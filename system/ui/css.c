@@ -354,6 +354,19 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
             long z = strtol(buf, &end, 10);
             if (!*end) { d->z = (int16_t)(z < -1000 ? -1000 : z > 1000 ? 1000 : z); bit2 = CP2_Z; }
         }
+    } else if (!strcmp(prop, "overflow") || !strcmp(prop, "overflow-x") || !strcmp(prop, "overflow-y")) {
+        /* hidden/clip — kesiladi; auto/scroll — ichki aylantirish yo'q, mazmun ko'rinib turadi */
+        const char *tok[2];
+        int tl[2], k = split_tokens(v, vl, tok, tl, 2);
+        if (k >= 1) {
+            int hx = word_eq(tok[0], tl[0], "hidden") || word_eq(tok[0], tl[0], "clip");
+            int hy = k > 1 ? (word_eq(tok[1], tl[1], "hidden") || word_eq(tok[1], tl[1], "clip")) : hx;
+            if (prop[8] == '-') {
+                int keep = d->set2 & CP2_OVERFLOW ? d->overflow : 0;
+                d->overflow = (uint8_t)(prop[9] == 'x' ? ((keep & 2) | hx) : ((keep & 1) | (hx ? 2 : 0)));
+            } else d->overflow = (uint8_t)(hx | (hy ? 2 : 0));
+            bit2 = CP2_OVERFLOW;
+        }
     } else if (!strcmp(prop, "height") || !strcmp(prop, "min-height")) {
         float px;
         if (length_px(v, vl, &px)) {
@@ -946,6 +959,7 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
         if (m2 & CP2_Z) o->z = d->z;
         if (m2 & CP2_HEIGHT) o->height = d->height;
         if (m2 & CP2_MINH) o->minh = d->minh;
+        if (m2 & CP2_OVERFLOW) o->overflow = d->overflow;
         o->set2 |= m2;
     }
     if (!m) return;

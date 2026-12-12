@@ -14,7 +14,7 @@
 #include "css.h"
 #include "font.h"
 
-enum { HB_TEXT, HB_RECT, HB_IMG, HB_FIELD };
+enum { HB_TEXT, HB_RECT, HB_IMG, HB_FIELD, HB_CLIP };
 
 typedef struct {
     uint8_t kind, font, underline, button;
@@ -35,6 +35,9 @@ typedef struct {
     int16_t z;         /* bo'yash qatlami (position/z-index); qutilar shu bo'yicha tartiblangan */
     uint8_t fixed;     /* position: fixed — aylantirilganda joyida qoladi */
     uint8_t oof;       /* oqimdan tashqari (absolute) — qator tekislashda hisobga olinmaydi */
+    int clip;          /* kesuvchi HB_CLIP qutisi indeksi (overflow: hidden), -1 — yo'q.
+                        * HB_CLIP o'zi chizilmaydi: x,y,w,h — kesish to'rtburchagi, bw[0] — 1: x, 2: y bo'yicha;
+                        * uning clip maydoni — tashqi kesuvchi (zanjir). */
 } hbox_t;
 
 typedef struct {

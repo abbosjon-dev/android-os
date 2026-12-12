@@ -642,6 +642,7 @@ typedef struct {
     int sv[8];              /* absolute: oqim holati (yopilganda tiklanadi) */
     int pr;                 /* o'ng chekinish (padding + border) */
     int cy0, minh;          /* mazmun boshi va height/min-height */
+    int clip, clipb, exact; /* faol kesuvchi (avlodlarga o'tadi), o'z HB_CLIP qutisi, height aniq (overflow) */
     uint8_t offu[4];
     int16_t off[4];
 } st_t;
@@ -690,6 +691,7 @@ static hbox_t *add_box(lay_t *L, int kind) {
     b->img = -1;
     b->op = top(L)->op;
     b->z = (int16_t)top(L)->zkey;
+    b->clip = top(L)->clip;
     return b;
 }
 
@@ -941,6 +943,8 @@ static void push(lay_t *L, int tag) {
     s->minh = 0;
     s->wexp = 0;
     s->pr = 0;
+    s->clipb = -1;
+    s->exact = 0;
 }
 
 /* ---------- CSS position ---------- */
@@ -985,6 +989,7 @@ static int pos_open(lay_t *L, st_t *s, const css_decl_t *cs, int in_flex) {
     }
     int pos = cs->pos;
     if ((pos == CSS_POS_ABSOLUTE || pos == CSS_POS_FIXED) && in_flex) pos = CSS_POS_RELATIVE; /* soddalashtirish */
+    if (pos == CSS_POS_FIXED) s->clip = -1; /* oynaga bog'langan — ota kesuvchilar ta'sir qilmaydi */
     s->pos = pos;
     for (int i = 0; i < 4; i++) {
         s->offu[i] = (cs->set2 & ((uint32_t)CP2_TOP << i)) ? cs->off_unit[i] : CSS_LEN_AUTO;
@@ -1096,7 +1101,15 @@ static void z_sort(hdoc_t *d) {
     if (!o || !nb) { free(o); free(nb); return; }
     for (int i = 0; i < d->nbox; i++) o[i] = (zord_t){ d->box[i].z, i };
     qsort(o, (size_t)d->nbox, sizeof(*o), z_cmp);
-    for (int i = 0; i < d->nbox; i++) nb[i] = d->box[o[i].i];
+    int *map = malloc(sizeof(int) * (size_t)(d->nbox ? d->nbox : 1));
+    if (!map) { free(o); free(nb); return; }
+    for (int i = 0; i < d->nbox; i++) map[o[i].i] = i;
+    for (int i = 0; i < d->nbox; i++) {
+        nb[i] = d->box[o[i].i];
+        if (nb[i].clip >= 0 && nb[i].clip < d->nbox) nb[i].clip = map[nb[i].clip];
+        else nb[i].clip = -1;
+    }
+    free(map);
     free(d->box);
     d->box = nb;
     free(o);
@@ -1539,7 +1552,7 @@ static void apply_box(lay_t *L, st_t *s, const css_decl_t *cs, int t) {
         has_border |= bw[i];
         pad[i] = CSS(cs->pad[i]);
     }
-    if (!(cs->set & CP_PAD) && bg) { /* fonli blok: matn chetga yopishmasin */
+    if (!(cs->set & CP_PAD) && !(cs->set2 & CP2_HEIGHT) && bg) { /* fonli blok: matn chetga yopishmasin */
         pad[0] = pad[2] = CSS(6);
         pad[1] = pad[3] = CSS(8);
     }
@@ -1755,6 +1768,16 @@ static void open_tag(lay_t *L, const hop_t *o) {
     }
     if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_FLEX && !s->hidden && s->block) flex_plan(L, s, o, cs);
     s->cy0 = L->y;
+    if (cs && (cs->set2 & CP2_OVERFLOW) && cs->overflow && !s->hidden && s->block) { /* overflow: hidden */
+        hbox_t *a = add_box(L, HB_CLIP);
+        if (a) {
+            a->oof = 1;
+            a->bw[0] = cs->overflow;
+            a->x = s->cbx; a->y = L->y; a->w = s->cbw;
+            s->clipb = s->clip = L->d->nbox - 1;
+        }
+        if ((cs->overflow & 2) && (cs->set2 & CP2_HEIGHT)) s->exact = 1; /* mazmun ko'p bo'lsa ham balandlik aniq */
+    }
 }
 
 static void close_top(lay_t *L) {
@@ -1765,9 +1788,9 @@ static void close_top(lay_t *L) {
         finish_line(L);
         L->d->box[s->quote_box].h = L->y - s->y0;
     }
-    if (s->minh > 0) { /* height / min-height */
+    if (s->minh > 0 || s->exact) { /* height / min-height */
         finish_line(L);
-        if (L->y - s->cy0 < s->minh) L->y = s->cy0 + s->minh;
+        if (s->exact || L->y - s->cy0 < s->minh) L->y = s->cy0 + s->minh;
     }
     if (s->deco) {
         finish_line(L);
@@ -1775,6 +1798,20 @@ static void close_top(lay_t *L) {
         if (s->bg_box >= 0 && s->bg_box < L->d->nbox) L->d->box[s->bg_box].h = L->y - s->bg_y0;
         L->last_margin = 0;
         L->width += s->wrestore;
+    }
+    if (s->clipb >= 0 && s->clipb < L->d->nbox) { /* kesish to'rtburchagi: chegara qutisi yoki mazmun */
+        finish_line(L);
+        hbox_t *a = &L->d->box[s->clipb];
+        if (s->bg_box >= 0 && s->bg_box < L->d->nbox) {
+            hbox_t *bb = &L->d->box[s->bg_box];
+            /* padding qutisi: chegara ichida */
+            a->x = bb->x + bb->bw[3]; a->y = bb->y + bb->bw[0];
+            a->w = bb->w - bb->bw[1] - bb->bw[3]; a->h = bb->h - bb->bw[0] - bb->bw[2];
+            if (a->w < 0) a->w = 0;
+        } else {
+            a->h = L->y - a->y;
+        }
+        if (a->h < 0) a->h = 0;
     }
     if (pos_close(L, s, L->sp)) { /* absolute/fixed: oqim tiklandi */
         if (L->sp > 0) L->sp--;
@@ -1828,6 +1865,7 @@ void html_layout(hdoc_t *d, int width) {
     s->quote_box = -1;
     s->cbx = s->cby = 0;
     s->cbw = width;
+    s->clip = s->clipb = -1;
     L.line_h = line_height(s->size);
     for (int i = 0; i < d->nops; i++) {
         const hop_t *o = &d->ops[i];

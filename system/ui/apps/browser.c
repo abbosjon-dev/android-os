@@ -501,6 +501,29 @@ static void js_field_event(int f, const char *type) {
     if (bjs_active(doc)) js_event(dom_find_res(doc, DOM_RES_FIELD, f), type);
 }
 
+/* overflow: hidden — qutining kesish to'rtburchagi ekran koordinatalarida (zanjir kesishmasi).
+ * ox/oy — hujjat boshlanishi (aylantirish bilan), fy — fixed qutilar uchun y boshi. */
+static rect_t box_clip(const hbox_t *b, rect_t pr, int ox, int oy, int fy) {
+    rect_t r = pr;
+    int c = b->clip;
+    for (int guard = 0; c >= 0 && c < doc->nbox && guard < 64; guard++) {
+        const hbox_t *a = &doc->box[c];
+        rect_t ar = rect_make(ox + a->x, (a->fixed ? fy : oy) + a->y, a->w, a->h);
+        if (!(a->bw[0] & 1)) { ar.x = pr.x; ar.w = pr.w; }
+        if (!(a->bw[0] & 2)) { ar.y = pr.y; ar.h = pr.h; }
+        r = rect_intersect(r, ar);
+        c = a->clip;
+    }
+    return r;
+}
+
+/* Nuqta qutining ko'rinadigan (kesilmagan) qismidami. */
+static int clip_hit(const hbox_t *b, rect_t pr, int x, int y) {
+    if (b->clip < 0) return 1;
+    rect_t r = box_clip(b, pr, pr.x + margin(), pr.y + margin() - (int)sc.offset, pr.y + margin());
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
 /* Bosilgan nuqtadagi eng ichki element. */
 static dnode_t *js_target(rect_t pr, int x, int y) {
     if (!doc || !doc->dom) return NULL;
@@ -510,8 +533,10 @@ static dnode_t *js_target(rect_t pr, int x, int y) {
     for (int i = doc->nbox - 1; i >= 0; i--) {
         hbox_t *b = &doc->box[i];
         int py = b->fixed ? y - (pr.y + margin()) : py0;
+        if (b->kind == HB_CLIP) continue;
         if (best && b->z < best->z) break; /* yuqori qatlamda topildi */
         if (px < b->x || px >= b->x + b->w || py < b->y || py >= b->y + b->h) continue;
+        if (!clip_hit(b, pr, x, y)) continue;
         if (b->kind != HB_RECT) { best = b; break; }
         long a = (long)b->w * b->h;
         if (!best || a < best_area) { best = b; best_area = a; }
@@ -793,10 +818,18 @@ static void draw_page(surface_t *s, rect_t pr) {
     gfx_set_clip(s, rect_intersect(s->clip, pr));
     int ox = pr.x + margin(), oy = pr.y + margin() - (int)sc.offset;
     int top_ = pr.y - oy, bot = pr.y + pr.h - oy;
+    rect_t page_clip = s->clip;
+    int cur_clip = -1;
     for (int i = 0; i < doc->nbox; i++) {
         hbox_t *b = &doc->box[i];
+        if (b->kind == HB_CLIP) continue;
         if (!b->fixed && (b->y + b->h < top_ || b->y > bot)) continue;
         int x = ox + b->x, y = (b->fixed ? pr.y + margin() : oy) + b->y; /* fixed — aylantirilmaydi */
+        if (b->clip != cur_clip) {
+            cur_clip = b->clip;
+            gfx_set_clip(s, cur_clip < 0 ? page_clip : rect_intersect(page_clip, box_clip(b, pr, ox, oy, pr.y + margin())));
+        }
+        if (s->clip.w <= 0 || s->clip.h <= 0) continue;
         switch (b->kind) {
         case HB_TEXT:
             if (b->button) gfx_fill_rect(s, rect_make(x - DP(10), y - DP(4), b->w + DP(20), b->h + DP(8)), theme.surface2);
@@ -1030,7 +1063,7 @@ static hbox_t *box_at(rect_t pr, int x, int y) {
         hbox_t *b = &doc->box[i];
         int py = b->fixed ? y - (pr.y + margin()) : py0;
         if (px >= b->x - slop && px < b->x + b->w + slop && py >= b->y - slop && py < b->y + b->h + slop &&
-            (b->link >= 0 || b->field >= 0))
+            (b->link >= 0 || b->field >= 0) && clip_hit(b, pr, x, y))
             return b;
     }
     return NULL;
