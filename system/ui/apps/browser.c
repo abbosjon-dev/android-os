@@ -501,11 +501,13 @@ static void js_field_event(int f, const char *type) {
 /* Bosilgan nuqtadagi eng ichki element. */
 static dnode_t *js_target(rect_t pr, int x, int y) {
     if (!doc || !doc->dom) return NULL;
-    int px = x - (pr.x + margin()), py = y - (pr.y + margin() - (int)sc.offset);
+    int px = x - (pr.x + margin()), py0 = y - (pr.y + margin() - (int)sc.offset);
     hbox_t *best = NULL;
     long best_area = 0;
     for (int i = doc->nbox - 1; i >= 0; i--) {
         hbox_t *b = &doc->box[i];
+        int py = b->fixed ? y - (pr.y + margin()) : py0;
+        if (best && b->z < best->z) break; /* yuqori qatlamda topildi */
         if (px < b->x || px >= b->x + b->w || py < b->y || py >= b->y + b->h) continue;
         if (b->kind != HB_RECT) { best = b; break; }
         long a = (long)b->w * b->h;
@@ -721,6 +723,8 @@ static void ensure_layout(rect_t pr) {
     pthread_mutex_unlock(&mu);
     if (w == lay_w && theme.dark == lay_dark && !dirty) return;
     pthread_mutex_lock(&mu); /* nat_w/nat_h ni oqim yozadi */
+    html_view_h = pr.h - 2 * margin();
+    html_view_margin = margin();
     html_layout(doc, w);
     pthread_mutex_unlock(&mu);
     lay_w = w;
@@ -784,8 +788,8 @@ static void draw_page(surface_t *s, rect_t pr) {
     int top_ = pr.y - oy, bot = pr.y + pr.h - oy;
     for (int i = 0; i < doc->nbox; i++) {
         hbox_t *b = &doc->box[i];
-        if (b->y + b->h < top_ || b->y > bot) continue;
-        int x = ox + b->x, y = oy + b->y;
+        if (!b->fixed && (b->y + b->h < top_ || b->y > bot)) continue;
+        int x = ox + b->x, y = (b->fixed ? pr.y + margin() : oy) + b->y; /* fixed — aylantirilmaydi */
         switch (b->kind) {
         case HB_TEXT:
             if (b->button) gfx_fill_rect(s, rect_make(x - DP(10), y - DP(4), b->w + DP(20), b->h + DP(8)), theme.surface2);
@@ -1013,10 +1017,11 @@ static void draw(surface_t *s, rect_t c) {
 /* ---------- Hodisalar ---------- */
 static hbox_t *box_at(rect_t pr, int x, int y) {
     if (!doc) return NULL;
-    int px = x - (pr.x + margin()), py = y - (pr.y + margin() - (int)sc.offset);
+    int px = x - (pr.x + margin()), py0 = y - (pr.y + margin() - (int)sc.offset);
     int slop = DP(8);
     for (int i = doc->nbox - 1; i >= 0; i--) {
         hbox_t *b = &doc->box[i];
+        int py = b->fixed ? y - (pr.y + margin()) : py0;
         if (px >= b->x - slop && px < b->x + b->w + slop && py >= b->y - slop && py < b->y + b->h + slop &&
             (b->link >= 0 || b->field >= 0))
             return b;
@@ -1028,7 +1033,7 @@ static rect_t field_rect(rect_t pr, int fi) {
     for (int i = 0; doc && i < doc->nbox; i++)
         if (doc->box[i].kind == HB_FIELD && doc->box[i].field == fi) {
             hbox_t *b = &doc->box[i];
-            return rect_make(pr.x + margin() + b->x, pr.y + margin() - (int)sc.offset + b->y, b->w, b->h);
+            return rect_make(pr.x + margin() + b->x, pr.y + margin() - (b->fixed ? 0 : (int)sc.offset) + b->y, b->w, b->h);
         }
     return rect_make(-10000, -10000, 0, 0);
 }

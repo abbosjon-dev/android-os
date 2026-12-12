@@ -333,9 +333,10 @@ void cookie_init(const char *path) {
         if (nf != 9) continue;
         cookie_t c;
         memset(&c, 0, sizeof(c));
-        snprintf(c.domain, sizeof(c.domain), "%s", fld[0]);
+        if (strlen(fld[0]) >= sizeof(c.domain) || strlen(fld[2]) >= sizeof(c.path)) continue;
+        memcpy(c.domain, fld[0], strlen(fld[0]) + 1);
         c.host_only = atoi(fld[1]);
-        snprintf(c.path, sizeof(c.path), "%s", fld[2]);
+        memcpy(c.path, fld[2], strlen(fld[2]) + 1);
         c.secure = atoi(fld[3]);
         c.httponly = atoi(fld[4]);
         c.expires = (time_t)atoll(fld[5]);

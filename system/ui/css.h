@@ -9,7 +9,9 @@
  *                  text-align, display, visibility, text-decoration, margin(-top/-bottom/-left, auto),
  *                  padding(-*), border(-top/-right/-bottom/-left/-width/-color/-style), border-radius,
  *                  max-width, width; flexbox: display:flex, flex-direction, flex-wrap, justify-content,
- *                  align-items, gap (row-gap/column-gap), flex (flex-grow/flex-basis).
+ *                  align-items, gap (row-gap/column-gap), flex (flex-grow/flex-basis);
+ *                  position (static/relative/absolute/fixed/sticky), top/right/bottom/left, z-index,
+ *                  height, min-height.
  * Rangga oid qiymatlar meros bo'yicha o'tadi (color, font-*, text-align); boshqalari — yo'q.
  */
 #ifndef NUR_CSS_H
@@ -34,6 +36,13 @@ enum { CSS_JC_START, CSS_JC_CENTER, CSS_JC_END, CSS_JC_BETWEEN, CSS_JC_AROUND, C
 enum { CSS_AI_STRETCH, CSS_AI_START, CSS_AI_CENTER, CSS_AI_END };
 enum { CSS_LEN_AUTO, CSS_LEN_PX, CSS_LEN_PCT };   /* width / flex-basis birligi */
 enum { CSS_FS_PX, CSS_FS_EM }; /* font-size: CSS px yoki ota-onaga nisbatan */
+/* Ikkinchi niqob (set2) */
+enum {
+    CP2_POS = 1 << 0, CP2_TOP = 1 << 1, CP2_RIGHT = 1 << 2, CP2_BOTTOM = 1 << 3, CP2_LEFT = 1 << 4,
+    CP2_Z = 1 << 5, CP2_HEIGHT = 1 << 6, CP2_MINH = 1 << 7,
+};
+#define CSS_Z_AUTO (-32768)
+enum { CSS_POS_STATIC, CSS_POS_RELATIVE, CSS_POS_ABSOLUTE, CSS_POS_FIXED, CSS_POS_STICKY };
 
 typedef struct {
     uint32_t set;        /* CP_* — qaysi xususiyatlar berilgan */
@@ -54,6 +63,13 @@ typedef struct {
     float grow;
     uint8_t basis_unit, width_unit;        /* CSS_LEN_* */
     int16_t basis, width;                  /* CSS px yoki foiz */
+    /* joylashuv (set2) */
+    uint32_t set2, important2;
+    uint8_t pos;                           /* CSS_POS_* */
+    uint8_t off_unit[4];                   /* top, right, bottom, left: CSS_LEN_* */
+    int16_t off[4];                        /* CSS px (manfiy bo'lishi mumkin) yoki foiz */
+    int16_t z;                             /* z-index (auto — 0, CP2_Z yo'q) */
+    int16_t height, minh;                  /* CSS px */
 } css_decl_t;
 
 typedef struct css_sheet css_sheet_t;

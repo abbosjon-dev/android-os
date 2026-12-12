@@ -370,7 +370,7 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
         css_decl_t dc;
         memset(&dc, 0, sizeof(dc));
         css_parse_decls(st->val, st->vl, &dc);
-        if (dc.set) {
+        if (dc.set || dc.set2) {
             GROW(d->inl, d->ninl, d->cinl);
             d->inl[d->ninl] = dc;
             o->sty = d->ninl++;
@@ -633,6 +633,17 @@ typedef struct {
     int fwr;                /* flex element yopilganda L->width ga qaytariladi */
     int anon;               /* flex ichidagi matn uchun yasalgan "anonim" element */
     int op;                 /* elementning OP_OPEN indeksi (-1 — yo'q): quti → DOM tugun */
+    /* CSS position */
+    int pos;                /* CSS_POS_* */
+    int zkey;               /* bo'yash qatlami (avlodlarga o'tadi) */
+    int box0;               /* elementning birinchi qutisi */
+    int cbx, cby, cbw;      /* chegara qutisi (absolute avlodlar uchun o'rab turuvchi blok) */
+    int ex, ey, wexp;       /* absolute: boshlang'ich joy va aniq kenglik (0 — mazmunga qarab) */
+    int sv[8];              /* absolute: oqim holati (yopilganda tiklanadi) */
+    int pr;                 /* o'ng chekinish (padding + border) */
+    int cy0, minh;          /* mazmun boshi va height/min-height */
+    uint8_t offu[4];
+    int16_t off[4];
 } st_t;
 
 /* Flexbox rejasi: konteyner ochilganda bevosita bolalar oldindan o'lchanadi va har biriga
@@ -648,9 +659,15 @@ typedef struct {
     int line_y, cur_line, line_first, line_last, max_bottom;
 } flex_t;
 
+/* Joyi hali aniqlanmagan absolute element (o'rab turuvchi blok yopilganda joylanadi). */
+typedef struct { int box0, box1, cb, ex, ey, w, h; uint8_t offu[4]; int16_t off[4]; } pend_t;
+#define MAX_PEND 256
+
 typedef struct {
     hdoc_t *d;
     int width;
+    pend_t pend[MAX_PEND];
+    int npend, any_z;
     st_t st[256];
     int sp;
     int x, y, line_start, line_h, space, last_margin;
@@ -672,6 +689,7 @@ static hbox_t *add_box(lay_t *L, int kind) {
     b->field = -1;
     b->img = -1;
     b->op = top(L)->op;
+    b->z = (int16_t)top(L)->zkey;
     return b;
 }
 
@@ -684,23 +702,25 @@ static void finish_line(lay_t *L) {
     int minx = 1 << 30, maxx = 0, center = top(L)->center, right = top(L)->right;
     for (int i = L->line_start; i < d->nbox; i++) {
         hbox_t *b = &d->box[i];
-        if (b->kind == HB_RECT && b->w == 0) continue;
+        if (b->oof || (b->kind == HB_RECT && b->w == 0)) continue;
         if (b->kind == HB_TEXT)
-            b->y = L->y + lh - line_height(b->size) + (line_height(b->size) - (int)(b->size * 1.2f)) / 2;
+            b->y = L->y + lh - line_height(b->size) + (line_height(b->size) - (int)(b->size * 1.2f)) / 2 + b->rdy;
         else if (b->kind != HB_RECT)
-            b->y = L->y + lh - b->h - (b->kind == HB_FIELD ? CSS(4) : 0);
+            b->y = L->y + lh - b->h - (b->kind == HB_FIELD ? CSS(4) : 0) + b->rdy;
         if (b->x < minx) minx = b->x;
         if (b->x + b->w > maxx) maxx = b->x + b->w;
     }
     if (right && maxx > minx && !center) {
         int shift = L->width - maxx;
         if (shift > 0)
-            for (int i = L->line_start; i < d->nbox; i++) d->box[i].x += shift;
+            for (int i = L->line_start; i < d->nbox; i++)
+                if (!d->box[i].oof) d->box[i].x += shift;
     }
     if (center && maxx > minx) {
         int shift = L->lx + (L->width - L->lx - (maxx - minx)) / 2 - minx;
         if (shift > 0)
-            for (int i = L->line_start; i < d->nbox; i++) d->box[i].x += shift;
+            for (int i = L->line_start; i < d->nbox; i++)
+                if (!d->box[i].oof) d->box[i].x += shift;
     }
     L->y += lh;
     L->x = L->lx;
@@ -917,6 +937,169 @@ static void push(lay_t *L, int tag) {
     s->id = s->cls = -1;
     s->block = is_block(tag);
     s->flex = s->fitem = s->fwr = s->anon = 0;
+    s->pos = CSS_POS_STATIC;
+    s->minh = 0;
+    s->wexp = 0;
+    s->pr = 0;
+}
+
+/* ---------- CSS position ---------- */
+int html_view_h = 800, html_view_margin = 0;
+
+static void shift_boxes(lay_t *L, int b0, int b1, int dx, int dy) {
+    if (!dx && !dy) return;
+    for (int i = b0; i < b1 && i < L->d->nbox; i++) { L->d->box[i].x += dx; L->d->box[i].y += dy; }
+}
+
+static int off_px(int unit, int v, int ref) { return unit == CSS_LEN_PCT ? ref * v / 100 : CSS(v); }
+
+/* cb — o'rab turuvchi blok (stek indeksi, 0 — sahifa, -1 — oyna/fixed) uchun kutayotgan elementlar */
+static void resolve_pend(lay_t *L, int cb, int x, int y, int w, int h) {
+    for (int i = 0; i < L->npend;) {
+        pend_t *p = &L->pend[i];
+        if (p->cb != cb) { i++; continue; }
+        int tx = p->ex, ty = p->ey;
+        if (p->offu[3] != CSS_LEN_AUTO) tx = x + off_px(p->offu[3], p->off[3], w);
+        else if (p->offu[1] != CSS_LEN_AUTO) tx = x + w - off_px(p->offu[1], p->off[1], w) - p->w;
+        if (p->offu[0] != CSS_LEN_AUTO) ty = y + off_px(p->offu[0], p->off[0], h);
+        else if (p->offu[2] != CSS_LEN_AUTO) ty = y + h - off_px(p->offu[2], p->off[2], h) - p->h;
+        shift_boxes(L, p->box0, p->box1, tx - p->ex, ty - p->ey);
+        if (cb < 0)
+            for (int k = p->box0; k < p->box1 && k < L->d->nbox; k++) L->d->box[k].fixed = 1;
+        *p = L->pend[--L->npend];
+    }
+}
+
+/* Element ochilganda: position bo'yicha tayyorgarlik. Absolute/fixed uchun 1 (oqimdan chiqarildi). */
+static int pos_open(lay_t *L, st_t *s, const css_decl_t *cs, int in_flex) {
+    st_t *par = &L->st[L->sp - 1];
+    s->box0 = L->d->nbox;
+    s->cbx = L->x; s->cby = L->y; s->cbw = L->width - L->x; /* blok bo'lsa keyin aniqlanadi */
+    if (!cs || !(cs->set2 & CP2_POS) || cs->pos == CSS_POS_STATIC || s->hidden) {
+        if (cs && (cs->set2 & (CP2_HEIGHT | CP2_MINH))) {
+            int h = (cs->set2 & CP2_HEIGHT) ? cs->height : 0;
+            if ((cs->set2 & CP2_MINH) && cs->minh > h) h = cs->minh;
+            s->minh = CSS(h);
+        }
+        return 0;
+    }
+    int pos = cs->pos;
+    if ((pos == CSS_POS_ABSOLUTE || pos == CSS_POS_FIXED) && in_flex) pos = CSS_POS_RELATIVE; /* soddalashtirish */
+    s->pos = pos;
+    for (int i = 0; i < 4; i++) {
+        s->offu[i] = (cs->set2 & ((uint32_t)CP2_TOP << i)) ? cs->off_unit[i] : CSS_LEN_AUTO;
+        s->off[i] = cs->off[i];
+    }
+    int z = (cs->set2 & CP2_Z) && cs->z != CSS_Z_AUTO ? 2 * cs->z + 1 : (par->zkey > 0 ? par->zkey : 1);
+    if (z < -32000) z = -32000;
+    if (z > 32000) z = 32000;
+    s->zkey = z;
+    if (z) L->any_z = 1;
+    if (cs->set2 & (CP2_HEIGHT | CP2_MINH)) {
+        int h = (cs->set2 & CP2_HEIGHT) ? cs->height : 0;
+        if ((cs->set2 & CP2_MINH) && cs->minh > h) h = cs->minh;
+        s->minh = CSS(h);
+    }
+    if (pos != CSS_POS_ABSOLUTE && pos != CSS_POS_FIXED) return 0;
+    /* oqim holatini saqlash; element o'z qatorlaridan boshlanadi */
+    int *v = s->sv;
+    v[0] = L->x; v[1] = L->y; v[2] = L->lx; v[3] = L->line_start; v[4] = L->line_h; v[5] = L->space;
+    v[6] = L->last_margin; v[7] = L->width;
+    s->block = 1;
+    s->ey = L->x > L->lx ? L->y + L->line_h : L->y;
+    s->ex = L->lx;
+    /* o'rab turuvchi blokning kengligi */
+    int cbw = L->width - L->lx;
+    if (pos == CSS_POS_FIXED) cbw = L->st[0].cbw + 2 * html_view_margin;
+    else
+        for (int j = L->sp - 1; j >= 1; j--)
+            if (L->st[j].pos != CSS_POS_STATIC) { cbw = L->st[j].cbw; break; }
+    int w = 0;
+    if ((cs->set & CP_WIDTH) && cs->width_unit != CSS_LEN_AUTO) w = cs->width_unit == CSS_LEN_PCT ? cbw * cs->width / 100 : CSS(cs->width);
+    else if (s->offu[1] != CSS_LEN_AUTO && s->offu[3] != CSS_LEN_AUTO)
+        w = cbw - off_px(s->offu[1], s->off[1], cbw) - off_px(s->offu[3], s->off[3], cbw);
+    if (w > 0) s->wexp = w;
+    int avail = w > 0 ? w : cbw;
+    if (avail < CSS(40)) avail = CSS(40);
+    s->cbx = s->ex; s->cby = s->ey; s->cbw = avail;
+    L->y = s->ey;
+    L->x = L->lx = s->indent = s->ex;
+    L->width = s->ex + avail;
+    L->line_start = L->d->nbox;
+    L->line_h = line_height(s->size);
+    L->space = 0;
+    L->last_margin = 0;
+    return 1;
+}
+
+/* Element yopilganda (bezak va mazmun tugagach). Absolute/fixed uchun 1 — oqim tiklandi. */
+static int pos_close(lay_t *L, st_t *s, int idx) {
+    if (s->pos == CSS_POS_STATIC) return 0;
+    hdoc_t *d = L->d;
+    if (s->pos == CSS_POS_RELATIVE || s->pos == CSS_POS_STICKY) {
+        resolve_pend(L, idx, s->cbx, s->cby, s->cbw, L->y - s->cby);
+        int pw = L->st[idx - 1 >= 0 ? idx - 1 : 0].cbw;
+        int dx = s->offu[3] != CSS_LEN_AUTO ? off_px(s->offu[3], s->off[3], pw)
+               : s->offu[1] != CSS_LEN_AUTO ? -off_px(s->offu[1], s->off[1], pw) : 0;
+        int dy = s->offu[0] == CSS_LEN_PX ? CSS(s->off[0]) : s->offu[2] == CSS_LEN_PX ? -CSS(s->off[2]) : 0;
+        if (s->pos == CSS_POS_STICKY) dx = dy = 0; /* yopishqoq — oddiy joyida */
+        shift_boxes(L, s->box0, d->nbox, dx, 0);
+        for (int i = s->box0; dy && i < d->nbox; i++) { /* hali tugamagan qatorda y keyin hisoblanadi */
+            if (i >= L->line_start && !d->box[i].oof) d->box[i].rdy = (int16_t)(d->box[i].rdy + dy);
+            else d->box[i].y += dy;
+        }
+        return 0;
+    }
+    finish_line(L);
+    int w = s->wexp;
+    if (!w) { /* mazmunga qarab (shrink-to-fit) */
+        int maxx = s->ex;
+        for (int i = s->box0; i < d->nbox; i++) {
+            hbox_t *b = &d->box[i];
+            if (b->kind == HB_RECT && i == s->bg_box) continue;
+            if (b->x + b->w > maxx) maxx = b->x + b->w;
+        }
+        w = maxx - s->ex + s->pr;
+        if (s->bg_box >= 0 && s->bg_box < d->nbox && d->box[s->bg_box].w > w) d->box[s->bg_box].w = w;
+    }
+    int h = L->y - s->ey;
+    resolve_pend(L, idx, s->ex, s->ey, w, h); /* o'z avlodlari */
+    for (int i = s->box0; i < d->nbox; i++) d->box[i].oof = 1;
+    int cb = 0;
+    if (s->pos == CSS_POS_FIXED) cb = -1;
+    else
+        for (int j = idx - 1; j >= 1; j--)
+            if (L->st[j].pos != CSS_POS_STATIC) { cb = j; break; }
+    if (L->npend < MAX_PEND) {
+        pend_t *p = &L->pend[L->npend++];
+        p->box0 = s->box0; p->box1 = d->nbox; p->cb = cb; p->ex = s->ex; p->ey = s->ey; p->w = w; p->h = h;
+        memcpy(p->offu, s->offu, 4);
+        memcpy(p->off, s->off, sizeof(p->off));
+    }
+    int *v = s->sv;
+    L->x = v[0]; L->y = v[1]; L->lx = v[2]; L->line_start = v[3]; L->line_h = v[4]; L->space = v[5];
+    L->last_margin = v[6]; L->width = v[7];
+    return 1;
+}
+
+typedef struct { int z, i; } zord_t;
+static int z_cmp(const void *a, const void *b) {
+    const zord_t *x = a, *y = b;
+    if (x->z != y->z) return x->z < y->z ? -1 : 1;
+    return x->i - y->i;
+}
+
+/* Qutilarni bo'yash qatlami bo'yicha barqaror tartiblash (tartib ichida — asl ketma-ketlik). */
+static void z_sort(hdoc_t *d) {
+    zord_t *o = malloc(sizeof(*o) * (size_t)(d->nbox ? d->nbox : 1));
+    hbox_t *nb = malloc(sizeof(*nb) * (size_t)(d->cbox ? d->cbox : 1));
+    if (!o || !nb) { free(o); free(nb); return; }
+    for (int i = 0; i < d->nbox; i++) o[i] = (zord_t){ d->box[i].z, i };
+    qsort(o, (size_t)d->nbox, sizeof(*o), z_cmp);
+    for (int i = 0; i < d->nbox; i++) nb[i] = d->box[o[i].i];
+    free(d->box);
+    d->box = nb;
+    free(o);
 }
 
 /* ---------- CSS ---------- */
@@ -970,7 +1153,7 @@ static const css_decl_t *style_of(lay_t *L, const hop_t *o, int extra) {
         css_compute(d->css, chain, n, o->sty >= 0 ? &d->inl[o->sty] : NULL, &d->ostyle[idx]);
         d->ostyle_ok[idx] = 1;
     }
-    return d->ostyle[idx].set ? &d->ostyle[idx] : NULL;
+    return d->ostyle[idx].set || d->ostyle[idx].set2 ? &d->ostyle[idx] : NULL;
 }
 
 static int leaf_hidden(lay_t *L, const hop_t *o) {
@@ -1379,6 +1562,7 @@ static void apply_box(lay_t *L, st_t *s, const css_decl_t *cs, int t) {
     L->width -= bw[1] + pad[1];
     s->wrestore += bw[1] + pad[1];
     s->deco_pb = bw[2] + pad[2];
+    s->pr = bw[1] + pad[1];
     /* juda tor bo'lib qolmasin */
     if (L->width - s->indent < CSS(60)) {
         int fix = CSS(60) - (L->width - s->indent);
@@ -1510,8 +1694,11 @@ static void open_tag(lay_t *L, const hop_t *o) {
         if (cs->set & CP_MB) s->mb = CSS(cs->mb);
         if ((cs->set & CP_ML) && s->block) s->indent += CSS(cs->ml);
     }
+    int oof = pos_open(L, s, cs, in_flex);
     if (in_flex && !s->hidden) {
         flex_item_begin(L, s);
+        if (cs) apply_box(L, s, cs, t);
+    } else if (oof) {
         if (cs) apply_box(L, s, cs, t);
     } else if (s->block) {
         int margin = 0;
@@ -1542,6 +1729,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
             s->y0 = L->y;
             L->line_start = L->d->nbox;
         }
+        s->cbx = L->lx; s->cby = L->y; s->cbw = L->width - L->lx;
         if (cs && !s->hidden) apply_box(L, s, cs, t);
         if (t == T_LI && !s->hidden) {
             st_t *par = L->sp >= 1 ? &L->st[L->sp - 1] : NULL;
@@ -1566,6 +1754,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
         if (cs && (cs->set & CP_BG) && !s->hidden) s->ibg = adapt_bg(cs->bg);
     }
     if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_FLEX && !s->hidden && s->block) flex_plan(L, s, o, cs);
+    s->cy0 = L->y;
 }
 
 static void close_top(lay_t *L) {
@@ -1576,12 +1765,20 @@ static void close_top(lay_t *L) {
         finish_line(L);
         L->d->box[s->quote_box].h = L->y - s->y0;
     }
+    if (s->minh > 0) { /* height / min-height */
+        finish_line(L);
+        if (L->y - s->cy0 < s->minh) L->y = s->cy0 + s->minh;
+    }
     if (s->deco) {
         finish_line(L);
         L->y += s->deco_pb;
         if (s->bg_box >= 0 && s->bg_box < L->d->nbox) L->d->box[s->bg_box].h = L->y - s->bg_y0;
         L->last_margin = 0;
         L->width += s->wrestore;
+    }
+    if (pos_close(L, s, L->sp)) { /* absolute/fixed: oqim tiklandi */
+        if (L->sp > 0) L->sp--;
+        return;
     }
     if (s->fitem) { flex_item_end(L, s); return; }
     int block = s->block;
@@ -1629,6 +1826,8 @@ void html_layout(hdoc_t *d, int width) {
     s->link = -1;
     s->field = -1;
     s->quote_box = -1;
+    s->cbx = s->cby = 0;
+    s->cbw = width;
     L.line_h = line_height(s->size);
     for (int i = 0; i < d->nops; i++) {
         const hop_t *o = &d->ops[i];
@@ -1645,5 +1844,12 @@ void html_layout(hdoc_t *d, int width) {
     }
     while (L.sp > 0) close_top(&L);
     finish_line(&L);
-    d->height = L.y + CSS(24);
+    int vh = html_view_h, m = html_view_margin;
+    resolve_pend(&L, 0, 0, 0, width, L.y > vh ? L.y : vh);
+    resolve_pend(&L, -1, -m, -m, width + 2 * m, vh);
+    int bottom = L.y;
+    for (int i = 0; i < d->nbox; i++)
+        if (!d->box[i].fixed && d->box[i].y + d->box[i].h > bottom) bottom = d->box[i].y + d->box[i].h;
+    d->height = bottom + CSS(24);
+    if (L.any_z) z_sort(d);
 }

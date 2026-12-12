@@ -31,6 +31,10 @@ typedef struct {
     uint8_t bw[4];     /* yuqori, o'ng, past, chap (piksel) */
     int radius;
     int op;            /* qutini yaratgan eng ichki elementning ops indeksi (-1 — yo'q); DOM tugunini topish uchun */
+    int16_t rdy;       /* inline position: relative — qator tekislangandan keyingi vertikal siljish */
+    int16_t z;         /* bo'yash qatlami (position/z-index); qutilar shu bo'yicha tartiblangan */
+    uint8_t fixed;     /* position: fixed — aylantirilganda joyida qoladi */
+    uint8_t oof;       /* oqimdan tashqari (absolute) — qator tekislashda hisobga olinmaydi */
 } hbox_t;
 
 typedef struct {
@@ -113,6 +117,8 @@ const char *html_text(const hdoc_t *d, const hbox_t *b);
 /* Matn qutisi uchun asosiy o'lcham (CSS 16px ga mos). */
 int html_base_size(void);
 extern float html_zoom; /* sahifa masshtabi (chimdish), 1.0 = asl */
+/* Ko'rinadigan oyna (position: fixed uchun): balandlik va hujjat chetidagi chekinish, joylashtirish pikselida. */
+extern int html_view_h, html_view_margin;
 /* JavaScript yoqilgan: <noscript> ichidagi matn ko'rsatilmaydi (standart: 1). */
 extern int html_js_enabled;
 

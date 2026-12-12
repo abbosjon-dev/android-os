@@ -310,8 +310,58 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
     if (pl <= 0 || pl > 31) return;
     for (int i = 0; i < pl; i++) prop[i] = (char)tolower((unsigned char)p[i]);
     prop[pl] = 0;
-    uint32_t bit = 0;
-    if (!strcmp(prop, "color")) {
+    uint32_t bit = 0, bit2 = 0;
+    if (!strcmp(prop, "position")) {
+        static const char *pk[] = { "static", "relative", "absolute", "fixed", "sticky" };
+        for (int i = 0; i < 5; i++)
+            if (word_eq(v, vl, pk[i])) { d->pos = (uint8_t)i; bit2 = CP2_POS; }
+    } else if (!strcmp(prop, "top") || !strcmp(prop, "right") || !strcmp(prop, "bottom") || !strcmp(prop, "left") ||
+               !strcmp(prop, "inset")) {
+        int sd = prop[0] == 't' ? 0 : prop[0] == 'r' ? 1 : prop[0] == 'b' ? 2 : prop[0] == 'l' ? 3 : -1;
+        const char *tok[4];
+        int tl[4], k = sd < 0 ? split_tokens(v, vl, tok, tl, 4) : 1;
+        if (sd >= 0) { tok[0] = v; tl[0] = vl; }
+        for (int i = 0; i < 4 && k > 0; i++) {
+            if (sd >= 0 && i != sd) continue;
+            int ti = sd >= 0 ? 0 : (k == 1 ? 0 : k == 2 ? i % 2 : k == 3 ? (i == 3 ? 1 : i) : i);
+            const char *t = tok[ti];
+            int n = tl[ti];
+            float px;
+            char buf[24];
+            if (word_eq(t, n, "auto")) { d->off_unit[i] = CSS_LEN_AUTO; d->off[i] = 0; }
+            else if (n > 1 && n < 23 && t[n - 1] == '%') {
+                memcpy(buf, t, (size_t)n - 1);
+                buf[n - 1] = 0;
+                float p = strtof(buf, NULL);
+                d->off_unit[i] = CSS_LEN_PCT;
+                d->off[i] = (int16_t)(p < -1000 ? -1000 : p > 1000 ? 1000 : p);
+            } else if (n > 1 && n < 23 && t[0] == '-' && length_px(t + 1, n - 1, &px)) {
+                d->off_unit[i] = CSS_LEN_PX;
+                d->off[i] = (int16_t)(px > 30000 ? -30000 : -px);
+            } else if (length_px(t, n, &px)) {
+                d->off_unit[i] = CSS_LEN_PX;
+                d->off[i] = (int16_t)(px > 30000 ? 30000 : px);
+            } else continue;
+            bit2 |= (uint32_t)CP2_TOP << i;
+        }
+    } else if (!strcmp(prop, "z-index")) {
+        char buf[16];
+        if (word_eq(v, vl, "auto")) { d->z = CSS_Z_AUTO; bit2 = CP2_Z; }
+        else if (vl > 0 && vl < 15) {
+            memcpy(buf, v, (size_t)vl);
+            buf[vl] = 0;
+            char *end;
+            long z = strtol(buf, &end, 10);
+            if (!*end) { d->z = (int16_t)(z < -1000 ? -1000 : z > 1000 ? 1000 : z); bit2 = CP2_Z; }
+        }
+    } else if (!strcmp(prop, "height") || !strcmp(prop, "min-height")) {
+        float px;
+        if (length_px(v, vl, &px)) {
+            int16_t h = (int16_t)(px < 0 ? 0 : px > 30000 ? 30000 : px);
+            if (prop[0] == 'h') { d->height = h; bit2 = CP2_HEIGHT; }
+            else { d->minh = h; bit2 = CP2_MINH; }
+        }
+    } else if (!strcmp(prop, "color")) {
         uint32_t c;
         if (css_color(v, vl, &c)) { d->color = c; bit = CP_COLOR; }
     } else if (!strcmp(prop, "background-color") || !strcmp(prop, "background")) {
@@ -587,6 +637,9 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
     d->set |= bit;
     if (imp) d->important |= bit;
     else d->important &= ~bit;
+    d->set2 |= bit2;
+    if (imp) d->important2 |= bit2;
+    else d->important2 &= ~bit2;
 }
 
 void css_parse_decls(const char *text, int len, css_decl_t *out) {
@@ -805,7 +858,7 @@ static void parse_block(css_sheet_t *s, const char *p, const char *e, int depth)
         css_decl_t d;
         memset(&d, 0, sizeof(d));
         css_parse_decls(q + 1, (int)(be - q - 1), &d);
-        if (d.set) {
+        if (d.set || d.set2) {
             int di = -1;
             /* vergul bilan ajratilgan selektorlar */
             const char *a = p;
@@ -885,6 +938,16 @@ static void build_index(css_sheet_t *s) {
 /* ---------- Kaskad ---------- */
 static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
     uint32_t m = only_important ? (d->set & d->important) : d->set;
+    uint32_t m2 = only_important ? (d->set2 & d->important2) : d->set2;
+    if (m2) {
+        if (m2 & CP2_POS) o->pos = d->pos;
+        for (int i = 0; i < 4; i++)
+            if (m2 & ((uint32_t)CP2_TOP << i)) { o->off_unit[i] = d->off_unit[i]; o->off[i] = d->off[i]; }
+        if (m2 & CP2_Z) o->z = d->z;
+        if (m2 & CP2_HEIGHT) o->height = d->height;
+        if (m2 & CP2_MINH) o->minh = d->minh;
+        o->set2 |= m2;
+    }
     if (!m) return;
     if (m & CP_COLOR) o->color = d->color;
     if (m & CP_BG) o->bg = d->bg;
