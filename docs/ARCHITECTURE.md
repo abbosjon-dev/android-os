@@ -243,7 +243,27 @@ joylashtirilgan ota blok (yoki sahifa) yopilganda `top/right/bottom/left` bo'yic
 qilinadi. `fixed` — ko'rinish oynasiga nisbatan; bunday qutilar aylantirishda siljimaydi.
 Flex konteyner ichidagi `absolute/fixed` soddalik uchun `relative` deb olinadi. `z-index`
 bo'lsa qutilar barqaror saralanadi (chizish tartibi), bosish esa eng yuqori qutiga tushadi.
-`height` hozircha minimal balandlik sifatida ishlaydi (`overflow` kesish yo'q).
+`height` minimal balandlik sifatida ishlaydi; `overflow: hidden` bilan esa aniq.
+
+**overflow** (`html.c`). `overflow: hidden`/`clip` li blok ochilganda ko'rinmas `HB_CLIP` qutisi
+qo'shiladi; ichidagi har bir quti uning indeksini (`clip`) oladi, `HB_CLIP` ning o'z `clip` i esa
+tashqi kesuvchini ko'rsatadi (zanjir). Kesuvchi oddiy quti bo'lgani uchun flex/position siljishlari
+uni ham ko'chiradi, `z_sort` esa indekslarni qayta xaritalaydi. Brauzer chizishda va bosishda
+zanjir kesishmasini (padding qutisi) qo'llaydi. `auto`/`scroll` uchun ichki aylantirish hali yo'q —
+mazmun ko'rinib turadi.
+
+**Grid** (`grid_plan`). Flex mexanizmidan foydalanadi: reja har bolaga ustun (x, kenglik) va
+qator raqamini beradi, joylashtirish va qatorni tekislash/cho'zish `flex_item_begin`/
+`flex_end_line` da. Ustunlar: px/% → auto (bitta ustunli bolalarning tabiiy kengligi) → qolgan
+joy `fr` larga (yoki `fr` bo'lmasa auto'larga); sig'masa auto ustunlar eng kichik kenglikkacha
+torayadi. `repeat(auto-fill, minmax(N, 1fr))` — ustunlar soni kenglikdan. Joylashtirish qatorma-qator
+(`grid-column: span N`, `a / b`, `-1`); `grid-row` va `grid-template-areas` hali yo'q.
+
+**Web Storage** (`webstore.c`). Har manba (`https://host:port`) uchun alohida ombor, 1 MB.
+`localStorage` brauzer papkasida `storage/<xesh>.ls` fayllarida (atomar yozuv, fayl boshida manba
+nomi — xesh to'qnashuvini tekshirish uchun), `sessionStorage` varaq identifikatori (`sid`) bilan
+xotirada, varaq yopilganda o'chadi. JavaScript tomonida `Storage` — Proxy (`localStorage.x = 1`
+ham ishlaydi), API metodlari nomli kalitlarni yashirmaydi.
 
 ### Qulf ekrani
 

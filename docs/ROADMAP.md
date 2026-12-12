@@ -43,7 +43,8 @@
 - [x] Brauzer: JavaScript (QuickJS, DOM, hodisalar, taymerlar)
 - [x] Brauzer: `fetch`/XHR, CORS, cookie'lar
 - [x] Brauzer: CSS `position`, `z-index`
-- [ ] Brauzer: CSS grid, `overflow`, `transform`, WebSocket, localStorage
+- [x] Brauzer: CSS grid, `overflow: hidden`, localStorage/sessionStorage
+- [ ] Brauzer: `overflow: auto` (ichki aylantirish), `grid-row`/`grid-template-areas`, `transform`, WebSocket
 - [x] Qulf ekrani: PIN kod, yoqish tugmasi, ekranni avtomatik o'chirish
 
 ## 4-bosqich: haqiqiy telefon
