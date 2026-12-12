@@ -1,5 +1,6 @@
 /* Nur OS — mavzu va umumiy vidjetlar. */
 #include "ui.h"
+#include "image.h"
 
 #include <string.h>
 
@@ -229,8 +230,43 @@ void ui_status_bar(surface_t *s, int h, uint32_t fg) {
     if (level < 0) gfx_line(s, cx - DP(14), base - DP(20), cx + DP(14), base + DP(2), DP(3), fg);
 }
 
+/* Rasmli ikonka: kerakli o'lchamga keltirilgan va burchaklari yumaloqlangan nusxa (kesh). */
+static const uint32_t *icon_image(const app_t *a, int size) {
+    static struct { const uint32_t *src; int size; uint32_t *px; } cache[24];
+    static int next;
+    for (int i = 0; i < 24; i++)
+        if (cache[i].src == a->icon_px && cache[i].size == size && cache[i].px) return cache[i].px;
+    uint32_t *px = image_scale(a->icon_px, a->icon_w, a->icon_h, size, size);
+    if (!px) return NULL;
+    float rad = size * 0.28f, half = size * 0.5f;
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++) {
+            /* yumaloq to'rtburchak masofasi (anti-aliasing bilan) */
+            float dx = fabsf(x + 0.5f - half) - (half - rad), dy = fabsf(y + 0.5f - half) - (half - rad);
+            float ox = dx > 0 ? dx : 0, oy = dy > 0 ? dy : 0;
+            float d = sqrtf(ox * ox + oy * oy) - rad;
+            float cov = d < -0.5f ? 1.f : d > 0.5f ? 0.f : 0.5f - d;
+            uint32_t c = px[y * size + x];
+            uint32_t al = (uint32_t)((c >> 24) * cov + 0.5f);
+            px[y * size + x] = (c & 0xFFFFFFu) | al << 24;
+        }
+    int k = next++ % 24;
+    free(cache[k].px); /* eski o'lcham (ko'rsatkich faqat chizish paytida ishlatiladi) */
+    cache[k].src = a->icon_px;
+    cache[k].size = size;
+    cache[k].px = px;
+    return px;
+}
+
 void ui_app_icon(surface_t *s, const app_t *a, rect_t r) {
     gfx_shadow(s, rect_make(r.x, r.y + DP(6), r.w, r.h), r.w / 4, DP(18), RGBA(0, 0, 0, 70));
+    if (a->icon_px && a->icon_w > 0 && r.w > 0 && r.w <= 1024) {
+        const uint32_t *px = icon_image(a, r.w);
+        if (px) {
+            gfx_blit(s, r.x, r.y, r.w, r.w, px, r.w);
+            return;
+        }
+    }
     gfx_rrect_vgradient(s, r, r.w * 28 / 100, a->c1, a->c2);
     if (a->icon) a->icon(s, r);
     else if (a->icon_text && *a->icon_text)

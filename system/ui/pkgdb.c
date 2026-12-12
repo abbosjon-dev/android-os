@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 
 #include "../pkg/pkgfmt.h"
+#include "image.h"
 #include "prefs.h"
 
 static int read_small(const char *path, char *buf, size_t len) {
@@ -17,6 +18,51 @@ static int read_small(const char *path, char *buf, size_t len) {
     fclose(f);
     buf[n] = 0;
     return (int)n;
+}
+
+/* Paket ikonkalari (res/icon.png) — har yuklashda qayta dekodlamaslik uchun kesh.
+ * Ikonka o'zgarganda (yangilanish) eskisi bo'shatilmaydi: boshqa ro'yxat nusxalari unga
+ * ko'rsatkich saqlagan bo'lishi mumkin (yangilanishlar kam, hajmi kichik). */
+#define ICON_MAX 256
+static struct { char id[64]; long long mt; uint32_t *px; int w, h; } icons[PKGDB_MAX * 2];
+
+static void load_icon(const char *root, const char *id, pkg_app_t *p) {
+    char path[700];
+    snprintf(path, sizeof(path), "%s/%s/res/icon.png", root, id);
+    struct stat st;
+    if (stat(path, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size > (1 << 20)) return;
+    long long mt = (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+    int slot = -1, n = (int)(sizeof(icons) / sizeof(icons[0]));
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(icons[i].id, id)) {
+            if (icons[i].mt == mt) {
+                p->app.icon_px = icons[i].px;
+                p->app.icon_w = icons[i].w;
+                p->app.icon_h = icons[i].h;
+                return;
+            }
+            slot = i;
+            break;
+        }
+        if (slot < 0 && !icons[i].id[0]) slot = i;
+    }
+    if (slot < 0) return;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    unsigned char *data = malloc((size_t)st.st_size + 1);
+    size_t len = data ? fread(data, 1, (size_t)st.st_size, f) : 0;
+    fclose(f);
+    int w = 0, h = 0, ow, oh;
+    uint32_t *px = len ? image_decode(data, len, ICON_MAX, ICON_MAX * ICON_MAX, &w, &h, &ow, &oh) : NULL;
+    free(data);
+    snprintf(icons[slot].id, sizeof(icons[slot].id), "%s", id);
+    icons[slot].mt = mt;
+    icons[slot].px = px;
+    icons[slot].w = w;
+    icons[slot].h = h;
+    p->app.icon_px = px;
+    p->app.icon_w = w;
+    p->app.icon_h = h;
 }
 
 static int load_one(const char *root, const char *id, pkg_app_t *p) {
@@ -40,6 +86,7 @@ static int load_one(const char *root, const char *id, pkg_app_t *p) {
     p->app.perms = m.perms & 1u; /* paketlar faqat "internet" so'rashi mumkin */
     p->app.c1 = m.c1;
     p->app.c2 = m.c2;
+    load_icon(root, id, p);
     return 0;
 }
 

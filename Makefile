@@ -124,7 +124,7 @@ $(OUT)/initramfs.cpio.gz: $(TARGETS) scripts/mkrootfs.sh $(wildcard assets/fonts
 	NUR_ARCH=$(ARCH) NURPKG=$(NURPKG) DEV_KEY=$(KEY) REPO_KEY=$(REPO_KEY) REPO_CA=$(REPO_CA) scripts/mkrootfs.sh
 
 # --- SDK: boshqa ilovalar shu bilan yoziladi (sdk/README.md) ---
-SDK_HDRS := $(addprefix system/ui/,ui.h gfx.h font.h input.h net.h prefs.h notify.h keyboard.h sandbox.h runtime.h sysinfo.h textedit.h)
+SDK_HDRS := $(addprefix system/ui/,ui.h gfx.h font.h input.h net.h prefs.h notify.h keyboard.h sandbox.h runtime.h sysinfo.h textedit.h image.h res.h)
 sdk: $(LIBNUR) $(MBEDTLS_TA)
 	@mkdir -p $(OUT)/sdk/include/nur $(OUT)/sdk/lib
 	cp $(SDK_HDRS) $(OUT)/sdk/include/nur/
@@ -148,9 +148,11 @@ $(KEY) $(REPO_KEY): | $(NURPKG)
 	@mkdir -p $(dir $@)
 	$(NURPKG) keygen $@
 
-$(REPO)/%.nurpkg: $(OUT)/apps/% sdk/examples/%/manifest $(KEY) $(NURPKG)
+# Resurslar (ixtiyoriy): sdk/examples/<nom>/res/ — paket ichiga (res.h)
+.SECONDEXPANSION:
+$(REPO)/%.nurpkg: $(OUT)/apps/% sdk/examples/%/manifest $(KEY) $(NURPKG) $$(shell find sdk/examples/$$*/res -type f 2>/dev/null)
 	@mkdir -p $(dir $@)
-	$(NURPKG) build sdk/examples/$*/manifest $< $(KEY) $@ $(ARCH)
+	$(NURPKG) build sdk/examples/$*/manifest $< $(KEY) $@ $(ARCH) $(wildcard sdk/examples/$*/res)
 
 repo: $(addprefix $(REPO)/,$(addsuffix .nurpkg,$(EXAMPLES))) $(REPO_KEY)
 	$(NURPKG) index $(REPO) $(REPO_KEY)

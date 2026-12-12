@@ -227,7 +227,13 @@ static int remote_start(const app_t *a, remote_t *r) {
         dup2(m2, IPC_SHM_FD);
         /* Cheklovlar: alohida uid, shaxsiy papka, ruxsatlar, seccomp (sandbox.c) */
         if (sandbox_enter(a->id, app_uid(a), effective_perms(a)) < 0) _exit(126);
-        if (a->exec) execl(a->exec, a->id, (char *)NULL);
+        if (a->exec) { /* paketdagi resurslar: <exec papkasi>/res (res.h) */
+            char rd[400];
+            const char *sl = strrchr(a->exec, '/');
+            snprintf(rd, sizeof(rd), "%.*s/res", sl ? (int)(sl - a->exec) : 0, a->exec);
+            setenv("NUR_APP_RES", rd, 1);
+            execl(a->exec, a->id, (char *)NULL);
+        }
         else execl(APPHOST, a->id, a->id, (char *)NULL);
         _exit(127);
     }

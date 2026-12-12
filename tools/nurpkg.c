@@ -1,7 +1,7 @@
 /* Nur OS — ilova paketlarini yasash vositasi (kompyuterda ishlaydi).
  *
  *   nurpkg keygen <kalit.pem>                                  — muallif kaliti (ECDSA P-256)
- *   nurpkg build <manifest> <ilova> <kalit.pem> <chiqish.nurpkg> [arch]
+ *   nurpkg build <manifest> <ilova> <kalit.pem> <chiqish.nurpkg> [arch] [res_papka]
  *   nurpkg info <fayl.nurpkg>
  *   nurpkg index <papka> [ombor_kaliti.pem] [kun]              — do'kon uchun index.txt (+ index.txt.sig)
  *   nurpkg fingerprint <kalit.pem | fayl.nurpkg>               — to'liq barmoq izi (ishonchli ro'yxat uchun)
@@ -90,21 +90,29 @@ int main(int argc, char **argv) {
         printf("Kalit yaratildi: %s (uni maxfiy saqlang)\n", argv[2]);
         return 0;
     }
-    if ((argc == 6 || argc == 7) && !strcmp(argv[1], "build")) {
+    if (argc >= 6 && argc <= 8 && !strcmp(argv[1], "build")) {
         size_t ml, al;
         char *man = slurp(argv[2], &ml), *app = slurp(argv[3], &al);
         if (!man || !app) return 1;
-        if (argc == 7) { /* arxitekturani manifestga qo'shamiz */
+        if (argc >= 7 && argv[6][0]) { /* arxitekturani manifestga qo'shamiz */
             char *m2 = malloc(ml + 64);
             ml = (size_t)sprintf(m2, "%s%sarch=%s\n", man, (ml && man[ml - 1] != '\n') ? "\n" : "", argv[6]);
             free(man);
             man = m2;
         }
-        if (pkg_write(argv[5], man, ml, (unsigned char *)app, al, argv[4], err, sizeof(err)) < 0) {
+        unsigned char *res = NULL;
+        size_t rl = 0;
+        if (argc == 8 && pkg_res_build(argv[7], &res, &rl, err, sizeof(err)) < 0) {
             fprintf(stderr, "nurpkg: %s\n", err);
             return 1;
         }
-        printf("Paket tayyor: %s\n", argv[5]);
+        if (pkg_write(argv[5], man, ml, (unsigned char *)app, al, res, rl, argv[4], err, sizeof(err)) < 0) {
+            fprintf(stderr, "nurpkg: %s\n", err);
+            return 1;
+        }
+        if (rl) printf("Paket tayyor: %s (resurslar: %d ta fayl, %zu bayt)\n", argv[5], (int)(res[4] | res[5] << 8), rl);
+        else printf("Paket tayyor: %s\n", argv[5]);
+        free(res);
         return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "info")) {
@@ -118,6 +126,12 @@ int main(int argc, char **argv) {
         char fp[40];
         pkg_fingerprint(p.pub, p.pub_len, fp, sizeof(fp));
         printf("%.*s-- ilova: %zu bayt, imzo to'g'ri, kalit: %s\n", (int)p.manifest_len, p.manifest, p.app_len, fp);
+        size_t off = 0, dl;
+        const char *nm;
+        int nl;
+        const unsigned char *data;
+        while (p.res_len && pkg_res_next(p.res, p.res_len, &off, &nm, &nl, &data, &dl) == 1)
+            printf("   res/%.*s  %zu bayt\n", nl, nm, dl);
         pkg_free(&p);
         return 0;
     }
@@ -141,7 +155,7 @@ int main(int argc, char **argv) {
     fprintf(stderr,
             "foydalanish:\n"
             "  nurpkg keygen <kalit.pem>\n"
-            "  nurpkg build <manifest> <ilova> <kalit.pem> <chiqish.nurpkg> [arch]\n"
+            "  nurpkg build <manifest> <ilova> <kalit.pem> <chiqish.nurpkg> [arch] [res_papka]\n"
             "  nurpkg info <fayl.nurpkg>\n"
             "  nurpkg index <papka> [ombor_kaliti.pem] [kun]\n"
             "  nurpkg fingerprint <kalit.pem | fayl.nurpkg>\n");

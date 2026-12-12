@@ -82,6 +82,8 @@ typedef struct app {
     const char *exec;                      /* bajariladigan fayl (/data/pkg/<id>/app) */
     const char *version;
     int uid;                               /* 0 — ichki ilova (uid = 10000 + tartib raqami) */
+    const uint32_t *icon_px;               /* paketdagi res/icon.png (icon_w × icon_h), NULL — yo'q */
+    int icon_w, icon_h;
 } app_t;
 
 void ui_app_icon(surface_t *s, const app_t *a, rect_t r);

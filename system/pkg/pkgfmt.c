@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <dirent.h>
 #include <sys/stat.h>
 
 #include <mbedtls/ctr_drbg.h>
@@ -144,11 +145,13 @@ int pkg_read(const char *path, pkgfile_t *p, char *err, int err_len) {
     }
     fclose(f);
     p->data[p->len] = 0;
-    if (memcmp(p->data, PKG_MAGIC, 8) != 0) { pkg_free(p); return ERR("bu Nur OS paketi emas"); }
+    int v2 = memcmp(p->data, PKG_MAGIC2, 8) == 0;
+    if (!v2 && memcmp(p->data, PKG_MAGIC, 8) != 0) { pkg_free(p); return ERR("bu Nur OS paketi emas"); }
+    int nparts = v2 ? 5 : 4;
     size_t off = 8;
-    const unsigned char *parts[4];
-    size_t lens[4];
-    for (int i = 0; i < 4; i++) {
+    const unsigned char *parts[5];
+    size_t lens[5];
+    for (int i = 0; i < nparts; i++) {
         if (off + 4 > p->len) { pkg_free(p); return ERR("paket buzilgan (qisqa)"); }
         size_t n = rd32(p->data + off);
         off += 4;
@@ -156,17 +159,22 @@ int pkg_read(const char *path, pkgfile_t *p, char *err, int err_len) {
         parts[i] = p->data + off;
         lens[i] = n;
         off += n;
-        if (i == 1) p->signed_len = off;
+        if (i == nparts - 3) p->signed_len = off;
     }
     if (off != p->len) { pkg_free(p); return ERR("paket buzilgan (ortiqcha ma'lumot)"); }
-    p->manifest = (const char *)parts[0];
-    p->manifest_len = lens[0];
-    p->app = parts[1];
-    p->app_len = lens[1];
-    p->sig = parts[2];
-    p->sig_len = lens[2];
-    p->pub = parts[3];
-    p->pub_len = lens[3];
+    int k = 0;
+    p->manifest = (const char *)parts[k];
+    p->manifest_len = lens[k++];
+    p->app = parts[k];
+    p->app_len = lens[k++];
+    p->res = NULL;
+    p->res_len = 0;
+    if (v2) { p->res = parts[k]; p->res_len = lens[k++]; }
+    p->sig = parts[k];
+    p->sig_len = lens[k++];
+    p->pub = parts[k];
+    p->pub_len = lens[k];
+    if (p->res_len && pkg_res_check(p->res, p->res_len, err, err_len) < 0) { pkg_free(p); return -1; }
     if (!p->app_len) { pkg_free(p); return ERR("paketda ilova fayli yo'q"); }
     return 0;
 }
@@ -348,7 +356,8 @@ int pkg_keygen(const char *key_pem, char *err, int err_len) {
 }
 
 int pkg_write(const char *path, const char *manifest, size_t manifest_len, const unsigned char *app, size_t app_len,
-              const char *key_pem, char *err, int err_len) {
+              const unsigned char *res, size_t res_len, const char *key_pem, char *err, int err_len) {
+    if (res_len && pkg_res_check(res, res_len, err, err_len) < 0) return -1;
     manifest_t m;
     if (manifest_parse(manifest, manifest_len, &m, err, err_len) < 0) return -1;
     rng_t r;
@@ -361,15 +370,19 @@ int pkg_write(const char *path, const char *manifest, size_t manifest_len, const
         rng_free(&r);
         return ERR("kalitni o'qib bo'lmadi: %s", key_pem);
     }
-    size_t body_len = 8 + 4 + manifest_len + 4 + app_len;
+    size_t body_len = 8 + 4 + manifest_len + 4 + app_len + (res_len ? 4 + res_len : 0);
     unsigned char *buf = malloc(body_len + 4 + MBEDTLS_PK_SIGNATURE_MAX_SIZE + 4 + 256);
     if (!buf) { mbedtls_pk_free(&pk); rng_free(&r); return ERR("xotira yetmadi"); }
     size_t off = 0;
-    memcpy(buf, PKG_MAGIC, 8); off += 8;
+    memcpy(buf, res_len ? PKG_MAGIC2 : PKG_MAGIC, 8); off += 8;
     wr32(buf + off, (uint32_t)manifest_len); off += 4;
     memcpy(buf + off, manifest, manifest_len); off += manifest_len;
     wr32(buf + off, (uint32_t)app_len); off += 4;
     memcpy(buf + off, app, app_len); off += app_len;
+    if (res_len) {
+        wr32(buf + off, (uint32_t)res_len); off += 4;
+        memcpy(buf + off, res, res_len); off += res_len;
+    }
 
     unsigned char hash[32], sig[MBEDTLS_PK_SIGNATURE_MAX_SIZE], der[256];
     size_t sig_len = 0;
@@ -442,5 +455,149 @@ int pkg_pubkey_fingerprint(const char *key_pem, char out[65], char *err, int err
     rng_free(&r);
     if (n <= 0) return ERR("kalitni o'qib bo'lmadi: %s", key_pem);
     pkg_fingerprint_full(der + sizeof(der) - (size_t)n, (size_t)n, out);
+    return 0;
+}
+
+/* ---------- Resurslar ---------- */
+static unsigned rd16(const unsigned char *p) { return p[0] | (unsigned)p[1] << 8; }
+
+int pkg_res_name_ok(const char *name, int len) {
+    if (len <= 0 || len > PKG_RES_NAME_MAX || name[0] == '/' || name[len - 1] == '/') return 0;
+    for (int i = 0; i < len; i++) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/'))
+            return 0;
+        if (c == '/' && name[i + 1] == '/') return 0;
+        /* har bir bo'lak "." yoki ".." bo'lmasin va nuqta bilan boshlanmasin */
+        if ((i == 0 || name[i - 1] == '/') && c == '.') return 0;
+    }
+    return 1;
+}
+
+int pkg_res_next(const unsigned char *res, size_t len, size_t *off, const char **name, int *name_len,
+                 const unsigned char **data, size_t *data_len) {
+    if (*off == 0) {
+        if (len < 8 || memcmp(res, "NRES", 4) != 0) return -1;
+        *off = 8;
+    }
+    if (*off == len) return 0;
+    if (len - *off < 2) return -1;
+    unsigned nl = rd16(res + *off);
+    *off += 2;
+    if (nl == 0 || nl > len - *off) return -1;
+    *name = (const char *)res + *off;
+    *name_len = (int)nl;
+    *off += nl;
+    if (len - *off < 4) return -1;
+    size_t dl = rd32(res + *off);
+    *off += 4;
+    if (dl > len - *off) return -1;
+    *data = res + *off;
+    *data_len = dl;
+    *off += dl;
+    return 1;
+}
+
+int pkg_res_check(const unsigned char *res, size_t len, char *err, int err_len) {
+    if (len > PKG_RES_MAX_SIZE + 65536) return ERR("resurslar juda katta");
+    if (len < 8 || memcmp(res, "NRES", 4) != 0) return ERR("resurslar arxivi buzilgan");
+    size_t count = rd32(res + 4), off = 0, total = 0;
+    if (count > PKG_RES_MAX_FILES) return ERR("resurs fayllari juda ko'p");
+    const char *name;
+    int nl, n = 0;
+    const unsigned char *data;
+    size_t dl;
+    int r;
+    while ((r = pkg_res_next(res, len, &off, &name, &nl, &data, &dl)) == 1) {
+        if (!pkg_res_name_ok(name, nl)) return ERR("resurs nomi noto'g'ri: %.*s", nl > 40 ? 40 : nl, name);
+        total += dl;
+        if (++n > PKG_RES_MAX_FILES || total > PKG_RES_MAX_SIZE) return ERR("resurslar juda katta");
+        /* bir xil nom ikki marta bo'lmasin (fayl va shu nomdagi papka ham) */
+        size_t o2 = 0;
+        const char *n2;
+        int l2;
+        const unsigned char *d2;
+        size_t s2;
+        for (int j = 0; j < n - 1 && pkg_res_next(res, len, &o2, &n2, &l2, &d2, &s2) == 1; j++) {
+            int m = l2 < nl ? l2 : nl;
+            if (!memcmp(n2, name, (size_t)m) &&
+                (l2 == nl || (l2 > nl && n2[nl] == '/') || (nl > l2 && name[l2] == '/')))
+                return ERR("resurs nomi takrorlangan: %.*s", nl > 40 ? 40 : nl, name);
+        }
+    }
+    if (r < 0) return ERR("resurslar arxivi buzilgan");
+    if ((size_t)n != count) return ERR("resurslar soni mos emas");
+    return n;
+}
+
+typedef struct { unsigned char *buf; size_t len, cap; int count; } rbuf_t;
+
+static int rb_put(rbuf_t *b, const void *p, size_t n) {
+    if (b->len + n > b->cap) {
+        size_t c = (b->cap + n) * 2;
+        unsigned char *nb = realloc(b->buf, c);
+        if (!nb) return -1;
+        b->buf = nb;
+        b->cap = c;
+    }
+    memcpy(b->buf + b->len, p, n);
+    b->len += n;
+    return 0;
+}
+
+static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+static int res_walk(const char *root, const char *rel, rbuf_t *b, char *err, int err_len) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s%s%s", root, rel[0] ? "/" : "", rel);
+    DIR *d = opendir(path);
+    if (!d) return ERR("%s: %s", path, strerror(errno));
+    char *names[PKG_RES_MAX_FILES];
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && n < PKG_RES_MAX_FILES)
+        if (e->d_name[0] != '.') names[n++] = strdup(e->d_name);
+    closedir(d);
+    qsort(names, (size_t)n, sizeof(names[0]), cmp_str); /* barqaror tartib — takrorlanuvchan paket */
+    int rc = 0;
+    for (int i = 0; i < n && rc == 0; i++) {
+        char r2[256], full[1300];
+        snprintf(r2, sizeof(r2), "%s%s%s", rel, rel[0] ? "/" : "", names[i]);
+        snprintf(full, sizeof(full), "%s/%s", root, r2);
+        struct stat st;
+        if (stat(full, &st) < 0) { rc = ERR("%s: %s", full, strerror(errno)); break; }
+        if (S_ISDIR(st.st_mode)) { rc = res_walk(root, r2, b, err, err_len); continue; }
+        if (!S_ISREG(st.st_mode)) continue;
+        int nl = (int)strlen(r2);
+        if (!pkg_res_name_ok(r2, nl)) { rc = ERR("resurs nomi mos emas (kichik harflar, raqamlar, _-.): %s", r2); break; }
+        if (st.st_size > (off_t)PKG_RES_MAX_SIZE) { rc = ERR("%s: juda katta", r2); break; }
+        FILE *f = fopen(full, "rb");
+        unsigned char *data = malloc((size_t)st.st_size + 1);
+        size_t got = f && data ? fread(data, 1, (size_t)st.st_size, f) : 0;
+        if (f) fclose(f);
+        if (!data || got != (size_t)st.st_size) { free(data); rc = ERR("%s: o'qib bo'lmadi", full); break; }
+        unsigned char h[6] = { (unsigned char)nl, (unsigned char)(nl >> 8) };
+        unsigned char l4[4];
+        wr32(l4, (uint32_t)got);
+        if (rb_put(b, h, 2) || rb_put(b, r2, (size_t)nl) || rb_put(b, l4, 4) || rb_put(b, data, got))
+            rc = ERR("xotira yetmadi");
+        free(data);
+        b->count++;
+    }
+    for (int i = 0; i < n; i++) free(names[i]);
+    return rc;
+}
+
+int pkg_res_build(const char *dir, unsigned char **out, size_t *len, char *err, int err_len) {
+    rbuf_t b = { 0 };
+    *out = NULL;
+    *len = 0;
+    if (rb_put(&b, "NRES\0\0\0\0", 8) < 0) return ERR("xotira yetmadi");
+    if (res_walk(dir, "", &b, err, err_len) < 0) { free(b.buf); return -1; }
+    if (b.count == 0) { free(b.buf); return 0; }
+    wr32(b.buf + 4, (uint32_t)b.count);
+    if (pkg_res_check(b.buf, b.len, err, err_len) < 0) { free(b.buf); return -1; }
+    *out = b.buf;
+    *len = b.len;
     return 0;
 }

@@ -5,7 +5,7 @@
  *   pkg list                    — o'rnatilgan ilovalar
  *   pkg info <fayl.nurpkg>      — paket haqida (o'rnatmasdan)
  *
- * O'rnatilgan ilovalar: /data/pkg/<id>/{manifest, app, cert.der, uid}.
+ * O'rnatilgan ilovalar: /data/pkg/<id>/{manifest, app, cert.der, uid, res/}.
  * Muallif kaliti /system/etc/pkg/trusted ro'yxatida bo'lishi kerak; bo'lmasa faqat
  * Sozlamalarda "Noma'lum mualliflar" yoqilgan bo'lsa o'rnatiladi (sec_unknown_sources).
  * Oxirgi chiqqan qator — foydalanuvchiga ko'rsatiladigan natija (shell bildirishnomasi).
@@ -70,6 +70,41 @@ static long read_file(const char *path, char *buf, size_t len) {
 static void fsync_dir(const char *path) {
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd >= 0) { fsync(fd); close(fd); }
+}
+
+/* Resurslarni <dir>/res/ ga yozish. Nomlar pkg_read'da tekshirilgan; baribir yangi fayl
+ * (O_EXCL, havolaga ergashmasdan) sifatida yaratiladi. */
+static int extract_res(const char *dir, const pkgfile_t *p) {
+    if (!p->res_len) return 0;
+    char base[700], path[900];
+    snprintf(base, sizeof(base), "%s/res", dir);
+    if (mkdir(base, 0755) < 0) return -1;
+    size_t off = 0, dl;
+    const char *name;
+    int nl, r;
+    const unsigned char *data;
+    while ((r = pkg_res_next(p->res, p->res_len, &off, &name, &nl, &data, &dl)) == 1) {
+        if (!pkg_res_name_ok(name, nl)) return -1;
+        int bl = snprintf(path, sizeof(path), "%s/%.*s", base, nl, name);
+        for (int i = (int)strlen(base) + 1; i < bl; i++) /* oraliq papkalar */
+            if (path[i] == '/') {
+                path[i] = 0;
+                if (mkdir(path, 0755) < 0 && errno != EEXIST) return -1;
+                path[i] = '/';
+            }
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+        if (fd < 0) return -1;
+        size_t o = 0;
+        while (o < dl) {
+            ssize_t n = write(fd, data + o, dl - o);
+            if (n <= 0) { close(fd); return -1; }
+            o += (size_t)n;
+        }
+        fchmod(fd, 0644);
+        if (fsync(fd) < 0) { close(fd); return -1; }
+        close(fd);
+    }
+    return r < 0 ? -1 : 0;
 }
 
 /* Yangi ilova uchun bo'sh uid (10100 dan boshlab). */
@@ -163,6 +198,7 @@ static int cmd_install(const char *file) {
     snprintf(path, sizeof(path), "%s/uid", tmp);
     int ul = snprintf(buf, sizeof(buf), "%d\n", uid);
     ok &= write_all(path, buf, (size_t)ul, 0644) == 0;
+    ok &= extract_res(tmp, &p) == 0;
     fsync_dir(tmp);
     if (!ok) { rm_rf(tmp); snprintf(err, sizeof(err), "fayllarni yozib bo'lmadi (disk to'lganmi?)"); goto fail_free; }
 

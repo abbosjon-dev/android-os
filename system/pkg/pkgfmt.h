@@ -3,8 +3,16 @@
  *   "NURPKG01"                       8 bayt, sehrli so'z
  *   u32 manifest_len, manifest       matn: "kalit=qiymat" qatorlari
  *   u32 app_len, app                 ilovaning bajariladigan fayli (statik ELF)
+ *   u32 res_len, res                 faqat "NURPKG02" da: resurslar arxivi (pastga qarang)
  *   u32 sig_len, sig                 ECDSA P-256 imzosi (DER) — yuqoridagi hamma baytlarning SHA-256'i ustidan
  *   u32 pub_len, pub                 muallifning ochiq kaliti (SubjectPublicKeyInfo, DER)
+ *
+ * Resurslar bo'lmasa "NURPKG01" (resurs bo'limisiz) yoziladi — eski paketlar ham o'qiladi.
+ *
+ * Resurslar arxivi: "NRES" + u32 soni + har biri uchun {u16 nom_uzunligi, nom, u32 hajm, baytlar}.
+ * Nom: kichik lotin harflari, raqamlar, '_', '-', '.', '/' (papka); ".." va bosh '/' taqiqlangan,
+ * 96 belgigacha. Ko'pi bilan 512 ta fayl, jami 16 MB. O'rnatilganda /data/pkg/<id>/res/<nom>.
+ * Maxsus nom: "icon.png" — bosh ekrandagi ikonka.
  *
  * Sonlar little-endian. Imzo paket butunligini va muallifni tasdiqlaydi: ilovani yangilashda
  * yangi versiya xuddi shu kalit bilan imzolangan bo'lishi shart (Android'dagi kabi).
@@ -26,6 +34,10 @@
 #include <stdint.h>
 
 #define PKG_MAGIC "NURPKG01"
+#define PKG_MAGIC2 "NURPKG02"
+#define PKG_RES_MAX_FILES 512
+#define PKG_RES_MAX_SIZE (16u << 20)
+#define PKG_RES_NAME_MAX 96
 #define PKG_MAX_SIZE (64u << 20)
 
 typedef struct {
@@ -45,8 +57,8 @@ typedef struct {
     size_t len;
     const char *manifest;
     size_t manifest_len;
-    const unsigned char *app, *sig, *pub;
-    size_t app_len, sig_len, pub_len;
+    const unsigned char *app, *sig, *pub, *res;
+    size_t app_len, sig_len, pub_len, res_len;   /* res_len 0 — resurslar yo'q */
     size_t signed_len;    /* imzolangan qism uzunligi */
 } pkgfile_t;
 
@@ -90,9 +102,20 @@ int pkg_index_sign(const char *index_path, const char *key_pem, char *err, int e
 /* Faylning SHA-256 xeshi (hex). 0 — muvaffaqiyat. */
 int pkg_file_sha256(const char *path, char out[65]);
 
-/* Paket yasash (kompyuterda, nurpkg vositasi): key_pem — maxfiy kalit fayli. */
+/* Paket yasash (kompyuterda, nurpkg vositasi): key_pem — maxfiy kalit fayli. res — resurslar arxivi
+ * (pkg_res_build natijasi) yoki NULL. */
 int pkg_write(const char *path, const char *manifest, size_t manifest_len, const unsigned char *app, size_t app_len,
-              const char *key_pem, char *err, int err_len);
+              const unsigned char *res, size_t res_len, const char *key_pem, char *err, int err_len);
+
+/* Resurs nomi qoidaga mosmi (yuqoriga qarang). */
+int pkg_res_name_ok(const char *name, int len);
+/* Arxivni tekshiradi: tuzilishi, nomlar, chegaralar. Fayllar soni yoki -1. */
+int pkg_res_check(const unsigned char *res, size_t len, char *err, int err_len);
+/* Arxiv bo'ylab yurish: *off = 0 dan boshlang. 1 — keyingi fayl, 0 — tugadi, -1 — buzilgan. */
+int pkg_res_next(const unsigned char *res, size_t len, size_t *off, const char **name, int *name_len,
+                 const unsigned char **data, size_t *data_len);
+/* Kompyuterda: papkadagi fayllardan arxiv (malloc). 0 — muvaffaqiyat (bo'sh papka — *len = 0). */
+int pkg_res_build(const char *dir, unsigned char **out, size_t *len, char *err, int err_len);
 /* Maxfiy kalit faylidan ochiq kalit barmoq izi. */
 int pkg_pubkey_fingerprint(const char *key_pem, char out[65], char *err, int err_len);
 /* Yangi ECDSA P-256 kalit juftligi (PEM). */

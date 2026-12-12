@@ -2,6 +2,7 @@
  *
  * O'zbekiston Markaziy bankining rasmiy kurslarini (cbu.uz, HTTPS) ko'rsatadi.
  * Tizimga kiritilmagan: alohida .nurpkg paket sifatida Do'kon orqali o'rnatiladi.
+ * Bayroqlar va ikonka paket resurslaridan (res/, res.h) olinadi.
  *
  *   make repo          — paketni yasash (out/repo/<arch>/valyuta.nurpkg)
  */
@@ -12,6 +13,8 @@
 
 #include "net.h"
 #include <net/if.h>
+#include "image.h"
+#include "res.h"
 #include "runtime.h"
 
 #define URL "https://cbu.uz/uz/arkhiv-kursov-valyut/json/"
@@ -20,6 +23,44 @@ static const char *wanted[] = { "USD", "EUR", "RUB", "GBP", "CNY", "KZT", "TRY",
 #define NWANTED ((int)(sizeof(wanted) / sizeof(wanted[0])))
 
 typedef struct { char code[8], name[64], rate[24], diff[16]; } rate_t;
+
+/* Bayroq rasmlari (res/flags/<kod>.png), wanted[] bilan parallel */
+typedef struct { uint32_t *px; int w, h, tried; } flag_t;
+static flag_t flags[NWANTED];
+
+static const flag_t *flag_for(const char *code) {
+    for (int i = 0; i < NWANTED; i++)
+        if (!strcmp(wanted[i], code)) {
+            flag_t *f = &flags[i];
+            if (!f->tried) {
+                char name[32], lc[8];
+                int k = 0;
+                for (; code[k] && k < 7; k++) lc[k] = (char)(code[k] | 0x20);
+                lc[k] = 0;
+                snprintf(name, sizeof(name), "flags/%s.png", lc);
+                f->px = res_image(name, 0, &f->w, &f->h);
+                f->tried = 1;
+            }
+            return f->px ? f : NULL;
+        }
+    return NULL;
+}
+
+/* Rasmni o'lchamga keltirib chizish (kesh: bir xil o'lcham qayta masshtablanmaydi) */
+static void draw_flag(surface_t *s, const flag_t *f, rect_t r) {
+    static uint32_t *cache[NWANTED];
+    static int cw[NWANTED], ch[NWANTED];
+    int i = (int)(f - flags);
+    if (!cache[i] || cw[i] != r.w || ch[i] != r.h) {
+        free(cache[i]);
+        cache[i] = image_scale(f->px, f->w, f->h, r.w, r.h);
+        cw[i] = r.w;
+        ch[i] = r.h;
+    }
+    if (!cache[i]) return;
+    gfx_blit(s, r.x, r.y, r.w, r.h, cache[i], r.w);
+    gfx_stroke_rrect(s, r, DP(6), 1, RGBA(0, 0, 0, 40));
+}
 
 static rate_t rates[NWANTED];
 static int nrates;
@@ -126,9 +167,16 @@ static void draw(surface_t *s, rect_t c) {
     for (int i = 0; i < nrates; i++) {
         rect_t r = rect_make(x, y + i * ROW, w, ROW);
         rate_t *q = &rates[i];
-        rect_t badge = rect_make(r.x + DP(24), r.y + DP(24), DP(88), DP(64));
-        gfx_fill_rrect(s, badge, DP(18), RGBA(52, 195, 143, 40));
-        text_draw_in(s, FONT_SEMIBOLD, DP(25), badge, ALIGN_CENTER, RGB(15, 138, 100), q->code);
+        const flag_t *fl = flag_for(q->code);
+        if (fl) { /* bayroq va kod */
+            draw_flag(s, fl, rect_make(r.x + DP(28), r.y + DP(16), DP(78), DP(52)));
+            text_draw_in(s, FONT_SEMIBOLD, DP(20), rect_make(r.x + DP(28), r.y + DP(72), DP(78), DP(28)), ALIGN_CENTER,
+                         theme.text2, q->code);
+        } else {
+            rect_t badge = rect_make(r.x + DP(24), r.y + DP(24), DP(88), DP(64));
+            gfx_fill_rrect(s, badge, DP(18), RGBA(52, 195, 143, 40));
+            text_draw_in(s, FONT_SEMIBOLD, DP(25), badge, ALIGN_CENTER, RGB(15, 138, 100), q->code);
+        }
         text_draw(s, FONT_MEDIUM, DP(26), r.x + DP(132), r.y + DP(20), theme.text, q->name);
         double d = atof(q->diff);
         snprintf(buf, sizeof(buf), "%s %s", d > 0 ? "▲" : (d < 0 ? "▼" : "•"), q->diff[0] == '-' ? q->diff + 1 : q->diff);
