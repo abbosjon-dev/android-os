@@ -200,6 +200,7 @@ static void draw_empty(surface_t *s, rect_t a) {
 }
 
 static void draw_grid(surface_t *s, rect_t c) {
+    gfx_fill_rect(s, c, theme.bg);
     rect_t a = ui_header(s, c, "Galereya");
     char buf[64];
     snprintf(buf, sizeof(buf), npics == 1 ? "1 ta rasm" : "%d ta rasm", npics);

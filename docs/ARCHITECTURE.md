@@ -154,6 +154,14 @@ qo'shimcha guruh sifatida `media` ni beradi va `umask(007)` o'rnatadi; boshqalar
 ko'ra olmaydi. Yo'l `NUR_MEDIA` orqali beriladi (`media_dir()`). Brauzer yuklab olgan fayllarni
 `Yuklanmalar` ga yozadi (`O_EXCL`, band bo'lsa "nom (2).ext").
 
+**Galereya** (`apps/gallery.c`) `/data/media` ichidagi barcha rasmlarni (5 darajagacha, yashirin
+papkalarsiz) sana bo'yicha yig'adi. Kichik nusxalar (`cell × cell`, markazdan kvadrat qirqib)
+`tick()` da kadriga ~30 ms dan oshmay tayyorlanadi; ekrandan 12 qatordan uzoqdagilari xotiradan
+chiqariladi. Ko'ruvchi uchta slot (joriy, oldingi, keyingi; 2048 px gacha) ushlaydi, qo'shnilar
+oldindan yuklanadi. Chizish o'zimizning namunalovchi bilan: faqat ko'rinadigan qism hisoblanadi
+(harakat paytida eng yaqin piksel, to'xtaganda bilinear), shuning uchun 8× kattalashtirish ham
+qo'shimcha xotira talab qilmaydi.
+
 ### Ruxsat so'rash
 
 `Internet` ruxsatini so'raydigan ilova birinchi marta ochilganda shell dialog ko'rsatadi
@@ -213,6 +221,20 @@ kontrast saqlanadigan qilib moslashtiriladi (matn rangi eng yaqin fonga nisbatan
 Blok modeli: `padding`, `border` (tomonlar alohida, `border-radius`), `max-width` + `margin: auto`
 (markazlash); fon yoki chegara bo'lsa blok `HB_RECT` qutisi sifatida chiziladi. `html_zoom` — pinch zoom koeffitsienti
 (0.5–3×), qayta joylashtirish 80 ms dan tez-tez bajarilmaydi.
+
+**Selektorlar**. Har bir qism (`comp_t`): teg, `#id`, `.class`, atributlar (`asel_t`: `=`, `~=`,
+`|=`, `^=`, `$=`, `*=`, `i` bayrog'i) va psevdo-klasslar (`pseudo_t`). Kombinatorlar: avlod, `>`,
+`+`, `~`. Selektor tekshiruvi `css_elem_t` bilan ishlaydi: teg/id/sinfdan tashqari atributlar
+(`"nom\x1fqiymat\x1e…"`), qo'shnilar orasidagi o'rni (`idx/cnt`, `tidx/tcnt` — `*-of-type` uchun),
+holat bayroqlari (`CSS_ST_CHECKED`, `FOCUS`, `DISABLED`, `EMPTY`, `ROOT`, `LINK`) va oldingi
+qo'shnini beruvchi `prev()` chaqiruvi. Jadval qaysi ma'lumotlar kerakligini biladi (`css_need`):
+hech bir qoida psevdo-klass ishlatmasa, joylashtirish ularni hisoblamaydi. Joylashtirishda
+qo'shnilar `sib_build()` bilan ops ketma-ketligidan bir marta hisoblanadi (avtomatik yopish
+qoidalari DOM bilan bir xil); DOM'da (`querySelector`, `matches`) — tugunlardan. Atributlar tahlilda
+`hop_t.xa` ga yoziladi va `dom_build` ularni `attrs` ga o'tkazadi (`getAttribute` asl qiymatni
+qaytaradi, `a.href` esa to'liq manzilni). `:focus` va `:checked` o'zgarganda, agar jadval holatdan
+foydalansa, uslub keshi tozalanadi (`html_restyle`). `:hover`, `:visited`, `:active` hech qachon mos
+kelmaydi (sensorli ekran, tarix maxfiyligi); `::before` kabi psevdo-elementlar qo'llanmaydi.
 
 Varaqlar (`browser.c`): har varaqda o'z hujjati, tarixi va manzili; faqat faol varaq xotirada
 joylashtirilgan holda turadi, boshqalari "muzlatiladi" va qaytilganda tiklanadi.
@@ -326,6 +348,26 @@ animatsiya qilinadi — joylashuv qayta hisoblanmaydi. Shaffoflik `xf_t.al` orqa
 ko'paytiriladi va rang, chegara, matn va rasmlarga qo'llanadi. Animatsiya ketayotganda `tick()`
 qayta chizishni so'raydi; tizimda animatsiyalar o'chirilgan bo'lsa yakuniy qiymatlar ko'rsatiladi.
 Hodisalar chizish paytida navbatga qo'yilib, `tick()` da yuboriladi.
+
+**`<canvas>`** (`canvas.c`). Har bir `<canvas>` `himg_t` sifatida saqlanadi (`canvas = 1`), piksellar
+`cw·k × ch·k` o'lchamda (`k` — ekran zichligi, tomoni 4096 gacha): CSS piksel o'lchami saqlanadi,
+lekin chizish ekran aniqligida. Yo'llar qurilma koordinatalarida (joriy matritsa qo'llangan holda)
+saqlanadi; to'ldirish — skanlash chiziqlari (har piksel qatoriga 5 ta qator, `nonzero` va
+`evenodd`, anti-aliasing), chiziq — har kesma to'rtburchak + birikmalar (`miter`/`round`/`bevel`) va
+uchlar (`butt`/`round`/`square`), hammasi `nonzero` bilan to'ldiriladi. Bo'yoq: rang, chiziqli va
+radial gradient (teskari matritsa bilan). Kompozitsiya: `source-over`, `destination-out`, `copy`,
+`destination-over`, `lighter`; kesish (`clip`) — baytli niqob, `save()` bilan nusxalanadi. Matn
+shrift niqobi orqali (`blit_affine` — burilgan matn ham). `drawImage` (rasm yoki boshqa canvas)
+bilinear. `getImageData`/`putImageData` CSS piksel to'rida. JS tomonida (`D.cv(node, op, …)`)
+`CanvasRenderingContext2D`, `Path2D` (buyruqlarni yozib, qayta ijro etadi), `CanvasGradient`,
+`ImageData`. Brauzer canvasni `gen` hisoblagichi o'zgarganda qayta chizadi.
+
+**Sensorli hodisalar**. Barmoq bosilganda element `pointerdown` → `touchstart` → `mousedown`
+oladi, harakatda `pointermove`/`touchmove`/`mousemove`, qo'yib yuborilganda `pointerup`/`touchend`/
+`mouseup` (keyin `click`). Hodisada `clientX/Y`, `pageX/Y`, `offsetX/Y`, `touches`,
+`changedTouches`, `pointerType = 'touch'`. Bosilgan element (`ptr_target`) harakat oxirigacha
+saqlanadi. `touchstart`/`touchmove` da `preventDefault()` bo'lsa sahifa aylantirilmaydi va
+`click` yuborilmaydi — chizish ilovalari shunday ishlaydi.
 
 **Binar ma'lumotlar** (`browser_js.c`). `fetch`/XHR javobi JS'ga `ArrayBuffer` sifatida beriladi,
 so'rov tanasi ham `ArrayBuffer` bo'lishi mumkin. UTF-8 kodlash/dekodlash C'da (`utf8enc`,
