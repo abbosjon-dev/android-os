@@ -47,8 +47,25 @@ enum {
     CP2_Z = 1 << 5, CP2_HEIGHT = 1 << 6, CP2_MINH = 1 << 7, CP2_OVERFLOW = 1 << 8,
     CP2_GRIDCOLS = 1 << 9, CP2_GRIDCOL = 1 << 10, CP2_MAXH = 1 << 11, CP2_TRANSFORM = 1 << 12,
     CP2_TORIGIN = 1 << 13, CP2_BOXSIZING = 1 << 14, CP2_GRIDROW = 1 << 15, CP2_AREAS = 1 << 16,
-    CP2_GRIDAREA = 1 << 17, CP2_GRIDROWS = 1 << 18, CP2_AUTOROWS = 1 << 19,
+    CP2_GRIDAREA = 1 << 17, CP2_GRIDROWS = 1 << 18, CP2_AUTOROWS = 1 << 19, CP2_OPACITY = 1 << 20,
+    CP2_ANIM = 1 << 21, CP2_TRANS = 1 << 22,
 };
+/* Vaqt funksiyasi (animation/transition-timing-function) */
+enum { CSS_EASE_LINEAR, CSS_EASE_BEZIER, CSS_EASE_STEPS };
+typedef struct {
+    uint8_t kind;           /* CSS_EASE_* */
+    uint8_t steps, jump;    /* steps(n, jump): 0 — end, 1 — start, 2 — none, 3 — both */
+    float x1, y1, x2, y2;   /* cubic-bezier */
+} css_ease_t;
+/* animation-* qaysilari berilgan (anim_set) */
+enum { CA_NAME = 1, CA_DUR = 2, CA_DELAY = 4, CA_ITER = 8, CA_DIR = 16, CA_FILL = 32, CA_EASE = 64, CA_PLAY = 128 };
+enum { CSS_ADIR_NORMAL, CSS_ADIR_REVERSE, CSS_ADIR_ALT, CSS_ADIR_ALTREV };
+enum { CSS_FILL_NONE, CSS_FILL_FWD, CSS_FILL_BACK, CSS_FILL_BOTH };
+/* transition-* qaysilari berilgan (tr_set) */
+enum { CT_PROP = 1, CT_DUR = 2, CT_DELAY = 4, CT_EASE = 8 };
+/* transition-property elementi: o'zgaradigan xususiyatlar */
+enum { CSS_TP_TRANSFORM = 1, CSS_TP_OPACITY = 2 };
+#define CSS_MAX_TRANS 4
 #define CSS_Z_AUTO (-32768)
 enum { CSS_POS_STATIC, CSS_POS_RELATIVE, CSS_POS_ABSOLUTE, CSS_POS_FIXED, CSS_POS_STICKY };
 
@@ -103,7 +120,28 @@ typedef struct {
     int16_t rauto_v, rauto_min;
     uint8_t narea, arows, acols;           /* grid-template-areas: nomlangan to'rtburchaklar (0 dan, oxiri kiritilgan) */
     struct { uint32_t h; uint8_t r0, c0, r1, c1; } area[CSS_MAX_AREAS];
+    /* opacity va animatsiya (set2) */
+    float opacity;                         /* 0..1 */
+    uint8_t anim_set;                      /* CA_* */
+    uint8_t anim_dir, anim_fill, anim_paused;
+    uint32_t anim_name;                    /* @keyframes nomi (css_hash), 0 — none */
+    float anim_dur, anim_delay, anim_iter; /* soniya; iter < 0 — infinite */
+    css_ease_t anim_ease;
+    uint8_t tr_set;                        /* CT_* */
+    uint8_t tr_n, tr_nd, tr_ndl, tr_ne;    /* ro'yxatlar uzunligi */
+    uint8_t tr_prop[CSS_MAX_TRANS];        /* CSS_TP_* niqobi (0 — bizda chizilmaydigan xususiyat) */
+    float tr_dur[CSS_MAX_TRANS], tr_delay[CSS_MAX_TRANS];
+    css_ease_t tr_ease[CSS_MAX_TRANS];
 } css_decl_t;
+
+/* @keyframes bosqichi: off — 0..1; has: 1 — transform, 2 — opacity, 4 — o'z vaqt funksiyasi */
+typedef struct {
+    float off;
+    uint8_t has;
+    float tf[6];
+    float opacity;
+    css_ease_t ease;
+} css_kf_t;
 
 typedef struct css_sheet css_sheet_t;
 
@@ -128,6 +166,14 @@ int css_sel_match(const css_sel_t *s, const css_elem_t *chain, int n);
 void css_sel_free(css_sel_t *s);
 /* d da berilgan xususiyatlarni o ga ko'chiradi (o'ng tomondagi ustun). */
 void css_decl_merge(css_decl_t *o, const css_decl_t *d);
+/* Nomlar xeshi (@keyframes / animation-name). */
+uint32_t css_hash(const char *s, int n);
+/* @keyframes name: bosqichlar off bo'yicha tartiblangan; soni (0 — yo'q). Keyingi e'lon ustun. */
+int css_keyframes(const css_sheet_t *s, uint32_t name, const css_kf_t **out);
+/* Vaqt funksiyasining qiymati (t — 0..1). */
+float css_ease_eval(const css_ease_t *e, float t);
+/* Standart "ease" */
+extern const css_ease_t css_ease_default;
 /* Rang matnini o'qish (#rgb, #rrggbb, rgb(), nomlar). 1 — muvaffaqiyat. */
 int css_color(const char *v, int n, uint32_t *out);
 

@@ -472,7 +472,10 @@ static void submit_address(void) {
 static void install_doc(hdoc_t *d, const char *fu, int secure, int st);
 
 /* Yuklangan sahifani qabul qilish */
+static void anim_reset(void);
+
 static void adopt_page(void) {
+    anim_reset();
     pthread_mutex_lock(&mu);
     hdoc_t *d = pg.doc;
     pg.doc = NULL;
@@ -560,11 +563,195 @@ static void anchor_scroll(const hbox_t *a, int *sx, int *sy) {
 /* Qutining joylashuv koordinatalaridan hujjat koordinatalariga akslantirish: X = ax*x + bx.
  * Zanjir: aylantiriladigan kesuvchilar (siljish) va CSS transform (masshtab + siljitish),
  * ichkaridan tashqariga. Ikkalasi bo'lsa — qaysi biri ichkarida ekanini HB_CLIP.tf aytadi. */
-typedef struct { float ax, ay, bx, by; } xf_t;
+/* ---------- CSS animation / transition ----------
+ * doc->tfs — joylashuvdagi asosiy qiymatlar; eff — shu kadrdagi (vaqtga bog'liq) qiymatlar.
+ * Holat element bo'yicha saqlanadi (DOM tuguni yoki ops indeksi), shuning uchun qayta
+ * joylashtirishda animatsiya boshidan boshlanmaydi, uslub o'zgarsa transition ishga tushadi. */
+typedef struct {
+    float v[7]; /* sx, sy, tx, txp, ty, typ, opacity */
+} tfv_t;
+
+typedef struct {
+    uintptr_t key;
+    unsigned seen;
+    uint32_t a_name;
+    double a_t0;
+    int tr_init, a_ended;
+    double last;
+    tfv_t to, from, disp;
+    double ts[2];
+    float tdur[2], tdelay[2];
+    css_ease_t tease[2];
+    int run[2];
+} anst_t;
+
+#define MAX_ANST 256
+static anst_t anst[MAX_ANST];
+static int nanst;
+static unsigned an_gen;
+static const hdoc_t *an_doc;
+static htf_t *eff;
+static int anim_active;
+static int neff, ceff;
+
+/* Animatsiya hodisalari (chizish paytida emas, tick'da yuboriladi) */
+static const char *const an_evname[] = { "animationstart", "animationend", "transitionend" };
+static struct { dnode_t *n; int type; } anq[32];
+static int nanq;
+static void an_queue(dnode_t *n, int type) {
+    if (n && nanq < 32) { anq[nanq].n = n; anq[nanq].type = type; nanq++; }
+}
+
+static void anim_reset(void) { nanst = 0; neff = 0; an_doc = NULL; nanq = 0; }
+
+static tfv_t tfv_of(const htf_t *t) { return (tfv_t){ { t->sx, t->sy, t->tx, t->txp, t->ty, t->typ, t->opacity } }; }
+static void tfv_put(htf_t *t, const tfv_t *v, int mask) {
+    if (mask & 1) { t->sx = v->v[0]; t->sy = v->v[1]; t->tx = v->v[2]; t->txp = v->v[3]; t->ty = v->v[4]; t->typ = v->v[5]; }
+    if (mask & 2) t->opacity = v->v[6];
+}
+
+static anst_t *anst_get(uintptr_t key) {
+    for (int i = 0; i < nanst; i++)
+        if (anst[i].key == key) return &anst[i];
+    anst_t *a;
+    if (nanst < MAX_ANST) a = &anst[nanst++];
+    else { /* eng eskisini almashtirish */
+        a = &anst[0];
+        for (int i = 1; i < nanst; i++)
+            if (anst[i].seen < a->seen) a = &anst[i];
+    }
+    memset(a, 0, sizeof(*a));
+    a->key = key;
+    return a;
+}
+
+/* Bosqichlar orasida interpolatsiya: prop — 1 (transform) yoki 2 (opacity) */
+static int kf_sample(const htf_t *t, const tfv_t *base, float p, tfv_t *out) {
+    int got = 0;
+    for (int prop = 1; prop <= 2; prop <<= 1) {
+        /* chap va o'ng bosqich (yo'q bo'lsa — asosiy qiymat 0% / 100% da) */
+        const hkf_t *L = NULL, *R = NULL;
+        for (int i = 0; i < t->nkf; i++) {
+            const hkf_t *k = &doc->kfs[t->kf0 + i];
+            if (!(k->has & prop)) continue;
+            if (k->off <= p) L = k;
+            else if (!R) R = k;
+        }
+        if (!L && !R) continue;
+        tfv_t a = *base, b = *base;
+        float ao = 0, bo = 1;
+        css_ease_t ez = t->a_ease;
+        if (L) { ao = L->off; a = (tfv_t){ { L->sx, L->sy, L->tx, L->txp, L->ty, L->typ, L->opacity } }; if (L->has & 4) ez = L->ease; }
+        if (R) { bo = R->off; b = (tfv_t){ { R->sx, R->sy, R->tx, R->txp, R->ty, R->typ, R->opacity } }; }
+        else if (L) { bo = 1; if (L->off >= 1) b = a; }
+        float u = bo > ao ? (p - ao) / (bo - ao) : 1;
+        u = css_ease_eval(&ez, u);
+        int i0 = prop == 1 ? 0 : 6, i1 = prop == 1 ? 6 : 7;
+        for (int i = i0; i < i1; i++) out->v[i] = a.v[i] + (b.v[i] - a.v[i]) * u;
+        got |= prop;
+    }
+    return got;
+}
+
+/* Shu kadr qiymatlari. 1 — animatsiya davom etmoqda (qayta chizish kerak). */
+static int anim_update(void) {
+    if (!doc) return 0;
+    if (an_doc != doc) { nanst = 0; an_doc = doc; }
+    if (doc->ntf > ceff) {
+        int nc = doc->ntf * 2;
+        htf_t *ne = realloc(eff, sizeof(htf_t) * (size_t)nc);
+        if (!ne) { neff = 0; return 0; }
+        eff = ne;
+        ceff = nc;
+    }
+    neff = doc->ntf;
+    an_gen++;
+    double now = now_s();
+    int live = ui_animations(), active = 0;
+    for (int i = 0; i < doc->ntf; i++) {
+        const htf_t *t = &doc->tfs[i];
+        htf_t *e = &eff[i];
+        *e = *t;
+        if (!t->nkf && !t->tr_on) continue;
+        dnode_t *n = doc->dom ? dom_node_at(doc, t->op) : NULL;
+        uintptr_t key = n ? (uintptr_t)n : (uintptr_t)(t->op + 1);
+        anst_t *st = anst_get(key);
+        st->seen = an_gen;
+        tfv_t base = tfv_of(t), cur = base;
+        int amask = 0;
+        /* @keyframes */
+        if (t->nkf && live) {
+            if (st->a_name != t->a_name) { st->a_name = t->a_name; st->a_t0 = now; st->a_ended = 0; an_queue(n, 0); }
+            else if (t->a_paused) st->a_t0 += now - st->last; /* to'xtatilgan — vaqt o'tmaydi */
+            double el = now - st->a_t0 - t->a_delay;
+            float p = -1;
+            if (el < 0) {
+                if (t->a_fill == CSS_FILL_BACK || t->a_fill == CSS_FILL_BOTH) p = 0;
+                active = 1;
+            } else {
+                double c = el / t->a_dur;
+                int fin = t->a_iter >= 0 && c >= t->a_iter;
+                if (fin) c = t->a_iter;
+                double cyc = floor(c);
+                double loc = c - cyc;
+                if (fin && loc == 0 && c > 0) { loc = 1; cyc -= 1; }
+                int rev = t->a_dir == CSS_ADIR_REVERSE || (t->a_dir == CSS_ADIR_ALT && ((long)cyc & 1)) ||
+                          (t->a_dir == CSS_ADIR_ALTREV && !((long)cyc & 1));
+                if (rev) loc = 1 - loc;
+                if (!fin || t->a_fill == CSS_FILL_FWD || t->a_fill == CSS_FILL_BOTH) p = (float)loc;
+                if (!fin) active = 1;
+                else if (!st->a_ended) { st->a_ended = 1; an_queue(n, 1); }
+            }
+            if (p >= 0) amask = kf_sample(t, &base, p, &cur);
+        } else if (t->nkf) st->a_name = 0;
+        /* transition (animatsiya qilinmayotgan xususiyatlar) */
+        if (!st->tr_init) {
+            st->tr_init = 1;
+            st->to = st->disp = cur;
+        } else {
+            for (int k = 0; k < 2; k++) {
+                int prop = 1 << k, i0 = k ? 6 : 0, i1 = k ? 7 : 6;
+                int changed = 0;
+                for (int q = i0; q < i1; q++)
+                    if (fabsf(st->to.v[q] - cur.v[q]) > 1e-4f) changed = 1;
+                if ((amask & prop) || !(t->tr_on & prop) || !live) {
+                    for (int q = i0; q < i1; q++) st->to.v[q] = st->disp.v[q] = cur.v[q];
+                    st->run[k] = 0;
+                    continue;
+                }
+                if (changed) {
+                    for (int q = i0; q < i1; q++) { st->from.v[q] = st->disp.v[q]; st->to.v[q] = cur.v[q]; }
+                    st->ts[k] = now;
+                    st->tdur[k] = t->tr_dur[k];
+                    st->tdelay[k] = t->tr_delay[k];
+                    st->tease[k] = t->tr_ease[k];
+                    st->run[k] = 1;
+                }
+                if (st->run[k]) {
+                    double el = now - st->ts[k] - st->tdelay[k];
+                    float u = el <= 0 ? 0 : (float)(el / st->tdur[k]);
+                    if (u >= 1) { u = 1; st->run[k] = 0; an_queue(n, 2); }
+                    else active = 1;
+                    float w = css_ease_eval(&st->tease[k], u);
+                    for (int q = i0; q < i1; q++) st->disp.v[q] = st->from.v[q] + (st->to.v[q] - st->from.v[q]) * w;
+                    tfv_put(e, &st->disp, prop);
+                    continue;
+                }
+                for (int q = i0; q < i1; q++) st->disp.v[q] = cur.v[q];
+            }
+        }
+        tfv_put(e, &cur, amask);
+        st->last = now;
+    }
+    return active;
+}
+
+typedef struct { float ax, ay, bx, by, al; } xf_t;
 
 static void tf_apply(const hbox_t *T, xf_t *m) {
     if (T->off < 0 || T->off >= doc->ntf) return;
-    const htf_t *t = &doc->tfs[T->off];
+    const htf_t *t = neff == doc->ntf && an_doc == doc ? &eff[T->off] : &doc->tfs[T->off];
+    m->al *= t->opacity;
     float ox = T->x + t->oxp * T->w + t->ox, oy = T->y + t->oyp * T->h + t->oy;
     float tx = t->tx + t->txp * T->w, ty = t->ty + t->typ * T->h;
     m->ax *= t->sx;
@@ -574,7 +761,7 @@ static void tf_apply(const hbox_t *T, xf_t *m) {
 }
 
 static void box_xf(const hbox_t *b, xf_t *m) {
-    *m = (xf_t){ 1, 1, 0, 0 };
+    *m = (xf_t){ 1, 1, 0, 0, 1 };
     int c = b->clip, t = b->tf;
     for (int guard = 0; guard < 128; guard++) {
         if (c >= doc->nbox) c = -1;
@@ -1001,6 +1188,7 @@ static void restore_tab(int i) {
 
 static void switch_tab(int i) {
     if (i == cur_tab || i < 0 || i >= ntabs) return;
+    anim_reset();
     stash_tab();
     restore_tab(i);
 }
@@ -1082,10 +1270,17 @@ static void ensure_layout(rect_t pr) {
     lay_dark = theme.dark;
 }
 
-static void draw_image(surface_t *s, hbox_t *b, int x, int y) {
+/* Rang alfasini k ga ko'paytirish (alfa 0 — rang yo'q, o'zgarmaydi). */
+static uint32_t mul_alpha(uint32_t c, float k) {
+    uint32_t a = c >> 24;
+    if (!a || k >= 1) return c;
+    return (c & 0xFFFFFFu) | ((uint32_t)(a * k + 0.5f) << 24);
+}
+
+static void draw_image(surface_t *s, hbox_t *b, int x, int y, float al) {
     img_t *im = b->img >= 0 && b->img < nimgs ? &imgs[b->img] : NULL;
     if (!im || im->state != 2 || !im->px) {
-        gfx_fill_rrect(s, rect_make(x, y, b->w, b->h), DP(8), theme.surface2);
+        gfx_fill_rrect(s, rect_make(x, y, b->w, b->h), DP(8), mul_alpha(theme.surface2, al));
         return;
     }
     if ((long long)b->w * b->h > 4096LL * 4096 || b->w > 16384 || b->h > 16384) { /* masshtab juda katta */
@@ -1098,8 +1293,9 @@ static void draw_image(surface_t *s, hbox_t *b, int x, int y) {
         im->dw = b->w;
         im->dh = b->h;
     }
-    if (im->disp) gfx_blit(s, x, y, b->w, b->h, im->disp, b->w);
-    else gfx_blit(s, x, y, im->w, im->h, im->px, im->w);
+    int ia = (int)(al * 255 + 0.5f);
+    if (im->disp) gfx_blit_alpha(s, x, y, b->w, b->h, im->disp, b->w, ia);
+    else gfx_blit_alpha(s, x, y, im->w, im->h, im->px, im->w, ia);
 }
 
 /* CSS blok qutisi: fon, chegara (har tomoni alohida), yumaloq burchaklar. */
@@ -1135,6 +1331,7 @@ static rect_t field_inner(rect_t fr) { return rect_make(fr.x + DP(14), fr.y + DP
 static void draw_page(surface_t *s, rect_t pr) {
     uint32_t bg = theme.dark ? RGB(22, 24, 30) : RGB(255, 255, 255);
     if (doc) ensure_layout(pr);
+    anim_active = doc && !tab_view ? anim_update() : 0;
     if (doc && doc->bg >> 24) bg = doc->bg; /* body { background } (tungi rejimda faqat to'q ranglar) */
     gfx_fill_rect(s, pr, bg);
     if (!doc) return;
@@ -1143,7 +1340,7 @@ static void draw_page(surface_t *s, rect_t pr) {
     int top_ = pr.y - oy, bot = pr.y + pr.h - oy;
     rect_t page_clip = s->clip;
     int cur_clip = -1, cur_tf = -1, ident = 1, fy = pr.y + margin();
-    xf_t m = { 1, 1, 0, 0 };
+    xf_t m = { 1, 1, 0, 0, 1 };
     (void)top_; (void)bot;
     for (int i = 0; i < doc->nbox; i++) {
         hbox_t *b = &doc->box[i];
@@ -1152,10 +1349,11 @@ static void draw_page(surface_t *s, rect_t pr) {
             cur_clip = b->clip;
             cur_tf = b->tf;
             gfx_set_clip(s, cur_clip < 0 ? page_clip : rect_intersect(page_clip, box_clip(b, pr, ox, oy, fy)));
-            m = (xf_t){ 1, 1, 0, 0 };
+            m = (xf_t){ 1, 1, 0, 0, 1 };
             if (cur_clip >= 0 || cur_tf >= 0) box_xf(b, &m);
             ident = m.ax == 1 && m.ay == 1;
         }
+        if (m.al < 0.004f) continue; /* opacity: 0 */
         rect_t br = xf_rect(&m, b, ox, oy, fy); /* fixed — aylantirilmaydi */
         if (!b->fixed && (br.y + br.h < pr.y || br.y > pr.y + pr.h)) continue;
         if (s->clip.w <= 0 || s->clip.h <= 0) continue;
@@ -1179,20 +1377,28 @@ static void draw_page(surface_t *s, rect_t pr) {
             }
             b = &scaled;
         }
+        float al = m.al < 0.996f ? m.al : 1;
+        if (al < 1) {
+            if (b != &scaled) { scaled = *b; b = &scaled; }
+            scaled.color = mul_alpha(scaled.color, al);
+            scaled.bg = mul_alpha(scaled.bg, al);
+            scaled.bcolor = mul_alpha(scaled.bcolor, al);
+            if (b->kind == HB_FIELD && al < 0.4f) continue; /* maydonlar shaffof chizilmaydi */
+        }
         switch (b->kind) {
         case HB_TEXT:
-            if (b->button) gfx_fill_rect(s, rect_make(x - DP(10), y - DP(4), b->w + DP(20), b->h + DP(8)), theme.surface2);
+            if (b->button) gfx_fill_rect(s, rect_make(x - DP(10), y - DP(4), b->w + DP(20), b->h + DP(8)), mul_alpha(theme.surface2, al));
             else if (b->bg >> 24) gfx_fill_rect(s, rect_make(x - DP(3), y - DP(2), b->w + DP(6), b->h + DP(4)), b->bg);
             text_draw_n(s, (font_weight_t)b->font, b->size, x, y, b->color, html_text(doc, b), b->len);
             if (b->underline)
                 gfx_fill_rect(s, rect_make(x, y + (int)(b->size * 1.12f), b->w, DP(2) > 1 ? DP(2) : 1),
-                              WITH_ALPHA(b->color, 110));
+                              WITH_ALPHA(b->color, (int)(110 * al)));
             break;
         case HB_RECT:
             draw_rect_box(s, b, x, y);
             break;
         case HB_IMG:
-            draw_image(s, b, x, y);
+            draw_image(s, b, x, y, al);
             break;
         case HB_FIELD: {
             rect_t fr = rect_make(x, y, b->w, b->h);
@@ -1916,7 +2122,15 @@ static int tick(void) {
         pthread_mutex_unlock(&mu);
         if (ran) { js_after(); r = 1; }
     }
-    if (busy || dirty) r = 1;
+    if (busy || dirty || anim_active) r = 1;
+    if (nanq && !tab_view) {
+        int k = nanq;
+        __typeof__(anq[0]) q[32];
+        memcpy(q, anq, sizeof(q[0]) * (size_t)k);
+        nanq = 0;
+        for (int i = 0; i < k; i++) js_event(q[i].n, an_evname[q[i].type]);
+        r = 1;
+    }
     if (focus == -2) r |= te_tick(&addr);
     else if (focus >= 0 && focus < nflds) r |= te_tick(&flds[focus].te);
     /* havolada uzoq bosish — manzilni nusxalash */

@@ -43,6 +43,8 @@ void gfx_rrect_vgradient(surface_t *s, rect_t r, int radius, uint32_t top, uint3
 /* 8-bitli alfa niqob (glif) chizish. */
 /* ARGB rasmni (alfa bilan) chizadi. */
 void gfx_blit(surface_t *s, int x, int y, int w, int h, const uint32_t *px, int stride);
+/* alpha (0..255) bilan ko'paytirilgan holda */
+void gfx_blit_alpha(surface_t *s, int x, int y, int w, int h, const uint32_t *px, int stride, int alpha);
 void gfx_mask(surface_t *s, int x, int y, int w, int h, const uint8_t *mask, int mstride, uint32_t c);
 /* Soya: yumshoq chegarali to'rtburchak. */
 void gfx_shadow(surface_t *s, rect_t r, int radius, int blur, uint32_t c);

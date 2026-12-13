@@ -35,6 +35,10 @@ struct css_sheet {
     css_decl_t *decls;
     int ndecls, cdecls;
     int order;
+    css_kf_t *kfs;          /* @keyframes bosqichlari (to'plamlar ketma-ket) */
+    int nkf, ckf;
+    struct kset { uint32_t name; int start, n; } *ksets;
+    int nks, cks;
 };
 
 css_sheet_t *css_new(void) { return calloc(1, sizeof(css_sheet_t)); }
@@ -51,6 +55,8 @@ void css_free(css_sheet_t *s) {
         for (int k = 0; k < s->rules[i].n; k++) comp_free(&s->rules[i].c[k]);
     free(s->rules);
     free(s->decls);
+    free(s->kfs);
+    free(s->ksets);
     free(s->bhead);
     free(s->bnext);
     free(s);
@@ -699,13 +705,324 @@ static int parse_torigin(const char *v, int n, float o[4]) {
     return 1;
 }
 
+/* ---------- opacity, animation, transition ---------- */
+const css_ease_t css_ease_default = { CSS_EASE_BEZIER, 0, 0, 0.25f, 0.1f, 0.25f, 1.0f };
+
+uint32_t css_hash(const char *s, int n) {
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < n; i++) h = (h ^ (unsigned char)s[i]) * 16777619u;
+    return h ? h : 1;
+}
+
+/* Vaqt: 1.5s | 300ms. */
+static int parse_time(const char *v, int n, float *out) {
+    char buf[32];
+    if (n <= 0 || n > 31) return 0;
+    memcpy(buf, v, (size_t)n);
+    buf[n] = 0;
+    char *end;
+    float x = strtof(buf, &end);
+    if (end == buf || !isfinite(x)) return 0;
+    if (!strcasecmp(end, "ms")) x /= 1000;
+    else if (strcasecmp(end, "s")) return 0;
+    if (x > 3600) x = 3600;
+    if (x < -3600) x = -3600;
+    *out = x;
+    return 1;
+}
+
+static int parse_ease(const char *v, int n, css_ease_t *e) {
+    static const struct { const char *k; float a, b, c, d; } kw[] = {
+        { "ease", 0.25f, 0.1f, 0.25f, 1 }, { "ease-in", 0.42f, 0, 1, 1 },
+        { "ease-out", 0, 0, 0.58f, 1 }, { "ease-in-out", 0.42f, 0, 0.58f, 1 },
+    };
+    memset(e, 0, sizeof(*e));
+    if (word_eq(v, n, "linear")) { e->kind = CSS_EASE_LINEAR; return 1; }
+    for (size_t i = 0; i < sizeof(kw) / sizeof(kw[0]); i++)
+        if (word_eq(v, n, kw[i].k)) {
+            e->kind = CSS_EASE_BEZIER;
+            e->x1 = kw[i].a; e->y1 = kw[i].b; e->x2 = kw[i].c; e->y2 = kw[i].d;
+            return 1;
+        }
+    if (word_eq(v, n, "step-start")) { e->kind = CSS_EASE_STEPS; e->steps = 1; e->jump = 1; return 1; }
+    if (word_eq(v, n, "step-end")) { e->kind = CSS_EASE_STEPS; e->steps = 1; e->jump = 0; return 1; }
+    const char *pa = memchr(v, '(', (size_t)n);
+    if (!pa || v[n - 1] != ')') return 0;
+    int fl = (int)(pa - v);
+    const char *a[4];
+    int al[4], na = 0;
+    for (const char *q = pa + 1, *e2 = v + n - 1; q < e2 && na < 5;) {
+        while (q < e2 && (isspace((unsigned char)*q) || *q == ',')) q++;
+        if (q >= e2) break;
+        const char *st = q;
+        while (q < e2 && !isspace((unsigned char)*q) && *q != ',') q++;
+        if (na == 4) return 0;
+        a[na] = st;
+        al[na++] = (int)(q - st);
+    }
+    if (fl == 12 && !strncasecmp(v, "cubic-bezier", 12)) {
+        float f[4];
+        if (na != 4) return 0;
+        for (int i = 0; i < 4; i++)
+            if (!tf_num(a[i], al[i], &f[i])) return 0;
+        if (f[0] < 0 || f[0] > 1 || f[2] < 0 || f[2] > 1) return 0;
+        e->kind = CSS_EASE_BEZIER;
+        e->x1 = f[0]; e->y1 = f[1]; e->x2 = f[2]; e->y2 = f[3];
+        return 1;
+    }
+    if (fl == 5 && !strncasecmp(v, "steps", 5)) {
+        float k;
+        if (na < 1 || na > 2 || !tf_num(a[0], al[0], &k) || k < 1) return 0;
+        e->kind = CSS_EASE_STEPS;
+        e->steps = (uint8_t)(k > 255 ? 255 : k);
+        e->jump = 0;
+        if (na == 2) {
+            if (word_eq(a[1], al[1], "start") || word_eq(a[1], al[1], "jump-start")) e->jump = 1;
+            else if (word_eq(a[1], al[1], "jump-none")) e->jump = 2;
+            else if (word_eq(a[1], al[1], "jump-both")) e->jump = 3;
+            else if (!word_eq(a[1], al[1], "end") && !word_eq(a[1], al[1], "jump-end")) return 0;
+            if (e->jump == 2 && e->steps < 2) e->steps = 2;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static float bez(float a, float b, float t) { /* 0, a, b, 1 nuqtali kub Bezier */
+    float u = 1 - t;
+    return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t;
+}
+
+float css_ease_eval(const css_ease_t *e, float t) {
+    if (!(t > 0)) t = 0;
+    if (t > 1) t = 1;
+    if (!e || e->kind == CSS_EASE_LINEAR) return t;
+    if (e->kind == CSS_EASE_STEPS) {
+        int n = e->steps ? e->steps : 1;
+        float k = floorf(t * n);
+        if (e->jump == 1 || e->jump == 3) k += 1;
+        if (t >= 1 && e->jump != 1 && e->jump != 3) k = n;
+        int div = e->jump == 2 ? n - 1 : e->jump == 3 ? n + 1 : n;
+        float r = k / (float)(div > 0 ? div : 1);
+        return r > 1 ? 1 : r < 0 ? 0 : r;
+    }
+    /* x(s) = t ni ikkiga bo'lish bilan yechish */
+    float lo = 0, hi = 1, s = t;
+    for (int i = 0; i < 24; i++) {
+        float x = bez(e->x1, e->x2, s);
+        if (fabsf(x - t) < 1e-5f) break;
+        if (x < t) lo = s; else hi = s;
+        s = (lo + hi) / 2;
+    }
+    return bez(e->y1, e->y2, s);
+}
+
+static int parse_iter(const char *v, int n, float *out) {
+    if (word_eq(v, n, "infinite")) { *out = -1; return 1; }
+    float x;
+    if (!tf_num(v, n, &x) || x < 0 || memchr(v, '%', (size_t)n)) return 0;
+    *out = x > 1e6f ? 1e6f : x;
+    return 1;
+}
+
+static int anim_dir(const char *v, int n) {
+    static const char *k[] = { "normal", "reverse", "alternate", "alternate-reverse" };
+    for (int i = 0; i < 4; i++)
+        if (word_eq(v, n, k[i])) return i;
+    return -1;
+}
+
+static int anim_fill(const char *v, int n) {
+    static const char *k[] = { "none", "forwards", "backwards", "both" };
+    for (int i = 0; i < 4; i++)
+        if (word_eq(v, n, k[i])) return i;
+    return -1;
+}
+
+/* Vergul bilan ajratilgan ro'yxatning birinchi elementi (qavslar ichidagi vergul hisobga olinmaydi). */
+static int first_item(const char *v, int n) {
+    int depth = 0;
+    for (int i = 0; i < n; i++) {
+        if (v[i] == '(') depth++;
+        else if (v[i] == ')' && depth) depth--;
+        else if (v[i] == ',' && !depth) {
+            while (i > 0 && isspace((unsigned char)v[i - 1])) i--;
+            return i;
+        }
+    }
+    return n;
+}
+
+/* animation: name duration ease delay count direction fill play-state (faqat birinchisi) */
+static int parse_anim(const char *v, int n, css_decl_t *d) {
+    n = first_item(v, n);
+    const char *tok[10];
+    int tl[10], k = split_tokens(v, n, tok, tl, 10);
+    if (!k) return 0;
+    d->anim_name = 0; d->anim_dur = 0; d->anim_delay = 0; d->anim_iter = 1;
+    d->anim_dir = 0; d->anim_fill = 0; d->anim_paused = 0; d->anim_ease = css_ease_default;
+    int ntime = 0;
+    for (int i = 0; i < k; i++) {
+        const char *t = tok[i];
+        int l = tl[i], x;
+        float f;
+        css_ease_t e;
+        if (parse_time(t, l, &f)) { if (ntime++ == 0) d->anim_dur = f < 0 ? 0 : f; else d->anim_delay = f; }
+        else if (parse_ease(t, l, &e)) d->anim_ease = e;
+        else if (parse_iter(t, l, &f)) d->anim_iter = f;
+        else if ((x = anim_dir(t, l)) > 0 || (x == 0 && !word_eq(t, l, "none"))) d->anim_dir = (uint8_t)x;
+        else if ((x = anim_fill(t, l)) > 0) d->anim_fill = (uint8_t)x;
+        else if (word_eq(t, l, "paused")) d->anim_paused = 1;
+        else if (word_eq(t, l, "running")) d->anim_paused = 0;
+        else if (word_eq(t, l, "none")) d->anim_name = 0;
+        else d->anim_name = css_hash(t, l);
+    }
+    d->anim_set = 0xFF;
+    return 1;
+}
+
+static uint8_t trans_prop(const char *t, int l) {
+    if (word_eq(t, l, "all")) return CSS_TP_TRANSFORM | CSS_TP_OPACITY;
+    if (word_eq(t, l, "transform") || word_eq(t, l, "-webkit-transform")) return CSS_TP_TRANSFORM;
+    if (word_eq(t, l, "opacity")) return CSS_TP_OPACITY;
+    return 0;
+}
+
+/* transition: [prop dur ease delay], ... */
+static int parse_trans(const char *v, int n, css_decl_t *d) {
+    int cnt = 0;
+    while (n > 0 && cnt < CSS_MAX_TRANS) {
+        while (n > 0 && (isspace((unsigned char)*v) || *v == ',')) { v++; n--; }
+        if (n <= 0) break;
+        int il = first_item(v, n);
+        const char *tok[6];
+        int tl[6], k = split_tokens(v, il, tok, tl, 6), ntime = 0;
+        uint8_t prop = CSS_TP_TRANSFORM | CSS_TP_OPACITY;
+        float dur = 0, delay = 0;
+        css_ease_t e = css_ease_default;
+        for (int i = 0; i < k; i++) {
+            float f;
+            css_ease_t te;
+            if (parse_time(tok[i], tl[i], &f)) { if (ntime++ == 0) dur = f < 0 ? 0 : f; else delay = f; }
+            else if (parse_ease(tok[i], tl[i], &te)) e = te;
+            else if (word_eq(tok[i], tl[i], "none")) prop = 0;
+            else prop = trans_prop(tok[i], tl[i]);
+        }
+        d->tr_prop[cnt] = prop;
+        d->tr_dur[cnt] = dur;
+        d->tr_delay[cnt] = delay;
+        d->tr_ease[cnt] = e;
+        cnt++;
+        v += il;
+        n -= il;
+    }
+    if (!cnt) return 0;
+    d->tr_n = d->tr_nd = d->tr_ndl = d->tr_ne = (uint8_t)cnt;
+    d->tr_set = CT_PROP | CT_DUR | CT_DELAY | CT_EASE;
+    return 1;
+}
+
+/* transition-property/-duration/-delay/-timing-function: ro'yxat. which: 0..3 */
+static int parse_trans_list(const char *v, int n, int which, css_decl_t *d) {
+    int cnt = 0;
+    uint8_t pr[CSS_MAX_TRANS];
+    float fv[CSS_MAX_TRANS];
+    css_ease_t ev[CSS_MAX_TRANS];
+    while (n > 0 && cnt < CSS_MAX_TRANS) {
+        while (n > 0 && (isspace((unsigned char)*v) || *v == ',')) { v++; n--; }
+        if (n <= 0) break;
+        int il = first_item(v, n);
+        if (which == 0) pr[cnt] = word_eq(v, il, "none") ? 0 : trans_prop(v, il);
+        else if (which == 3) { if (!parse_ease(v, il, &ev[cnt])) return 0; }
+        else if (!parse_time(v, il, &fv[cnt])) return 0;
+        cnt++;
+        v += il;
+        n -= il;
+    }
+    if (!cnt) return 0;
+    for (int i = 0; i < cnt; i++) {
+        if (which == 0) d->tr_prop[i] = pr[i];
+        else if (which == 1) d->tr_dur[i] = fv[i] < 0 ? 0 : fv[i];
+        else if (which == 2) d->tr_delay[i] = fv[i];
+        else d->tr_ease[i] = ev[i];
+    }
+    if (which == 0) { d->tr_n = (uint8_t)cnt; d->tr_set |= CT_PROP; }
+    else if (which == 1) { d->tr_nd = (uint8_t)cnt; d->tr_set |= CT_DUR; }
+    else if (which == 2) { d->tr_ndl = (uint8_t)cnt; d->tr_set |= CT_DELAY; }
+    else { d->tr_ne = (uint8_t)cnt; d->tr_set |= CT_EASE; }
+    return 1;
+}
+
+/* animation-* va transition-* xususiyatlari. 1 — qabul qilindi (bit2 o'rnatiladi). */
+static int anim_decl(const char *prop, const char *v, int vl, css_decl_t *d, uint32_t *bit2) {
+    float f;
+    int x;
+    css_ease_t e;
+    int fl = first_item(v, vl);
+    if (!strcmp(prop, "opacity")) {
+        if (!tf_num(v, vl, &f)) return 1;
+        d->opacity = f < 0 ? 0 : f > 1 ? 1 : f;
+        *bit2 = CP2_OPACITY;
+        return 1;
+    }
+    if (!strncmp(prop, "animation", 9)) {
+        const char *s = prop + 9;
+        uint8_t m = 0;
+        if (!*s) { if (parse_anim(v, vl, d)) *bit2 = CP2_ANIM; return 1; }
+        if (!strcmp(s, "-name")) {
+            m = CA_NAME;
+            d->anim_name = word_eq(v, fl, "none") ? 0 : css_hash(v, fl);
+        } else if (!strcmp(s, "-duration")) {
+            if (!parse_time(v, fl, &f)) return 1;
+            m = CA_DUR; d->anim_dur = f < 0 ? 0 : f;
+        } else if (!strcmp(s, "-delay")) {
+            if (!parse_time(v, fl, &f)) return 1;
+            m = CA_DELAY; d->anim_delay = f;
+        } else if (!strcmp(s, "-iteration-count")) {
+            if (!parse_iter(v, fl, &f)) return 1;
+            m = CA_ITER; d->anim_iter = f;
+        } else if (!strcmp(s, "-direction")) {
+            if ((x = anim_dir(v, fl)) < 0) return 1;
+            m = CA_DIR; d->anim_dir = (uint8_t)x;
+        } else if (!strcmp(s, "-fill-mode")) {
+            if ((x = anim_fill(v, fl)) < 0) return 1;
+            m = CA_FILL; d->anim_fill = (uint8_t)x;
+        } else if (!strcmp(s, "-timing-function")) {
+            if (!parse_ease(v, fl, &e)) return 1;
+            m = CA_EASE; d->anim_ease = e;
+        } else if (!strcmp(s, "-play-state")) {
+            m = CA_PLAY; d->anim_paused = (uint8_t)word_eq(v, fl, "paused");
+        } else return 0;
+        d->anim_set |= m;
+        *bit2 = CP2_ANIM;
+        return 1;
+    }
+    if (!strncmp(prop, "transition", 10)) {
+        const char *s = prop + 10;
+        int ok = 0;
+        if (!*s) ok = parse_trans(v, vl, d);
+        else if (!strcmp(s, "-property")) ok = parse_trans_list(v, vl, 0, d);
+        else if (!strcmp(s, "-duration")) ok = parse_trans_list(v, vl, 1, d);
+        else if (!strcmp(s, "-delay")) ok = parse_trans_list(v, vl, 2, d);
+        else if (!strcmp(s, "-timing-function")) ok = parse_trans_list(v, vl, 3, d);
+        else return 0;
+        if (ok) *bit2 = CP2_TRANS;
+        return 1;
+    }
+    return 0;
+}
+
 static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_decl_t *d) {
     char prop[32];
     if (pl <= 0 || pl > 31) return;
     for (int i = 0; i < pl; i++) prop[i] = (char)tolower((unsigned char)p[i]);
     prop[pl] = 0;
     uint32_t bit = 0, bit2 = 0;
-    if (!strcmp(prop, "position")) {
+    if (!strncmp(prop, "-webkit-", 8) &&
+        (!strncmp(prop + 8, "animation", 9) || !strncmp(prop + 8, "transition", 10) || !strncmp(prop + 8, "transform", 9)))
+        memmove(prop, prop + 8, strlen(prop + 8) + 1);
+    if ((prop[0] == 'a' || prop[0] == 't' || prop[0] == 'o') && anim_decl(prop, v, vl, d, &bit2)) {
+    } else if (!strcmp(prop, "position")) {
         static const char *pk[] = { "static", "relative", "absolute", "fixed", "sticky" };
         for (int i = 0; i < 5; i++)
             if (word_eq(v, vl, pk[i])) { d->pos = (uint8_t)i; bit2 = CP2_POS; }
@@ -1335,6 +1652,79 @@ static int media_ok(const char *p, const char *e) {
     return 1;
 }
 
+int css_keyframes(const css_sheet_t *s, uint32_t name, const css_kf_t **out) {
+    if (!s || !name) return 0;
+    for (int i = s->nks - 1; i >= 0; i--)
+        if (s->ksets[i].name == name) {
+            *out = s->kfs + s->ksets[i].start;
+            return s->ksets[i].n;
+        }
+    return 0;
+}
+
+#define MAX_KF 2048
+/* @keyframes name { from {..} 50% {..} to {..} } */
+static void parse_keyframes(css_sheet_t *s, const char *np, const char *ne, const char *p, const char *e) {
+    while (np < ne && isspace((unsigned char)*np)) np++;
+    while (ne > np && isspace((unsigned char)ne[-1])) ne--;
+    if (ne - np >= 2 && (*np == '"' || *np == '\'') && ne[-1] == *np) { np++; ne--; }
+    if (ne <= np || s->nkf >= MAX_KF) return;
+    int start = s->nkf;
+    while (p < e && s->nkf < MAX_KF) {
+        p = skip_ws(p, e);
+        if (p >= e) break;
+        const char *q = p;
+        while (q < e && *q != '{' && *q != '}') q++;
+        if (q >= e || *q == '}') break;
+        const char *be = block_end(q + 1, e);
+        css_decl_t d;
+        memset(&d, 0, sizeof(d));
+        css_parse_decls(q + 1, (int)(be - q - 1), &d);
+        css_kf_t k;
+        memset(&k, 0, sizeof(k));
+        if (d.set2 & CP2_TRANSFORM) { k.has |= 1; memcpy(k.tf, d.tf, sizeof(k.tf)); }
+        if (d.set2 & CP2_OPACITY) { k.has |= 2; k.opacity = d.opacity; }
+        if ((d.set2 & CP2_ANIM) && (d.anim_set & CA_EASE)) { k.has |= 4; k.ease = d.anim_ease; }
+        /* selektorlar: from | to | N% (vergul bilan) */
+        for (const char *a = p; a < q && s->nkf < MAX_KF;) {
+            while (a < q && (isspace((unsigned char)*a) || *a == ',')) a++;
+            if (a >= q) break;
+            const char *b = a;
+            while (b < q && *b != ',') b++;
+            int l = (int)(b - a);
+            while (l > 0 && isspace((unsigned char)a[l - 1])) l--;
+            float off = -1;
+            if (word_eq(a, l, "from")) off = 0;
+            else if (word_eq(a, l, "to")) off = 1;
+            else if (l > 1 && a[l - 1] == '%') {
+                float x;
+                if (tf_num(a, l, &x)) off = x;
+            }
+            if (off >= 0 && off <= 1 && (k.has & 3)) {
+                if (s->nkf >= s->ckf) {
+                    s->ckf = s->ckf ? s->ckf * 2 : 32;
+                    s->kfs = realloc(s->kfs, sizeof(css_kf_t) * (size_t)s->ckf);
+                    if (!s->kfs) abort();
+                }
+                k.off = off;
+                /* off bo'yicha joylash (barqaror) */
+                int j = s->nkf++;
+                while (j > start && s->kfs[j - 1].off > off) { s->kfs[j] = s->kfs[j - 1]; j--; }
+                s->kfs[j] = k;
+            }
+            a = b;
+        }
+        p = be < e ? be + 1 : e;
+    }
+    if (s->nkf == start) return;
+    if (s->nks >= s->cks) {
+        s->cks = s->cks ? s->cks * 2 : 8;
+        s->ksets = realloc(s->ksets, sizeof(struct kset) * (size_t)s->cks);
+        if (!s->ksets) abort();
+    }
+    s->ksets[s->nks++] = (struct kset){ css_hash(np, (int)(ne - np)), start, s->nkf - start };
+}
+
 static void parse_block(css_sheet_t *s, const char *p, const char *e, int depth) {
     while (p < e && s->nrules < MAX_RULES) {
         p = skip_ws(p, e);
@@ -1351,6 +1741,8 @@ static void parse_block(css_sheet_t *s, const char *p, const char *e, int depth)
             const char *be = block_end(q + 1, e);
             if (kl == 5 && !strncasecmp(p + 1, "media", 5) && depth < 4 && media_ok(k, q))
                 parse_block(s, q + 1, be, depth + 1);
+            else if ((kl == 9 && !strncasecmp(p + 1, "keyframes", 9)) || (kl == 17 && !strncasecmp(p + 1, "-webkit-keyframes", 17)))
+                parse_keyframes(s, k, q, q + 1, be);
             p = be < e ? be + 1 : e;
             continue;
         }
@@ -1471,6 +1863,27 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
             memcpy(o->rtrk_min, d->rtrk_min, sizeof(o->rtrk_min));
         }
         if (m2 & CP2_AUTOROWS) { o->rauto_unit = d->rauto_unit; o->rauto_v = d->rauto_v; o->rauto_min = d->rauto_min; }
+        if (m2 & CP2_OPACITY) o->opacity = d->opacity;
+        if (m2 & CP2_ANIM) {
+            uint8_t a = d->anim_set;
+            if (a & CA_NAME) o->anim_name = d->anim_name;
+            if (a & CA_DUR) o->anim_dur = d->anim_dur;
+            if (a & CA_DELAY) o->anim_delay = d->anim_delay;
+            if (a & CA_ITER) o->anim_iter = d->anim_iter;
+            if (a & CA_DIR) o->anim_dir = d->anim_dir;
+            if (a & CA_FILL) o->anim_fill = d->anim_fill;
+            if (a & CA_EASE) o->anim_ease = d->anim_ease;
+            if (a & CA_PLAY) o->anim_paused = d->anim_paused;
+            o->anim_set |= a;
+        }
+        if (m2 & CP2_TRANS) {
+            uint8_t a = d->tr_set;
+            if (a & CT_PROP) { o->tr_n = d->tr_n; memcpy(o->tr_prop, d->tr_prop, sizeof(o->tr_prop)); }
+            if (a & CT_DUR) { o->tr_nd = d->tr_nd; memcpy(o->tr_dur, d->tr_dur, sizeof(o->tr_dur)); }
+            if (a & CT_DELAY) { o->tr_ndl = d->tr_ndl; memcpy(o->tr_delay, d->tr_delay, sizeof(o->tr_delay)); }
+            if (a & CT_EASE) { o->tr_ne = d->tr_ne; memcpy(o->tr_ease, d->tr_ease, sizeof(o->tr_ease)); }
+            o->tr_set |= a;
+        }
         if (m2 & CP2_AREAS) { o->narea = d->narea; o->arows = d->arows; o->acols = d->acols; memcpy(o->area, d->area, sizeof(o->area)); }
         o->set2 |= m2;
     }

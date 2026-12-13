@@ -262,6 +262,21 @@ void gfx_mask(surface_t *s, int x, int y, int w, int h, const uint8_t *mask, int
     }
 }
 
+void gfx_blit_alpha(surface_t *s, int x, int y, int w, int h, const uint32_t *src, int stride, int alpha) {
+    if (alpha >= 255) { gfx_blit(s, x, y, w, h, src, stride); return; }
+    if (alpha <= 0) return;
+    int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (!clip_rect(s, &x0, &y0, &x1, &y1)) return;
+    for (int yy = y0; yy < y1; yy++) {
+        uint32_t *p = s->px + (size_t)yy * s->stride;
+        const uint32_t *q = src + (size_t)(yy - y) * stride - x;
+        for (int xx = x0; xx < x1; xx++) {
+            uint32_t c = q[xx], a = div255((c >> 24) * (uint32_t)alpha);
+            if (a) blend(&p[xx], c, a);
+        }
+    }
+}
+
 void gfx_blit(surface_t *s, int x, int y, int w, int h, const uint32_t *src, int stride) {
     int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
     if (!clip_rect(s, &x0, &y0, &x1, &y1)) return;

@@ -1223,7 +1223,8 @@ static int run_snapshot(int argc, char **argv, const char *fonts) {
             /* Ilova fon ishlarini (masalan, tarmoq so'rovi) kutish */
             double until = now_s() + atof(argv[++i]);
             while (now_s() < until) {
-                if (current && current->tick) current->tick();
+                /* o'zgarish bo'lsa kadr chiziladi (animatsiyalar haqiqiy vaqtda ketadi) */
+                if (current && current->tick && current->tick()) render();
                 background_step();
                 usleep(50000);
             }

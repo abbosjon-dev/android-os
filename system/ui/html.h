@@ -49,7 +49,27 @@ typedef struct {
     float sx, sy;
     float tx, txp, ty, typ;   /* siljitish: px va chegara qutisi o'lchamiga nisbatan ulush (0..1) */
     float oxp, ox, oyp, oy;   /* transform-origin: ulush + px */
+    float opacity;            /* 0..1 (guruh shaffofligi — avlodlarga ko'paytiriladi) */
+    int op;                   /* elementning ops indeksi (animatsiya holati kaliti) */
+    /* animation: doc->kfs[kf0 .. kf0+nkf-1], nkf = 0 — yo'q */
+    uint32_t a_name;
+    int kf0, nkf;
+    float a_dur, a_delay, a_iter;   /* iter < 0 — cheksiz */
+    uint8_t a_dir, a_fill, a_paused;
+    css_ease_t a_ease;
+    /* transition: [0] — transform, [1] — opacity */
+    uint8_t tr_on;            /* CSS_TP_* */
+    float tr_dur[2], tr_delay[2];
+    css_ease_t tr_ease[2];
 } htf_t;
+
+/* @keyframes bosqichi (joylashuv pikselida) */
+typedef struct {
+    float off;
+    uint8_t has;              /* 1 — transform, 2 — opacity, 4 — o'z vaqt funksiyasi */
+    float sx, sy, tx, txp, ty, typ, opacity;
+    css_ease_t ease;
+} hkf_t;
 
 typedef struct {
     char *url;
@@ -131,6 +151,8 @@ typedef struct hdoc_s {
     int nbox, cbox;
     htf_t *tfs;              /* transform parametrlari (HB_TF.off) */
     int ntf, ctf;
+    hkf_t *kfs;              /* animatsiya bosqichlari (htf_t.kf0) */
+    int nkf, ckf;
     int height;
 } hdoc_t;
 

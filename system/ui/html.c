@@ -699,7 +699,7 @@ void html_free(hdoc_t *d) {
         free(d->fields[i].opt_value);
     }
     free(d->links); free(d->imgs); free(d->forms); free(d->fields);
-    free(d->pool); free(d->ops); free(d->box); free(d->tfs);
+    free(d->pool); free(d->ops); free(d->box); free(d->tfs); free(d->kfs);
     for (int i = 0; i < d->ncss_urls; i++) free(d->css_urls[i]);
     css_free(d->css);
     free(d->inl); free(d->ostyle); free(d->ostyle_ok);
@@ -2200,8 +2200,31 @@ static void open_tag(lay_t *L, const hop_t *o) {
     if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_FLEX && !s->hidden && s->block) flex_plan(L, s, o, cs);
     else if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_GRID && !s->hidden && s->block) grid_plan(L, s, o, cs);
     s->cy0 = L->y;
-    if (cs && (cs->set2 & CP2_TRANSFORM) && !s->hidden && s->block &&
-        (cs->tf[0] != 1 || cs->tf[1] != 1 || cs->tf[2] || cs->tf[3] || cs->tf[4] || cs->tf[5])) {
+    int has_tf = cs && (cs->set2 & CP2_TRANSFORM) &&
+                 (cs->tf[0] != 1 || cs->tf[1] != 1 || cs->tf[2] || cs->tf[3] || cs->tf[4] || cs->tf[5]);
+    int has_op = cs && (cs->set2 & CP2_OPACITY) && cs->opacity < 1;
+    const css_kf_t *ckf = NULL;
+    int nckf = cs && (cs->set2 & CP2_ANIM) && cs->anim_name && cs->anim_dur > 0 && cs->anim_iter != 0 ?
+               css_keyframes(L->d->css, cs->anim_name, &ckf) : 0;
+    uint8_t tr_on = 0;
+    float tr_dur[2] = { 0, 0 }, tr_delay[2] = { 0, 0 };
+    css_ease_t tr_ease[2] = { css_ease_default, css_ease_default };
+    if (cs && (cs->set2 & CP2_TRANS)) {
+        int n = cs->tr_n ? cs->tr_n : 1;
+        for (int i = 0; i < n; i++) {
+            uint8_t pm = cs->tr_n ? cs->tr_prop[i] : (CSS_TP_TRANSFORM | CSS_TP_OPACITY);
+            float du = cs->tr_nd ? cs->tr_dur[i % cs->tr_nd] : 0;
+            if (!pm || du <= 0) continue;
+            for (int k = 0; k < 2; k++)
+                if (pm & (1 << k)) {
+                    tr_on |= (uint8_t)(1 << k);
+                    tr_dur[k] = du;
+                    tr_delay[k] = cs->tr_ndl ? cs->tr_delay[i % cs->tr_ndl] : 0;
+                    tr_ease[k] = cs->tr_ne ? cs->tr_ease[i % cs->tr_ne] : css_ease_default;
+                }
+        }
+    }
+    if ((has_tf || has_op || nckf || tr_on) && !s->hidden && s->block) {
         hdoc_t *d = L->d;
         if (d->ntf >= d->ctf) {
             int nc = d->ctf ? d->ctf * 2 : 16;
@@ -2212,9 +2235,47 @@ static void open_tag(lay_t *L, const hop_t *o) {
         if (a) {
             float k = html_css_scale();
             htf_t *t = &d->tfs[d->ntf];
-            t->sx = cs->tf[0]; t->sy = cs->tf[1];
-            t->tx = cs->tf[2] * k; t->txp = cs->tf[3] / 100;
-            t->ty = cs->tf[4] * k; t->typ = cs->tf[5] / 100;
+            memset(t, 0, sizeof(*t));
+            t->sx = t->sy = 1;
+            if (cs->set2 & CP2_TRANSFORM) {
+                t->sx = cs->tf[0]; t->sy = cs->tf[1];
+                t->tx = cs->tf[2] * k; t->txp = cs->tf[3] / 100;
+                t->ty = cs->tf[4] * k; t->typ = cs->tf[5] / 100;
+            }
+            t->opacity = (cs->set2 & CP2_OPACITY) ? cs->opacity : 1;
+            t->op = s->op;
+            if (nckf && d->nkf + nckf <= 4096) {
+                if (d->nkf + nckf > d->ckf) {
+                    int nc = d->ckf ? d->ckf * 2 : 32;
+                    while (nc < d->nkf + nckf) nc *= 2;
+                    hkf_t *nk = realloc(d->kfs, sizeof(hkf_t) * (size_t)nc);
+                    if (nk) { d->kfs = nk; d->ckf = nc; }
+                }
+                if (d->nkf + nckf <= d->ckf) {
+                    t->kf0 = d->nkf;
+                    t->nkf = nckf;
+                    for (int q = 0; q < nckf; q++) {
+                        hkf_t *h = &d->kfs[d->nkf++];
+                        const css_kf_t *c = &ckf[q];
+                        h->off = c->off; h->has = c->has; h->ease = c->ease; h->opacity = c->opacity;
+                        h->sx = c->tf[0]; h->sy = c->tf[1];
+                        h->tx = c->tf[2] * k; h->txp = c->tf[3] / 100;
+                        h->ty = c->tf[4] * k; h->typ = c->tf[5] / 100;
+                    }
+                    t->a_name = cs->anim_name;
+                    t->a_dur = cs->anim_dur;
+                    t->a_delay = (cs->anim_set & CA_DELAY) ? cs->anim_delay : 0;
+                    t->a_iter = (cs->anim_set & CA_ITER) ? cs->anim_iter : 1;
+                    t->a_dir = cs->anim_dir;
+                    t->a_fill = cs->anim_fill;
+                    t->a_paused = cs->anim_paused;
+                    t->a_ease = (cs->anim_set & CA_EASE) ? cs->anim_ease : css_ease_default;
+                }
+            }
+            t->tr_on = tr_on;
+            memcpy(t->tr_dur, tr_dur, sizeof(tr_dur));
+            memcpy(t->tr_delay, tr_delay, sizeof(tr_delay));
+            memcpy(t->tr_ease, tr_ease, sizeof(tr_ease));
             if (cs->set2 & CP2_TORIGIN) { t->oxp = cs->tor[0] / 100; t->ox = cs->tor[1] * k; t->oyp = cs->tor[2] / 100; t->oy = cs->tor[3] * k; }
             else { t->oxp = t->oyp = 0.5f; t->ox = t->oy = 0; }
             a->off = d->ntf++;
@@ -2358,6 +2419,7 @@ void html_layout(hdoc_t *d, int width) {
     s->clip = s->clipb = -1;
     s->tf = s->tfb = -1;
     d->ntf = 0;
+    d->nkf = 0;
     L.line_h = line_height(s->size);
     for (int i = 0; i < d->nops; i++) {
         const hop_t *o = &d->ops[i];
