@@ -31,6 +31,12 @@ void mkdirs(const char *path) {
     mkdir(tmp, 0755);
 }
 
+void media_dir(char *buf, int len) {
+    const char *m = getenv("NUR_MEDIA");
+    if (m && *m) snprintf(buf, (size_t)len, "%s", m);
+    else snprintf(buf, (size_t)len, "%s/media", data_dir());
+}
+
 void data_path(char *buf, int len, const char *rel) {
     snprintf(buf, (size_t)len, "%s/%s", data_dir(), rel);
     char dir[512];

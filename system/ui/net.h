@@ -54,6 +54,7 @@ typedef struct {
     char content_type[96];
     char acao[160];       /* Access-Control-Allow-Origin (JavaScript so'rovlari uchun) */
     int acac;             /* Access-Control-Allow-Credentials: true */
+    char filename[128];   /* Content-Disposition: filename=… (bo'lsa) */
 } http_info_t;
 
 /* Qo'shimcha so'rov parametrlari (NULL — oddiy GET). */

@@ -4,6 +4,9 @@
  * orqaga qaytish, qidiruv, bir nechta varaq (tab) va chimdib kattalashtirish. JavaScript bajarilmaydi.
  * Ilova sandbox ichida, faqat Internet ruxsati bilan ishlaydi.
  */
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <math.h>
 #include <pthread.h>
@@ -11,7 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "../cookies.h"
 #include "../webstore.h"
@@ -26,7 +31,7 @@
 
 #define HOME_URL   "about:home"
 #define MAX_HIST   64
-#define MAX_PAGE   (4u << 20)
+#define MAX_PAGE   (16u << 20)
 #define MAX_IMGS   80
 #define MAX_TABS   8
 
@@ -225,6 +230,59 @@ static void start_images(void) {
     pthread_attr_destroy(&at);
 }
 
+/* ---------- Yuklab olish ---------- */
+/* Fayl nomi: Content-Disposition yoki manzilning oxirgi qismi; xavfli belgilar almashtiriladi. */
+static int save_download(const char *url, const char *hint, const unsigned char *data, size_t len, char *name, int nlen) {
+    char base[160] = "";
+    if (hint && hint[0]) snprintf(base, sizeof(base), "%s", hint);
+    else {
+        const char *p = strstr(url, "://");
+        p = p ? strchr(p + 3, '/') : NULL;
+        if (p) {
+            int e = (int)strcspn(p, "?#");
+            const char *s = p + e;
+            while (s > p && s[-1] != '/') s--;
+            int n = (int)(p + e - s);
+            /* %XX ni ochamiz */
+            int o = 0;
+            for (int i = 0; i < n && o < (int)sizeof(base) - 1; i++) {
+                if (s[i] == '%' && i + 2 < n && isxdigit((unsigned char)s[i + 1]) && isxdigit((unsigned char)s[i + 2])) {
+                    char hx[3] = { s[i + 1], s[i + 2], 0 };
+                    base[o++] = (char)strtol(hx, NULL, 16);
+                    i += 2;
+                } else base[o++] = s[i];
+            }
+            base[o] = 0;
+        }
+    }
+    for (char *c = base; *c; c++)
+        if (*c == '/' || *c == '\\' || (unsigned char)*c < 32) *c = '_';
+    while (base[0] == '.') memmove(base, base + 1, strlen(base));
+    if (!base[0]) snprintf(base, sizeof(base), "yuklanma");
+    char dir[512], path[800];
+    media_dir(dir, sizeof(dir));
+    snprintf(path, sizeof(path), "%s/Yuklanmalar", dir);
+    mkdir(path, 02770);
+    const char *dot = strrchr(base, '.');
+    int stem = dot && dot != base ? (int)(dot - base) : (int)strlen(base);
+    for (int i = 1; i < 1000; i++) {
+        if (i == 1) snprintf(name, (size_t)nlen, "%s", base);
+        else snprintf(name, (size_t)nlen, "%.*s (%d)%s", stem, base, i, base + stem);
+        snprintf(path, sizeof(path), "%s/Yuklanmalar/%s", dir, name);
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0660);
+        if (fd < 0) { if (errno == EEXIST) continue; return -1; }
+        size_t off = 0;
+        while (off < len) {
+            ssize_t w = write(fd, data + off, len - off);
+            if (w <= 0) { close(fd); unlink(path); return -1; }
+            off += (size_t)w;
+        }
+        if (close(fd) < 0) { unlink(path); return -1; }
+        return 0;
+    }
+    return -1;
+}
+
 /* ---------- Sahifa yuklovchi oqim ---------- */
 static void *page_worker(void *arg) {
     int gen = (int)(long)arg;
@@ -252,8 +310,18 @@ static void *page_worker(void *arg) {
             snprintf(h, sizeof(h), "<img src=\"%s\">", fu);
             d = html_parse(h, (int)strlen(h), fu, NULL);
         } else {
-            snprintf(err, sizeof(err), "Bu fayl turini ochib boʻlmaydi (%.60s)", ct);
-            st = -20;
+            /* boshqa turlar — umumiy xotiraga yuklab olinadi */
+            char name[160];
+            if (save_download(fu, info.filename, data, len, name, sizeof(name)) == 0) {
+                snprintf(err, sizeof(err), "Yuklab olindi: Yuklanmalar/%.80s", name);
+                char msg[200];
+                snprintf(msg, sizeof(msg), "Yuklab olindi: %.120s", name);
+                notify_post("Brauzer", msg);
+                st = -21;
+            } else {
+                snprintf(err, sizeof(err), "Faylni saqlab boʻlmadi (%.60s)", ct);
+                st = -20;
+            }
         }
     }
     free(data);
@@ -1286,9 +1354,24 @@ static void draw(surface_t *s, rect_t c) {
     gfx_set_clip(s, c);
 
     if (status_msg[0] && !tab_view) {
-        rect_t m = rect_make(c.x + DP(32), pr.y + DP(40), c.w - DP(64), DP(200));
-        gfx_fill_rrect(s, m, DP(24), theme.surface);
-        text_wrap(s, FONT_REGULAR, DP(26), rect_inset(m, DP(28)), DP(36), theme.danger, status_msg, 4, NULL, NULL);
+        if (!strncmp(status_msg, "Yuklab olindi", 13)) {
+            /* yuklab olindi: yashil belgi bilan ixcham karta */
+            rect_t m = rect_make(c.x + DP(32), pr.y + DP(40), c.w - DP(64), DP(116));
+            gfx_shadow(s, m, DP(24), DP(14), RGBA(0, 0, 0, 40));
+            gfx_fill_rrect(s, m, DP(24), theme.surface);
+            float cx = m.x + DP(58), cy = m.y + m.h / 2.0f;
+            gfx_fill_circle(s, cx, cy, DP(28), RGB(40, 170, 90));
+            gfx_line(s, cx, cy - DP(13), cx, cy + DP(9), DP(5), RGB(255, 255, 255));
+            gfx_line(s, cx - DP(10), cy, cx, cy + DP(10), DP(5), RGB(255, 255, 255));
+            gfx_line(s, cx + DP(10), cy, cx, cy + DP(10), DP(5), RGB(255, 255, 255));
+            text_draw(s, FONT_MEDIUM, DP(27), m.x + DP(108), m.y + DP(18), theme.text, "Yuklab olindi");
+            text_wrap(s, FONT_REGULAR, DP(24), rect_make(m.x + DP(108), m.y + DP(60), m.w - DP(130), DP(40)), DP(32),
+                      theme.text2, status_msg + 15, 1, NULL, NULL);
+        } else {
+            rect_t m = rect_make(c.x + DP(32), pr.y + DP(40), c.w - DP(64), DP(200));
+            gfx_fill_rrect(s, m, DP(24), theme.surface);
+            text_wrap(s, FONT_REGULAR, DP(26), rect_inset(m, DP(28)), DP(36), theme.danger, status_msg, 4, NULL, NULL);
+        }
     }
 
     /* Yuqori panel */
@@ -1737,5 +1820,5 @@ const app_t app_browser = {
     .c1 = RGB(60, 140, 255), .c2 = RGB(30, 90, 220),
     .icon = icon, .open = open_app, .draw = draw, .event = event, .tick = tick,
     .wants_keyboard = wants_keyboard,
-    .perms = PERM_INTERNET,
+    .perms = PERM_INTERNET | PERM_STORAGE,
 };

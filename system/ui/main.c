@@ -1157,6 +1157,7 @@ static void setup(int w, int h, const char *fonts) {
     W = w; H = h;
     ui_scale = W / 720.0f;
     sandbox_migrate();
+    sandbox_media_init();
     prefs_load();
     theme_set(prefs_get_int("dark_mode", 0));
     if (font_init(fonts) < 0) fprintf(stderr, "shell: shriftlar yuklanmadi — matn ko'rinmaydi\n");

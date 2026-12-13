@@ -9,7 +9,10 @@ enum {
     PERM_INTERNET = 1 << 0,  /* tarmoqqa chiqish */
     PERM_SYSTEM   = 1 << 1,  /* tizim: qayta yuklash, o'chirish, ruxsatlarni boshqarish (faqat ichki ilovalar) */
     PERM_INSTALL  = 1 << 2,  /* ilova o'rnatish (faqat ichki ilovalar: Do'kon) */
+    PERM_STORAGE  = 1 << 3,  /* umumiy xotira /data/media (faqat ichki ilovalar: Fayllar, Brauzer) */
 };
+/* Umumiy xotira guruhi: /data/media egasi root:MEDIA_GID, 02770. */
+#define MEDIA_GID 9100
 /* Foydalanuvchidan so'raladigan ("xavfli") ruxsatlar; qolganlari faqat ichki ilovalarga beriladi. */
 #define PERM_USER_MASK PERM_INTERNET
 #define INSTALLED_UID_BASE 10100
@@ -22,5 +25,7 @@ int sandbox_uid(int app_index);
 void sandbox_app_dir(const char *app_id, char *buf, int len);
 /* Eski joylashuvdagi ma'lumotlarni ko'chirish (shell ishga tushganda). */
 void sandbox_migrate(void);
+/* Umumiy xotira papkalarini yaratadi (shell ishga tushganda). */
+void sandbox_media_init(void);
 
 #endif

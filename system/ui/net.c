@@ -636,6 +636,20 @@ static int http_once(const char *url, const http_req_t *rq, unsigned char **out,
         header_value((char *)resp, "content-type", info->content_type, sizeof(info->content_type));
         header_value((char *)resp, "access-control-allow-origin", info->acao, sizeof(info->acao));
         info->acac = header_has((char *)resp, "access-control-allow-credentials", "true");
+        char cd[320];
+        info->filename[0] = 0;
+        if (header_value((char *)resp, "content-disposition", cd, sizeof(cd))) {
+            char *f = strcasestr(cd, "filename=");
+            if (f) {
+                f += 9;
+                int q = *f == '"';
+                if (q) f++;
+                int n = 0;
+                while (f[n] && n < (int)sizeof(info->filename) - 1 && (q ? f[n] != '"' : (f[n] != ';' && f[n] != ' '))) n++;
+                memcpy(info->filename, f, (size_t)n);
+                info->filename[n] = 0;
+            }
+        }
     }
     if (rq && rq->cookies) { /* Set-Cookie (bir nechta bo'lishi mumkin) */
         for (char *p = strstr((char *)resp, "\r\n"); p; p = strstr(p, "\r\n")) {

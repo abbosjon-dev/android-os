@@ -91,6 +91,22 @@ void sandbox_migrate(void) {
     }
 }
 
+void sandbox_media_init(void) {
+    static const char *const sub[] = { "Yuklanmalar", "Hujjatlar", "Rasmlar" };
+    char m[512], p[600];
+    media_dir(m, sizeof(m));
+    mkdirs(m);
+    int root = geteuid() == 0;
+    if (root) { if (chown(m, 0, MEDIA_GID) < 0) perror("sandbox: media chown"); chmod(m, 02770); }
+    for (int i = 0; i < 3; i++) {
+        snprintf(p, sizeof(p), "%s/%s", m, sub[i]);
+        if (mkdir(p, 02770) == 0 && root) {
+            if (chown(p, 0, MEDIA_GID) < 0) perror("sandbox: media chown");
+            chmod(p, 02770);
+        }
+    }
+}
+
 /* Papka va undagi fayllarni (bir daraja) ilovaga berish. */
 static void chown_tree(const char *dir, uid_t uid) {
     if (chown(dir, uid, uid) < 0) return;
@@ -137,8 +153,15 @@ int sandbox_enter(const char *app_id, int app_uid, unsigned perms) {
     setrlimit(RLIMIT_NPROC, &nproc);
     setrlimit(RLIMIT_CORE, &core);
 
-    /* 4. Root'dan voz kechish (qaytib bo'lmaydi) */
-    if (setgroups(0, NULL) < 0 || setresgid(uid, uid, uid) < 0 || setresuid(uid, uid, uid) < 0) {
+    /* 4. Root'dan voz kechish (qaytib bo'lmaydi); umumiy xotira — qo'shimcha guruh orqali */
+    gid_t media = MEDIA_GID;
+    if (perms & PERM_STORAGE) {
+        char m[512];
+        media_dir(m, sizeof(m));
+        setenv("NUR_MEDIA", m, 1);
+        umask(007); /* guruhdagi boshqa ilovalar ham o'qiy/yoza olsin */
+    }
+    if (setgroups((perms & PERM_STORAGE) ? 1 : 0, &media) < 0 || setresgid(uid, uid, uid) < 0 || setresuid(uid, uid, uid) < 0) {
         perror("sandbox: setuid");
         return -1;
     }

@@ -94,7 +94,7 @@ void ui_app_icon(surface_t *s, const app_t *a, rect_t r);
 void draw_logo(surface_t *s, float cx, float cy, float size);
 
 extern const app_t app_settings, app_clock, app_calculator, app_monitor, app_about, app_notes, app_weather, app_network,
-    app_store, app_browser;
+    app_store, app_browser, app_files;
 
 /* Tizimga buyruq. shell'da — init'ga signal; ilova jarayonida — shell'ga so'rov
  * (ui_system_hook orqali; shell ilovaning PERM_SYSTEM ruxsatini tekshiradi). */
