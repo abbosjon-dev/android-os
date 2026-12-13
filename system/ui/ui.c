@@ -293,6 +293,12 @@ void ui_request_lock(int op) {
     else if (ui_lock_hook) ui_lock_hook(op);
 }
 
+void (*ui_alert_hook)(void);
+void ui_request_alert(void) {
+    if (ui_sysreq_hook) ui_sysreq_hook(MSG_ALERT, "", 0, 0);
+    else if (ui_alert_hook) ui_alert_hook();
+}
+
 void ui_request_install(const char *pkg_path) {
     if (ui_sysreq_hook) ui_sysreq_hook(MSG_INSTALL, pkg_path, 0, 0);
 }

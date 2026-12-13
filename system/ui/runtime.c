@@ -14,6 +14,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "ipc.h"
@@ -95,8 +96,18 @@ int nur_app_run(const app_t *app) {
     surface_t surf = { 0 };
     rect_t content = { 0 };
     int configured = 0, can_draw = 1, dirty = 0;
+    double last_bg = 0;
 
     for (;;) {
+        if (app->bg) {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            double t = ts.tv_sec + ts.tv_nsec / 1e9;
+            if (t - last_bg >= 1.0) {
+                last_bg = t;
+                if (app->bg()) dirty = 1;
+            }
+        }
         if (configured && can_draw && !dirty && app->tick && app->tick()) dirty = 1;
         if (configured && can_draw && dirty) {
             gfx_reset_clip(&surf);
@@ -107,7 +118,7 @@ int nur_app_run(const app_t *app) {
             can_draw = 0;
             dirty = 0;
         }
-        int timeout = (app->tick && can_draw) ? 33 : -1;
+        int timeout = (app->tick && can_draw) ? 33 : app->bg ? 1000 : -1;
         struct pollfd p = { .fd = sock, .events = POLLIN };
         int r = poll(&p, 1, timeout);
         if (r < 0 && errno != EINTR) break;

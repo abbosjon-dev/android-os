@@ -339,6 +339,8 @@ static int path_in_app_dir(const app_t *a, const char *path) {
 }
 
 /* Ilovadan kelgan xabarlarni o'qiydi. Ekran yangilanishi kerak bo'lsa 1. */
+static void alert_from(const app_t *a);
+
 static int remote_read(const app_t *a, remote_t *r) {
     int changed = 0;
     static ipc_big_t big;
@@ -439,6 +441,10 @@ static int remote_read(const app_t *a, remote_t *r) {
             } else {
                 run_pkg("remove", m.text);
             }
+            changed = 1;
+            break;
+        case MSG_ALERT:
+            if (a->bg && !a->exec) alert_from(a);
             changed = 1;
             break;
         case MSG_INSTALL:
@@ -939,6 +945,58 @@ static void screen_wake(void) {
     last_input = now_s();
 }
 
+/* Budilnik/taymer: ekranni yoqadi va ilovani ochadi (qulf bo'lsa — qulf ochilgandan keyin). */
+static const app_t *pending_alert;
+
+static void alert_from(const app_t *a) {
+    fprintf(stderr, "shell: %s diqqat so'radi\n", a->id);
+    if (screen_off) screen_wake();
+    last_input = now_s();
+    if (lock_active()) { pending_alert = a; return; }
+    pending_alert = NULL;
+    if (current != a) {
+        if (current) go_home();
+        open_app(a);
+        anim_start = -1;
+        closing = NULL;
+    }
+}
+
+static void inproc_alert(void) {
+    /* shell ichida: qaysi ilova so'raganini bilmaymiz — fon ishi bor yagona ilova soat */
+    const app_t *a = app_find("clock");
+    if (a) alert_from(a);
+}
+
+/* Fon ishi bor ichki ilovalar: jarayon rejimida fonda ishga tushiriladi (yiqilsa 30 s dan keyin qayta),
+ * shell ichida esa bg() ni o'zimiz chaqiramiz. */
+static int background_step(void) {
+    static double last_run, last_try[64];
+    double t = now_s();
+    if (t - last_run < 1.0) return 0;
+    last_run = t;
+    int changed = 0;
+    if (pending_alert && !lock_active()) {
+        const app_t *a = pending_alert;
+        alert_from(a);
+        changed = 1;
+    }
+    for (int i = 0; i < nur_app_count && i < 64; i++) {
+        const app_t *a = nur_apps[i];
+        if (!a->bg) continue;
+        if (!use_remote) {
+            if (a->bg() && current == a) changed = 1;
+            continue;
+        }
+        remote_t *r = remote_of(a);
+        if (!r || r->pid > 0) continue;
+        if (last_try[i] > 0 && t - last_try[i] < 30) continue;
+        last_try[i] = t;
+        if (remote_start(a, r) == 0) fprintf(stderr, "shell: %s fonda ishga tushirildi\n", a->id);
+    }
+    return changed;
+}
+
 /* Faolsizlik: "screen_timeout" soniyadan keyin ekran o'chadi va qulflanadi. */
 static int idle_check(void) {
     int t = prefs_get_int(PREF_SCREEN_TIMEOUT, SCREEN_TIMEOUT_DEFAULT);
@@ -1110,6 +1168,7 @@ static void setup(int w, int h, const char *fonts) {
     lock_init(W, H);
     lock_changed_hook = lock_changed;
     ui_lock_hook = lock_setup;
+    ui_alert_hook = inproc_alert;
     if (prefs_get_int(PREF_LOCK_PIN, 0) != lock_has_pin()) prefs_set_int(PREF_LOCK_PIN, lock_has_pin());
 }
 
@@ -1164,6 +1223,7 @@ static int run_snapshot(int argc, char **argv, const char *fonts) {
             double until = now_s() + atof(argv[++i]);
             while (now_s() < until) {
                 if (current && current->tick) current->tick();
+                background_step();
                 usleep(50000);
             }
         } else if (!strcmp(argv[i], "--hold") && i + 1 < argc) {
@@ -1252,6 +1312,7 @@ int main(int argc, char **argv) {
                 if (pkg_jobs[i].pid > 0) pkg_job_read(&pkg_jobs[i]);
             update_check();
         }
+        if (background_step()) dirty = 1;
         if (idle_check()) dirty = 1;
         if (screen_off) {
             if (dirty) { gfx_clear(frame, RGB(0, 0, 0)); display_present(d, frame); }

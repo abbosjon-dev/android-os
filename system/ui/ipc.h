@@ -39,6 +39,7 @@ enum {
     MSG_CLIP_GET,       /* buferni so'rash → MSG_CLIP_DATA (faqat oldingi plandagi ilova) */
     MSG_WIFI,           /* wifid buyrug'i (xabardan keyin a bayt matn; PERM_SYSTEM kerak) */
     MSG_LOCK,           /* a = LOCK_OP_SET / LOCK_OP_REMOVE: shell PIN oynasini ochadi (PERM_SYSTEM kerak) */
+    MSG_ALERT,          /* ekranni yoqib, ilovani ochish (budilnik); faqat app_t.bg bor ichki ilovalar */
 };
 
 typedef struct {

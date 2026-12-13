@@ -84,6 +84,9 @@ typedef struct app {
     int uid;                               /* 0 — ichki ilova (uid = 10000 + tartib raqami) */
     const uint32_t *icon_px;               /* paketdagi res/icon.png (icon_w × icon_h), NULL — yo'q */
     int icon_w, icon_h;
+    /* Fon ishi (ixtiyoriy, faqat ichki ilovalar): ilova ekranda bo'lmasa ham taxminan har soniyada
+     * chaqiriladi; shell bunday ilovani yuklanishda fonda ishga tushiradi. 1 — qayta chizish kerak. */
+    int (*bg)(void);
 } app_t;
 
 void ui_app_icon(surface_t *s, const app_t *a, rect_t r);
@@ -106,6 +109,9 @@ void ui_request_uninstall(const char *app_id);                          /* Sozla
 void ui_request_install(const char *pkg_path);                          /* Do'kon */
 /* Ekran qulfi: 1 — PIN o'rnatish/o'zgartirish, 2 — o'chirish (Sozlamalar). Oynani shell chizadi. */
 void ui_request_lock(int op);
+/* Diqqat so'rovi (budilnik/taymer): ekran yonadi va ilova oldingi planga chiqadi (faqat fon ishi bor ichki ilovalar). */
+void ui_request_alert(void);
+extern void (*ui_alert_hook)(void);   /* shell ichida (ilovalar shell jarayonida bo'lsa) */
 extern void (*ui_lock_hook)(int op);   /* shell ichida (test rejimi) */
 extern void (*ui_sysreq_hook)(int type, const char *text, int a, int b);
 
