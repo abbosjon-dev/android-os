@@ -28,6 +28,7 @@
 #include "../textedit.h"
 #include "../ui.h"
 #include "browser_js.h"
+#include "../canvas.h"
 
 #define HOME_URL   "about:home"
 #define MAX_HIST   64
@@ -83,6 +84,9 @@ static scroll_t sc;
 static char status_msg[160];
 static double load_t0;
 static rect_t last_pr;
+static dnode_t *ptr_target; /* sensor hodisalari nishoni (barmoq ko'tarilguncha) */
+static int ptr_block;
+
 
 /* Rasmlar (joriy hujjat uchun, doc->imgs bilan parallel) */
 typedef struct {
@@ -91,6 +95,7 @@ typedef struct {
     int w, h;
     uint32_t *disp;     /* ko'rsatish o'lchamida */
     int dw, dh;
+    unsigned cgen;      /* canvas: disp qaysi holatdan olingan */
 } img_t;
 static img_t *imgs;
 static int nimgs, img_dirty, img_gen, img_thread_on;
@@ -476,6 +481,7 @@ static void anim_reset(void);
 
 static void adopt_page(void) {
     anim_reset();
+    ptr_target = NULL;
     pthread_mutex_lock(&mu);
     hdoc_t *d = pg.doc;
     pg.doc = NULL;
@@ -930,8 +936,17 @@ static void js_scroll_to(int op, double left, double top) {
 }
 
 static void js_flush(void);
+static const uint32_t *js_img_pixels(int i, int *w, int *h, int *nw, int *nh) {
+    if (!doc || i < 0 || i >= nimgs || i >= doc->nimgs || imgs[i].state != 2 || !imgs[i].px) return NULL;
+    *w = imgs[i].w;
+    *h = imgs[i].h;
+    *nw = doc->imgs[i].nat_w > 0 ? doc->imgs[i].nat_w : imgs[i].w;
+    *nh = doc->imgs[i].nat_h > 0 ? doc->imgs[i].nat_h : imgs[i].h;
+    return imgs[i].px;
+}
+
 static const bjs_host_t js_host = { js_navigate, js_alert, js_field_get, js_field_set, js_width, js_page_url, js_session_id,
-                                    js_metrics, js_scroll_to, js_flush };
+                                    js_metrics, js_scroll_to, js_flush, js_img_pixels };
 
 static void init_field(int i) {
     memset(&flds[i], 0, sizeof(flds[i])); /* te_init eski ls/le ni qayta ishlatadi */
@@ -954,7 +969,7 @@ static void js_sync_res(void) {
         if (ni) {
             memset(ni + nimgs, 0, sizeof(img_t) * (size_t)(doc->nimgs - nimgs));
             for (int i = nimgs; i < doc->nimgs; i++)
-                if (i >= MAX_IMGS) ni[i].state = 3;
+                if (i >= MAX_IMGS || doc->imgs[i].canvas) ni[i].state = 3; /* canvas yuklanmaydi */
             imgs = ni;
             nimgs = doc->nimgs;
             grew = 1;
@@ -1050,7 +1065,7 @@ static dnode_t *js_target(rect_t pr, int x, int y) {
     if (best->kind == HB_IMG && best->img >= 0 && doc->dom) {
         for (int i = 0; i < doc->dom->nby_op; i++) {
             dnode_t *n = doc->dom->by_op[i];
-            if (n && n->type == DN_ELEM && n->a == best->img && !strcmp(dom_tag_name(n), "IMG")) return n;
+            if (n && n->type == DN_ELEM && n->a == best->img && (!strcmp(dom_tag_name(n), "IMG") || !strcmp(dom_tag_name(n), "CANVAS"))) return n;
         }
     }
     dnode_t *n = dom_node_at(doc, best->op);
@@ -1082,7 +1097,8 @@ static void install_doc(hdoc_t *d, const char *fu, int secure, int st) {
     pthread_mutex_lock(&mu);
     nimgs = doc->nimgs;
     imgs = calloc((size_t)(nimgs ? nimgs : 1), sizeof(img_t));
-    for (int i = MAX_IMGS; i < nimgs; i++) imgs[i].state = 3;
+    for (int i = 0; i < nimgs; i++)
+        if (i >= MAX_IMGS || doc->imgs[i].canvas) imgs[i].state = 3;
     pthread_mutex_unlock(&mu);
     lay_w = -1;
     memset(&sc, 0, sizeof(sc));
@@ -1189,6 +1205,7 @@ static void restore_tab(int i) {
 static void switch_tab(int i) {
     if (i == cur_tab || i < 0 || i >= ntabs) return;
     anim_reset();
+    ptr_target = NULL;
     stash_tab();
     restore_tab(i);
 }
@@ -1277,7 +1294,31 @@ static uint32_t mul_alpha(uint32_t c, float k) {
     return (c & 0xFFFFFFu) | ((uint32_t)(a * k + 0.5f) << 24);
 }
 
+/* <canvas>: piksellar canvas_t da (zichlik bilan), kerak bo'lsa box o'lchamiga moslanadi */
+static void draw_canvas(surface_t *s, hbox_t *b, int x, int y, float al) {
+    struct canvas *cv = doc->imgs[b->img].cv;
+    if (!cv || b->w <= 0 || b->h <= 0) return;
+    int cw, ch;
+    const uint32_t *px = canvas_pixels(cv, &cw, &ch);
+    if (!px) return;
+    int ia = (int)(al * 255 + 0.5f);
+    if (cw == b->w && ch == b->h) { gfx_blit_alpha(s, x, y, cw, ch, px, cw, ia); return; }
+    if ((long long)b->w * b->h > 4096LL * 4096) return;
+    img_t *im = b->img < nimgs ? &imgs[b->img] : NULL;
+    if (!im) return;
+    unsigned g = canvas_gen(cv);
+    if (!im->disp || im->dw != b->w || im->dh != b->h || im->cgen != g) {
+        free(im->disp);
+        im->disp = image_scale(px, cw, ch, b->w, b->h);
+        im->dw = b->w;
+        im->dh = b->h;
+        im->cgen = g;
+    }
+    if (im->disp) gfx_blit_alpha(s, x, y, b->w, b->h, im->disp, b->w, ia);
+}
+
 static void draw_image(surface_t *s, hbox_t *b, int x, int y, float al) {
+    if (doc && b->img >= 0 && b->img < doc->nimgs && doc->imgs[b->img].canvas) { draw_canvas(s, b, x, y, al); return; }
     img_t *im = b->img >= 0 && b->img < nimgs ? &imgs[b->img] : NULL;
     if (!im || im->state != 2 || !im->px) {
         gfx_fill_rrect(s, rect_make(x, y, b->w, b->h), DP(8), mul_alpha(theme.surface2, al));
@@ -1987,6 +2028,36 @@ static void event(const event_t *ev, rect_t c) {
             rng_field = rb->field;
             range_set_x(pr, rng_field, ev->x);
             return;
+        }
+    }
+    /* JavaScript: pointer/touch/mouse hodisalari. touchstart/touchmove da preventDefault() —
+     * sahifa aylanmaydi va click bo'lmaydi (canvas'da chizish uchun). */
+    if (doc && bjs_active(doc) && (ev->type == EV_POINTER_DOWN || (ptr_target && (ev->type == EV_POINTER_MOVE || ev->type == EV_POINTER_UP)))) {
+        static const char *const nm[3][3] = { { "pointerdown", "touchstart", "mousedown" },
+                                              { "pointermove", "touchmove", "mousemove" },
+                                              { "pointerup", "touchend", "mouseup" } };
+        int kind = ev->type == EV_POINTER_DOWN ? 0 : ev->type == EV_POINTER_MOVE ? 1 : 2;
+        if (kind == 0) { ptr_target = js_target(pr, ev->x, ev->y); ptr_block = 0; }
+        if (ptr_target) {
+            double k = html_css_scale();
+            double cx = (ev->x - pr.x - margin()) / k, cy = (ev->y - pr.y - margin()) / k, py = cy + sc.offset / k;
+            int gen = doc_gen, block = 0;
+            for (int i = 0; i < 3; i++) {
+                js_nav_on = 0;
+                pthread_mutex_lock(&mu);
+                int pv = bjs_dispatch_pt(doc, ptr_target, nm[kind][i], cx, cy, cx, py, kind == 2);
+                pthread_mutex_unlock(&mu);
+                if (pv && i == 1) block = 1;
+                if (gen != doc_gen || !doc) { ptr_target = NULL; return; }
+            }
+            js_after();
+            if (gen != doc_gen || !doc) { ptr_target = NULL; return; }
+            if (block && kind < 2) ptr_block = 1;
+            if (kind == 2) ptr_target = NULL;
+            if (ptr_block) {
+                if (kind == 2) { ptr_block = 0; sc.dragging = 0; sc.velocity = 0; sc.moved = 0; lp_down = 0; }
+                return;
+            }
         }
     }
     /* ichki aylantiriladigan blok (overflow: auto) barmoqni birinchi bo'lib oladi */

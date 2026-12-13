@@ -17,6 +17,8 @@
 #include "../cookies.h"
 #include "../webstore.h"
 #include "../net.h"
+#include "../canvas.h"
+#include "../css.h"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wcast-function-type"
 #include "quickjs.h"
@@ -1189,6 +1191,182 @@ static JSValue w_resolve(JSContext *ctx, JSValueConst t, int argc, JSValueConst 
     return JS_NewString(ctx, out);
 }
 
+/* ---------- <canvas> 2D: D.cv(canvas, op, ...) ---------- */
+static double num(JSContext *ctx, int argc, JSValueConst *argv, int i) {
+    double v = NAN;
+    if (i < argc) JS_ToFloat64(ctx, &v, argv[i]);
+    return v;
+}
+
+static himg_t *canvas_img(hdoc_t *d, dnode_t *n) {
+    if (!n || n->type != DN_ELEM || n->tag != T_CANVAS || n->a < 0 || n->a >= d->nimgs || !d->imgs[n->a].canvas) return NULL;
+    return &d->imgs[n->a];
+}
+
+/* rang matni → ARGB. 0 — xato */
+static int js_color(JSContext *ctx, JSValueConst v, uint32_t *out) {
+    size_t l;
+    const char *s = JS_ToCStringLen(ctx, &l, v);
+    if (!s) return 0;
+    int ok = css_color(s, (int)l, out);
+    JS_FreeCString(ctx, s);
+    return ok;
+}
+
+static JSValue n_cv(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    himg_t *im = canvas_img(d, n);
+    if (!im) return JS_ThrowTypeError(ctx, "canvas kutilgan");
+    int op = -1;
+    if (argc > 1) JS_ToInt32(ctx, &op, argv[1]);
+    if (op == 33) { /* o'lcham */
+        JSValue a = JS_NewArray(ctx);
+        JS_SetPropertyUint32(ctx, a, 0, JS_NewInt32(ctx, im->attr_w));
+        JS_SetPropertyUint32(ctx, a, 1, JS_NewInt32(ctx, im->attr_h));
+        return a;
+    }
+    if (!im->cv) {
+        im->cv = canvas_new(im->attr_w, im->attr_h, html_css_scale());
+        if (!im->cv) return JS_ThrowRangeError(ctx, "canvas uchun xotira yetmadi");
+    }
+    canvas_t *c = im->cv;
+    if (canvas_css_w(c) != (im->attr_w < 1 ? 1 : im->attr_w) || canvas_css_h(c) != (im->attr_h < 1 ? 1 : im->attr_h))
+        canvas_resize(c, im->attr_w, im->attr_h);
+#define A(i) num(ctx, argc, argv, (i) + 2)
+    switch (op) {
+    case 0: return JS_TRUE;
+    case 1: cv_save(c); break;
+    case 2: cv_restore(c); break;
+    case 3: {
+        double m[6];
+        for (int i = 0; i < 6; i++) m[i] = A(i);
+        int reset = argc > 8 && JS_ToBool(ctx, argv[8]);
+        cv_transform(c, m, reset);
+        break;
+    }
+    case 35: {
+        double m[6];
+        cv_get_transform(c, m);
+        JSValue a = JS_NewArray(ctx);
+        for (int i = 0; i < 6; i++) JS_SetPropertyUint32(ctx, a, (uint32_t)i, JS_NewFloat64(ctx, m[i]));
+        return a;
+    }
+    case 4: { /* bo'yoq: stroke, kind, rang | x0 y0 r0 x1 y1 r1 [off, rang, ...] */
+        int stroke = argc > 2 && JS_ToBool(ctx, argv[2]);
+        int kind = 0;
+        if (argc > 3) JS_ToInt32(ctx, &kind, argv[3]);
+        cv_paint_t p;
+        memset(&p, 0, sizeof(p));
+        if (kind == 0) {
+            if (argc < 5 || !js_color(ctx, argv[4], &p.color)) return JS_FALSE;
+            p.kind = CV_PAINT_COLOR;
+        } else {
+            p.kind = kind == 1 ? CV_PAINT_LINEAR : CV_PAINT_RADIAL;
+            double g[6];
+            for (int i = 0; i < 6; i++) { g[i] = num(ctx, argc, argv, 4 + i); if (!isfinite(g[i])) return JS_FALSE; }
+            p.x0 = (float)g[0]; p.y0 = (float)g[1]; p.r0 = (float)g[2];
+            p.x1 = (float)g[3]; p.y1 = (float)g[4]; p.r1 = (float)g[5];
+            if (argc > 10) {
+                JSValue len = JS_GetPropertyStr(ctx, argv[10], "length");
+                int32_t ln = 0;
+                JS_ToInt32(ctx, &ln, len);
+                JS_FreeValue(ctx, len);
+                for (int i = 0; i + 1 < ln && p.nstop < CV_MAX_STOPS; i += 2) {
+                    JSValue o = JS_GetPropertyUint32(ctx, argv[10], (uint32_t)i), col = JS_GetPropertyUint32(ctx, argv[10], (uint32_t)i + 1);
+                    double off = 0;
+                    uint32_t cc;
+                    JS_ToFloat64(ctx, &off, o);
+                    if (js_color(ctx, col, &cc)) { p.off[p.nstop] = (float)off; p.col[p.nstop++] = cc; }
+                    JS_FreeValue(ctx, o);
+                    JS_FreeValue(ctx, col);
+                }
+            }
+        }
+        cv_set_paint(c, stroke, &p);
+        return JS_TRUE;
+    }
+    case 5: cv_set_line(c, A(0), argc > 3 ? (int)A(1) : -1, argc > 4 ? (int)A(2) : -1, A(3)); break;
+    case 6: cv_set_alpha(c, A(0)); break;
+    case 7: cv_set_op(c, (int)A(0)); break;
+    case 8: cv_set_font(c, A(0), (int)A(1), (int)A(2), (int)A(3)); break;
+    case 10: cv_begin(c); break;
+    case 11: cv_move(c, A(0), A(1)); break;
+    case 12: cv_line(c, A(0), A(1)); break;
+    case 13: cv_close(c); break;
+    case 14: cv_quad(c, A(0), A(1), A(2), A(3)); break;
+    case 15: cv_bezier(c, A(0), A(1), A(2), A(3), A(4), A(5)); break;
+    case 16: cv_arc(c, A(0), A(1), A(2), A(3), A(4), argc > 7 && JS_ToBool(ctx, argv[7])); break;
+    case 17: cv_arc_to(c, A(0), A(1), A(2), A(3), A(4)); break;
+    case 18: cv_ellipse(c, A(0), A(1), A(2), A(3), A(4), A(5), A(6), argc > 9 && JS_ToBool(ctx, argv[9])); break;
+    case 19: cv_rect(c, A(0), A(1), A(2), A(3)); break;
+    case 20: cv_round_rect(c, A(0), A(1), A(2), A(3), A(4)); break;
+    case 21: cv_fill(c, argc > 2 && JS_ToBool(ctx, argv[2])); break;
+    case 22: cv_stroke(c); break;
+    case 23: cv_clip(c, argc > 2 && JS_ToBool(ctx, argv[2])); break;
+    case 24: return JS_NewBool(ctx, cv_in_path(c, A(0), A(1), argc > 4 && JS_ToBool(ctx, argv[4])));
+    case 25: cv_fill_rect(c, A(0), A(1), A(2), A(3)); break;
+    case 26: cv_stroke_rect(c, A(0), A(1), A(2), A(3)); break;
+    case 27: cv_clear_rect(c, A(0), A(1), A(2), A(3)); break;
+    case 28: case 29: {
+        char *s = arg_str(ctx, argc, argv, 2);
+        if (!s) s = strdup("");
+        JSValue r = JS_UNDEFINED;
+        if (op == 28) cv_text(c, s, A(1), A(2), A(3), argc > 6 && JS_ToBool(ctx, argv[6]));
+        else r = JS_NewFloat64(ctx, cv_measure(c, s));
+        free(s);
+        return r;
+    }
+    case 30: { /* drawImage(src, ...) — 2, 4 yoki 8 son */
+        dnode_t *sn = arg_node(ctx, argc, argv, 2);
+        if (!sn || sn->type != DN_ELEM) return JS_ThrowTypeError(ctx, "rasm kutilgan");
+        const uint32_t *px = NULL;
+        int pw = 0, ph = 0, nw = 0, nh = 0;
+        double kx = 1, ky = 1; /* asl piksellardan bufer piksellariga */
+        himg_t *si = canvas_img(d, sn);
+        if (si) {
+            if (!si->cv) return JS_UNDEFINED;
+            px = canvas_pixels(si->cv, &pw, &ph);
+            nw = canvas_css_w(si->cv);
+            nh = canvas_css_h(si->cv);
+        } else if (sn->tag == T_IMG && sn->a >= 0 && X(ctx)->host.img_pixels) {
+            px = X(ctx)->host.img_pixels(sn->a, &pw, &ph, &nw, &nh);
+        }
+        if (!px || pw <= 0 || ph <= 0 || nw <= 0 || nh <= 0) return JS_UNDEFINED;
+        kx = (double)pw / nw;
+        ky = (double)ph / nh;
+        int na = argc - 3;
+        double sx = 0, sy = 0, sw = nw, sh = nh, dx, dy, dw = nw, dh = nh;
+        if (na >= 8) { sx = A(1); sy = A(2); sw = A(3); sh = A(4); dx = A(5); dy = A(6); dw = A(7); dh = A(8); }
+        else if (na >= 4) { dx = A(1); dy = A(2); dw = A(3); dh = A(4); }
+        else { dx = A(1); dy = A(2); }
+        cv_draw_image(c, px, pw, ph, sx * kx, sy * ky, sw * kx, sh * ky, dx, dy, dw, dh);
+        break;
+    }
+    case 31: { /* getImageData(x, y, w, h) → ArrayBuffer */
+        double x = A(0), y = A(1), w = A(2), h = A(3);
+        if (!isfinite(x) || !isfinite(y) || !(w >= 1) || !(h >= 1) || w * h > 16e6) return JS_ThrowRangeError(ctx, "noto'g'ri o'lcham");
+        size_t sz = (size_t)w * (size_t)h * 4;
+        uint8_t *b = malloc(sz);
+        if (!b) return JS_ThrowRangeError(ctx, "xotira yetmadi");
+        cv_get_image(c, (int)floor(x), (int)floor(y), (int)w, (int)h, b);
+        JSValue r = JS_NewArrayBufferCopy(ctx, b, sz);
+        free(b);
+        return r;
+    }
+    case 32: { /* putImageData(ArrayBuffer, w, h, dx, dy) */
+        size_t l;
+        uint8_t *b = argc > 2 ? JS_GetArrayBuffer(ctx, &l, argv[2]) : NULL;
+        double w = A(1), h = A(2), dx = A(3), dy = A(4);
+        if (!b || !(w >= 1) || !(h >= 1) || !isfinite(dx) || !isfinite(dy) || w * h * 4 > (double)l) return JS_UNDEFINED;
+        cv_put_image(c, b, (int)w, (int)h, (int)floor(dx), (int)floor(dy));
+        break;
+    }
+    default: break;
+    }
+#undef A
+    return JS_UNDEFINED;
+}
+
 static const JSCFunctionListEntry dom_funcs[] = {
     JS_CFUNC_DEF("type", 1, n_type),
     JS_CFUNC_DEF("tag", 1, n_tag),
@@ -1239,6 +1417,7 @@ static const JSCFunctionListEntry dom_funcs[] = {
     JS_CFUNC_DEF("wsBuffered", 1, w_ws_buffered),
     JS_CFUNC_DEF("utf8enc", 1, w_utf8enc),
     JS_CFUNC_DEF("utf8dec", 4, w_utf8dec),
+    JS_CFUNC_DEF("cv", 2, n_cv),
 };
 
 /* ---------- Prelyudiya: brauzer API'si JavaScript'da (C funksiyalar ustida) ---------- */
@@ -1412,7 +1591,8 @@ static const char prelude[] =
 " scrollBy(a,b){if(a&&typeof a==='object')b=a.top;const m=D.metrics(null);if(m)D.scrollSet(null,0,m[5]+(+b||0))},\n"
 " getComputedStyle:e=>e.style,matchMedia:q=>({matches:false,media:q,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}}),\n"
 " history:{length:1,back(){},forward(){},go(){},pushState(){},replaceState(){},state:null},\n"
-" addEventListener:P.addEventListener,removeEventListener:P.removeEventListener,dispatchEvent:P.dispatchEvent});\n"
+" addEventListener(t,f,o){P.addEventListener.call(globalThis,t,f,o)},removeEventListener(t,f){P.removeEventListener.call(globalThis,t,f)},\n"
+" dispatchEvent(e){return P.dispatchEvent.call(globalThis,e)}});\n"
 "{const mi=(o,i)=>{const m=D.metrics(o);return m?m[i]:0};\n"
 " def(P,'scrollLeft',function(){return mi(this,4)},function(v){D.scrollSet(this,+v||0,NaN)});\n"
 " def(P,'scrollTop',function(){return mi(this,5)},function(v){D.scrollSet(this,NaN,+v||0)});\n"
@@ -1536,9 +1716,90 @@ static const char prelude[] =
 "  if(this.readyState>=2)return;if(this.readyState===0)this._abort=1;this.readyState=2;D.wsClose(this._id,code===undefined?(reason?1000:0):code,reason)}}\n"
 "for(const o of [WebSocket,WebSocket.prototype])Object.assign(o,{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3});\n"
 "Object.assign(g,{URL,URLSearchParams,Headers,Response,fetch,XMLHttpRequest,WebSocket,Blob,File,FormData,TextEncoder,TextDecoder,atob,btoa});\n"
-"g.__dispatch=(n,t)=>fire(n||g,new Event(t,{bubbles:t!=='load'&&t!=='focus'&&t!=='blur'}));\n"
+"g.__dispatch=(n,t,p)=>{const e=new Event(t,{bubbles:t!=='load'&&t!=='focus'&&t!=='blur'});\n"
+"if(p){const cx=p[0],cy=p[1],px=p[2],py=p[3],up=p[4];let ox=cx,oy=cy;if(n&&D.type(n)===1){const m=D.metrics(n);if(m){ox=cx-m[0];oy=cy-m[1]}}\n"
+" const pt={clientX:cx,clientY:cy,pageX:px,pageY:py,screenX:cx,screenY:cy,identifier:0,target:n,radiusX:10,radiusY:10,force:up?0:1};\n"
+" Object.assign(e,{clientX:cx,clientY:cy,pageX:px,pageY:py,screenX:cx,screenY:cy,offsetX:ox,offsetY:oy,x:cx,y:cy,button:0,buttons:up?0:1,\n"
+"  pointerId:1,pointerType:'touch',isPrimary:true,width:20,height:20,pressure:up?0:0.5,detail:1});\n"
+" if(t.startsWith('touch')){const L=up?[]:[pt];e.touches=L;e.targetTouches=L;e.changedTouches=[pt]}}\n"
+"return fire(n||g,e)};\n"
 "g.__runTimer=f=>{if(typeof f==='function')f();else (0,eval)(f)};\n"
 "g.__report=report;\n"
+"const CTX=new WeakMap();\n"
+"const CAPS={butt:0,round:1,square:2},JOINS={miter:0,round:1,bevel:2};\n"
+"const COPS={'source-over':0,'destination-out':1,'copy':2,'destination-over':3,'lighter':4};\n"
+"const TALIGN={start:0,left:0,center:1,end:2,right:2},TBASE={alphabetic:0,top:1,hanging:1,middle:2,bottom:3,ideographic:3};\n"
+"class CanvasGradient{constructor(k,a){this._k=k;this._a=a;this._s=[]}addColorStop(o,c){o=+o;if(!(o>=0&&o<=1))throw new RangeError('offset');this._s.push(o,String(c))}}\n"
+"class CanvasPattern{}\n"
+"class ImageData{constructor(a,b,c){if(a instanceof Uint8ClampedArray){this.width=b>>>0;this.height=c===undefined?(a.length/4/this.width)>>>0:c>>>0;this.data=a}else{this.width=a>>>0;this.height=b>>>0;if(!this.width||!this.height)throw new RangeError('ImageData');this.data=new Uint8ClampedArray(this.width*this.height*4)}}}\n"
+"class Path2D{constructor(p){this._o=p instanceof Path2D?p._o.slice():[]}addPath(p){if(p instanceof Path2D)this._o.push(...p._o)}}\n"
+"for(const m of ['moveTo','lineTo','closePath','quadraticCurveTo','bezierCurveTo','arc','arcTo','ellipse','rect','roundRect'])Path2D.prototype[m]=function(...a){this._o.push([m,a])};\n"
+"function fontParse(f){const m=/(\\d*\\.?\\d+)\\s*(px|pt|em|rem)/i.exec(f);let px=10;if(m){px=+m[1];const u=m[2].toLowerCase();if(u==='pt')px*=4/3;else if(u!=='px')px*=16}let w=1;const b=/\\b(bold|bolder|[6-9]00)\\b/i.test(f),md=/\\b500\\b/.test(f),l=/\\b(lighter|[1-3]00)\\b/i.test(f);if(b)w=3;else if(md)w=2;else if(l)w=0;return [px,w]}\n"
+"class CanvasRenderingContext2D{\n"
+"constructor(el){this.canvas=el;this._s={fs:'#000000',ss:'#000000',lw:1,cap:'butt',join:'miter',ml:10,ga:1,op:'source-over',font:'10px sans-serif',ta:'start',tb:'alphabetic',dash:[],dashOff:0,smooth:true};this._st=[]}\n"
+"_c(...a){return D.cv(this.canvas,...a)}\n"
+"_paint(st,v){if(v instanceof CanvasGradient)return D.cv(this.canvas,4,st,v._k,...v._a,v._s);if(typeof v==='string')return D.cv(this.canvas,4,st,0,v);return false}\n"
+"get fillStyle(){return this._s.fs}set fillStyle(v){if(this._paint(0,v))this._s.fs=v}\n"
+"get strokeStyle(){return this._s.ss}set strokeStyle(v){if(this._paint(1,v))this._s.ss=v}\n"
+"get lineWidth(){return this._s.lw}set lineWidth(v){v=+v;if(v>0&&isFinite(v)){this._s.lw=v;this._c(5,v)}}\n"
+"get lineCap(){return this._s.cap}set lineCap(v){if(v in CAPS){this._s.cap=v;this._c(5,NaN,CAPS[v],-1,NaN)}}\n"
+"get lineJoin(){return this._s.join}set lineJoin(v){if(v in JOINS){this._s.join=v;this._c(5,NaN,-1,JOINS[v],NaN)}}\n"
+"get miterLimit(){return this._s.ml}set miterLimit(v){v=+v;if(v>0&&isFinite(v)){this._s.ml=v;this._c(5,NaN,-1,-1,v)}}\n"
+"get globalAlpha(){return this._s.ga}set globalAlpha(v){v=+v;if(v>=0&&v<=1){this._s.ga=v;this._c(6,v)}}\n"
+"get globalCompositeOperation(){return this._s.op}set globalCompositeOperation(v){if(v in COPS){this._s.op=v;this._c(7,COPS[v])}}\n"
+"get font(){return this._s.font}set font(v){v=String(v);const p=fontParse(v);this._s.font=v;this._c(8,p[0],p[1],-1,-1)}\n"
+"get textAlign(){return this._s.ta}set textAlign(v){if(v in TALIGN){this._s.ta=v;this._c(8,NaN,-1,TALIGN[v],-1)}}\n"
+"get textBaseline(){return this._s.tb}set textBaseline(v){if(v in TBASE){this._s.tb=v;this._c(8,NaN,-1,-1,TBASE[v])}}\n"
+"get lineDashOffset(){return this._s.dashOff}set lineDashOffset(v){this._s.dashOff=+v||0}\n"
+"get imageSmoothingEnabled(){return this._s.smooth}set imageSmoothingEnabled(v){this._s.smooth=!!v}\n"
+"setLineDash(a){if(Array.isArray(a))this._s.dash=a.map(Number)}getLineDash(){return this._s.dash.slice()}\n"
+"save(){this._st.push(Object.assign({},this._s));this._c(1)}\n"
+"restore(){if(this._st.length){this._s=this._st.pop();this._c(2)}}\n"
+"reset(){const w=this.canvas.width;this.canvas.width=w;this._s=new CanvasRenderingContext2D(this.canvas)._s;this._st=[]}\n"
+"translate(x,y){this._c(3,1,0,0,1,+x,+y)}\n"
+"scale(x,y){this._c(3,+x,0,0,+y,0,0)}\n"
+"rotate(a){a=+a;this._c(3,Math.cos(a),Math.sin(a),-Math.sin(a),Math.cos(a),0,0)}\n"
+"transform(a,b,c,d,e,f){this._c(3,+a,+b,+c,+d,+e,+f)}\n"
+"setTransform(a,b,c,d,e,f){if(a===undefined)a={a:1,b:0,c:0,d:1,e:0,f:0};if(typeof a==='object')this._c(3,a.a,a.b,a.c,a.d,a.e,a.f,true);else this._c(3,+a,+b,+c,+d,+e,+f,true)}\n"
+"resetTransform(){this._c(3,1,0,0,1,0,0,true)}\n"
+"getTransform(){const m=this._c(35);return {a:m[0],b:m[1],c:m[2],d:m[3],e:m[4],f:m[5],is2D:true,isIdentity:m[0]===1&&m[1]===0&&m[2]===0&&m[3]===1&&m[4]===0&&m[5]===0}}\n"
+"beginPath(){this._c(10)}\n"
+"moveTo(x,y){this._c(11,+x,+y)}\n"
+"lineTo(x,y){this._c(12,+x,+y)}\n"
+"closePath(){this._c(13)}\n"
+"quadraticCurveTo(a,b,x,y){this._c(14,+a,+b,+x,+y)}\n"
+"bezierCurveTo(a,b,c,d,x,y){this._c(15,+a,+b,+c,+d,+x,+y)}\n"
+"arc(x,y,r,s,e,ccw){if(+r<0)throw new RangeError('radius');this._c(16,+x,+y,+r,+s,+e,!!ccw)}\n"
+"arcTo(a,b,c,d,r){if(+r<0)throw new RangeError('radius');this._c(17,+a,+b,+c,+d,+r)}\n"
+"ellipse(x,y,rx,ry,rot,s,e,ccw){if(+rx<0||+ry<0)throw new RangeError('radius');this._c(18,+x,+y,+rx,+ry,+rot,+s,+e,!!ccw)}\n"
+"rect(x,y,w,h){this._c(19,+x,+y,+w,+h)}\n"
+"roundRect(x,y,w,h,r){if(Array.isArray(r))r=r[0];if(typeof r==='object'&&r)r=r.x;this._c(20,+x,+y,+w,+h,+(r||0))}\n"
+"_path(p){if(p instanceof Path2D){this._c(10);for(const [m,a] of p._o)this[m](...a);return true}return false}\n"
+"fill(p,r){if(!this._path(p))r=p;this._c(21,r==='evenodd')}\n"
+"stroke(p){this._path(p);this._c(22)}\n"
+"clip(p,r){if(!this._path(p))r=p;this._c(23,r==='evenodd')}\n"
+"isPointInPath(p,x,y,r){if(this._path(p))return this._c(24,+x,+y,r==='evenodd');return this._c(24,+p,+x,y==='evenodd')}\n"
+"isPointInStroke(){return false}\n"
+"fillRect(x,y,w,h){this._c(25,+x,+y,+w,+h)}\n"
+"strokeRect(x,y,w,h){this._c(26,+x,+y,+w,+h)}\n"
+"clearRect(x,y,w,h){this._c(27,+x,+y,+w,+h)}\n"
+"fillText(t,x,y,m){this._c(28,String(t),+x,+y,m===undefined?0:+m,false)}\n"
+"strokeText(t,x,y,m){this._c(28,String(t),+x,+y,m===undefined?0:+m,true)}\n"
+"measureText(t){const w=this._c(29,String(t)),px=fontParse(this._s.font)[0];return {width:w,actualBoundingBoxLeft:0,actualBoundingBoxRight:w,actualBoundingBoxAscent:px*0.72,actualBoundingBoxDescent:px*0.2,fontBoundingBoxAscent:px*0.97,fontBoundingBoxDescent:px*0.24}}\n"
+"createLinearGradient(x0,y0,x1,y1){return new CanvasGradient(1,[+x0,+y0,0,+x1,+y1,0])}\n"
+"createRadialGradient(x0,y0,r0,x1,y1,r1){return new CanvasGradient(2,[+x0,+y0,+r0,+x1,+y1,+r1])}\n"
+"createConicGradient(a,x,y){return new CanvasGradient(2,[+x,+y,0,+x,+y,1e9])}\n"
+"createPattern(){return null}\n"
+"drawImage(img,...a){if(img instanceof ImageData)return;if(!(img instanceof D.Node))throw new TypeError('drawImage');if(a.length!==2&&a.length!==4&&a.length!==8)throw new TypeError('drawImage');this._c(30,img,...a.map(Number))}\n"
+"createImageData(w,h){if(w instanceof ImageData)return new ImageData(w.width,w.height);return new ImageData(Math.abs(w|0),Math.abs(h|0))}\n"
+"getImageData(x,y,w,h){w|=0;h|=0;if(w<0){x+=w;w=-w}if(h<0){y+=h;h=-h}if(!w||!h)throw new RangeError('IndexSizeError');return new ImageData(new Uint8ClampedArray(this._c(31,+x,+y,w,h)),w,h)}\n"
+"putImageData(d,x,y){const b=d.data;const buf=b.byteOffset===0&&b.byteLength===b.buffer.byteLength?b.buffer:b.slice().buffer;this._c(32,buf,d.width,d.height,+x,+y)}\n"
+"}\n"
+"def(P,'getContext',function(){return function(t){if(D.type(this)!==1||D.tag(this)!=='CANVAS')return null;if(String(t).toLowerCase()!=='2d')return null;let c=CTX.get(this);if(!c){D.cv(this,0);c=new CanvasRenderingContext2D(this);CTX.set(this,c)}return c}});\n"
+"for(const [k,i] of [['width',0],['height',1]])def(P,k,function(){if(D.type(this)===1&&D.tag(this)==='CANVAS')return D.cv(this,33)[i];if(D.type(this)===1&&D.tag(this)==='IMG'){const v=D.getAttr(this,k);return v==null?0:(v|0)}return undefined},function(v){if(D.type(this)===1)D.setAttr(this,k,String(Math.max(0,v|0)))});\n"
+"def(P,'toDataURL',function(){return function(){return 'data:,'}});\n"
+"def(P,'toBlob',function(){return function(cb){setTimeout(()=>cb(null),0)}});\n"
+"Object.assign(g,{CanvasRenderingContext2D,CanvasGradient,CanvasPattern,ImageData,Path2D});\n"
 "})(__dom);\n";
 
 /* ---------- Bajarish ---------- */
@@ -1621,6 +1882,7 @@ static void js_teardown(hdoc_t *d) {
 int bjs_active(const hdoc_t *d) { return d && d->js; }
 
 static int dispatch_to(jsx_t *x, dnode_t *target, const char *type);
+static int dispatch_pt(jsx_t *x, dnode_t *target, const char *type, const double *pt);
 
 int bjs_start(hdoc_t *d, const bjs_host_t *host) {
     if (!d || d->js || !d->nscripts || !html_js_enabled) return 0;
@@ -1689,19 +1951,33 @@ int bjs_dispatch(hdoc_t *d, dnode_t *target, const char *type) {
 }
 
 /* target = NULL — window */
-static int dispatch_to(jsx_t *x, dnode_t *target, const char *type) {
+static int dispatch_pt(jsx_t *x, dnode_t *target, const char *type, const double *pt) {
     if (!JS_IsFunction(x->ctx, x->dispatch)) return 0;
     begin(x, EVENT_BUDGET);
-    JSValue args[2] = { target ? wrap(x->ctx, target) : JS_NULL, JS_NewString(x->ctx, type) };
-    JSValue r = JS_Call(x->ctx, x->dispatch, JS_UNDEFINED, 2, (JSValueConst *)args);
+    JSValue args[3] = { target ? wrap(x->ctx, target) : JS_NULL, JS_NewString(x->ctx, type), JS_UNDEFINED };
+    if (pt) {
+        args[2] = JS_NewArray(x->ctx);
+        for (int i = 0; i < 5; i++) JS_SetPropertyUint32(x->ctx, args[2], (uint32_t)i, JS_NewFloat64(x->ctx, pt[i]));
+    }
+    JSValue r = JS_Call(x->ctx, x->dispatch, JS_UNDEFINED, 3, (JSValueConst *)args);
     int prevented = 0;
     if (JS_IsException(r)) report_exc(x);
     else prevented = JS_ToBool(x->ctx, r) > 0;
     JS_FreeValue(x->ctx, r);
     JS_FreeValue(x->ctx, args[0]);
     JS_FreeValue(x->ctx, args[1]);
+    JS_FreeValue(x->ctx, args[2]);
     run_jobs(x);
     return prevented;
+}
+
+static int dispatch_to(jsx_t *x, dnode_t *target, const char *type) { return dispatch_pt(x, target, type, NULL); }
+
+int bjs_dispatch_pt(hdoc_t *d, dnode_t *target, const char *type, double cx, double cy, double px, double py, int up) {
+    jsx_t *x = d ? d->js : NULL;
+    if (!x || !target) return 0;
+    double pt[5] = { cx, cy, px, py, up };
+    return dispatch_pt(x, target, type, pt);
 }
 
 double bjs_next_timer(hdoc_t *d) {

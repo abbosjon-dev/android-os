@@ -10,6 +10,7 @@
 #include "css.h"
 #include "html_int.h"
 #include "net.h"
+#include "canvas.h"
 
 #define MAX_NODES 300000
 
@@ -50,7 +51,7 @@ static void unlink_node(dnode_t *c) {
     c->parent = c->prev = c->next = NULL;
 }
 
-static int is_void(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT; }
+static int is_void(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT || t == T_CANVAS; }
 
 /* ---------- Resurslar (havola, rasm, maydon, forma) ---------- */
 static int add_link(hdoc_t *d, const char *url) {
@@ -68,6 +69,18 @@ static int add_img(hdoc_t *d, const char *url, int w, int h) {
     himg_t *im = &d->imgs[d->nimgs];
     memset(im, 0, sizeof(*im));
     im->url = strdup(abs_);
+    im->attr_w = w;
+    im->attr_h = h;
+    if (d->dom) d->dom->res_changed = 1;
+    return d->nimgs++;
+}
+
+static int add_canvas(hdoc_t *d, int w, int h) {
+    GROW(d->imgs, d->nimgs, d->cimgs);
+    himg_t *im = &d->imgs[d->nimgs];
+    memset(im, 0, sizeof(*im));
+    im->url = strdup("");
+    im->canvas = 1;
     im->attr_w = w;
     im->attr_h = h;
     if (d->dom) d->dom->res_changed = 1;
@@ -181,6 +194,7 @@ static void build_from(dom_t *m, hdoc_t *dst, const hdoc_t *src, dnode_t *parent
         if (foreign) {
             e->sty0 = o->sty >= 0 ? html_add_inline(dst, &src->inl[o->sty]) : -1;
             if (tg == T_A && o->a >= 0) e->a = add_link(dst, src->links[o->a]);
+            else if (tg == T_CANVAS && o->a >= 0) e->a = add_canvas(dst, src->imgs[o->a].attr_w, src->imgs[o->a].attr_h);
             else if (tg == T_IMG && o->a >= 0) {
                 e->a = add_img(dst, src->imgs[o->a].url, src->imgs[o->a].attr_w, src->imgs[o->a].attr_h);
             } else if (IS_FIELD_TAG(tg) && o->a >= 0) {
@@ -351,6 +365,7 @@ dnode_t *dom_create_element(hdoc_t *d, const char *tagname) {
                        .type = tg == T_TEXTAREA ? HF_TEXTAREA : tg == T_BUTTON ? HF_BUTTON : tg == T_SELECT ? HF_SELECT : HF_TEXT };
         e->a = add_field(d, &f);
     }
+    if (tg == T_CANVAS) e->a = add_canvas(d, 300, 150);
     return e;
 }
 
@@ -390,6 +405,8 @@ dnode_t *dom_clone(hdoc_t *d, dnode_t *n, int deep) {
     c->attrs = attr_copy(n->attrs);
     if (n->type == DN_ELEM && IS_FIELD_TAG(n->tag) && n->a >= 0)
         c->a = add_field(d, &d->fields[n->a]);
+    if (n->type == DN_ELEM && n->tag == T_CANVAS && n->a >= 0 && n->a < d->nimgs)
+        c->a = add_canvas(d, d->imgs[n->a].attr_w, d->imgs[n->a].attr_h);
     if (deep)
         for (dnode_t *k = n->first; k; k = k->next) {
             dnode_t *kc = dom_clone(d, k, 1);
@@ -732,6 +749,15 @@ void dom_set_attr(hdoc_t *d, dnode_t *n, const char *name, const char *v) {
             touch(d);
             return;
         }
+    }
+    if (n->tag == T_CANVAS && (!strcasecmp(name, "width") || !strcasecmp(name, "height")) && n->a >= 0 && n->a < d->nimgs) {
+        himg_t *im = &d->imgs[n->a];
+        int x = atoi(v);
+        if (x < 0 || x > 16384) x = name[0] == 'w' || name[0] == 'W' ? 300 : 150;
+        if (name[0] == 'w' || name[0] == 'W') im->attr_w = x;
+        else im->attr_h = x;
+        if (im->cv) canvas_resize(im->cv, im->attr_w, im->attr_h);
+        touch(d);
     }
     if (n->tag == T_IMG && (!strcasecmp(name, "width") || !strcasecmp(name, "height")) && n->a >= 0 && n->a < d->nimgs) {
         if (name[0] == 'w' || name[0] == 'W') d->imgs[n->a].attr_w = atoi(v);

@@ -12,6 +12,8 @@ typedef enum { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT } text_align_t;
 int font_init(const char *dir);
 
 int text_width(font_weight_t f, int size, const char *utf8);
+/* text_draw ning y sidan tayanch chiziqqacha masofa; ascent/descent — piksel (NULL bo'lishi mumkin) */
+int text_baseline(font_weight_t f, int size, int *ascent_px, int *descent_px);
 int text_width_n(font_weight_t f, int size, const char *utf8, int len);
 /* Matn qatorining yuqori chap burchagi (x, y) bo'yicha chiziladi.
  * Qatorning balandligi ≈ size * 1.2. */

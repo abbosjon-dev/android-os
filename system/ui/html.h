@@ -75,6 +75,8 @@ typedef struct {
     char *url;
     int attr_w, attr_h;    /* width/height atributlari (CSS px), 0 — yo'q */
     int nat_w, nat_h;      /* haqiqiy o'lcham (yuklangandan keyin), 0 — noma'lum */
+    int canvas;            /* 1 — <canvas> (url bo'sh, piksellar cv da) */
+    struct canvas *cv;     /* JS getContext() da yaratiladi */
 } himg_t;
 
 enum { HF_TEXT, HF_PASSWORD, HF_HIDDEN, HF_SUBMIT, HF_TEXTAREA, HF_BUTTON, HF_CHECKBOX, HF_RADIO, HF_SELECT, HF_RANGE };

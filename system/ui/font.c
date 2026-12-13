@@ -154,6 +154,17 @@ static void draw_n(surface_t *s, font_weight_t f, int size, int x, int y, uint32
     }
 }
 
+int text_baseline(font_weight_t f, int size, int *ascent_px, int *descent_px) {
+    if (!font_ok[f]) { if (ascent_px) *ascent_px = size * 4 / 5; if (descent_px) *descent_px = size / 5; return size; }
+    float sc = font_scale(f, size);
+    int ascent, descent, gap;
+    stbtt_GetFontVMetrics(&fonts[f], &ascent, &descent, &gap);
+    float line_h = size * 1.2f, font_h = (ascent - descent) * sc;
+    if (ascent_px) *ascent_px = (int)(ascent * sc + 0.5f);
+    if (descent_px) *descent_px = (int)(-descent * sc + 0.5f);
+    return (int)((line_h - font_h) * 0.5f + ascent * sc + 0.5f);
+}
+
 void text_draw_n(surface_t *s, font_weight_t f, int size, int x, int y, uint32_t color, const char *str, int len) {
     draw_n(s, f, size, x, y, color, str, len);
 }

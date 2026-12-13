@@ -10,6 +10,7 @@
 
 #include "dom.h"
 #include "html_int.h"
+#include "canvas.h"
 #include "net.h"
 #include "ui.h"
 
@@ -19,7 +20,7 @@ const char *const tag_names[T_COUNT] = {
     "th", "caption", "img", "input", "textarea", "button", "form", "small", "sup", "sub", "center", "section",
     "article", "header", "footer", "nav", "main", "aside", "figure", "figcaption", "address", "details",
     "summary", "fieldset", "legend", "body", "html", "tbody", "thead", "tfoot", "mark", "label", "span",
-    "select",
+    "select", "canvas",
 };
 
 static int is_block(int t) {
@@ -374,6 +375,20 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
         c = alt && alt->vl ? pool_add(d, alt->val, alt->vl) : -1;
         break;
     }
+    case T_CANVAS: {
+        GROW(d->imgs, d->nimgs, d->cimgs);
+        himg_t *im = &d->imgs[d->nimgs];
+        memset(im, 0, sizeof(*im));
+        im->url = strdup("");
+        im->canvas = 1;
+        const attr_t *aw = attr_find(at, na, "width"), *ah = attr_find(at, na, "height");
+        im->attr_w = aw ? attr_int(aw) : 300;
+        im->attr_h = ah ? attr_int(ah) : 150;
+        if (im->attr_w <= 0) im->attr_w = aw ? 0 : 300;
+        if (im->attr_h <= 0) im->attr_h = ah ? 0 : 150;
+        a = d->nimgs++;
+        break;
+    }
     case T_FORM: {
         GROW(d->forms, d->nforms, d->cforms);
         hform_t *f = &d->forms[d->nforms];
@@ -565,7 +580,7 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
         }
         /* Ichidagi matni ko'rsatilmaydigan teglar (<noscript> — JavaScript yoqilgan bo'lsa) */
         static const char *const skip[] = { "script", "style", "template", "svg", "math", "iframe",
-                                            "object", "canvas", "audio", "noembed", "noscript" };
+                                            "object", "audio", "noembed", "noscript" };
         int skipped = 0;
         if (!closing)
             for (size_t k = 0; k < sizeof(skip) / sizeof(skip[0]); k++)
@@ -635,6 +650,13 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
             }
             if (tag == T_OTHER) continue;
         }
+        if (!closing && tag == T_CANVAS) { /* ichidagi zaxira mazmun ko'rsatilmaydi */
+            handle_tag(d, tag, 0, at, na);
+            const char *e = find_ci(p, end, "</canvas");
+            if (e) { const char *ge = memchr(e, '>', (size_t)(end - e)); p = ge ? ge + 1 : end; }
+            else p = end;
+            continue;
+        }
         if (!closing && tag == T_SELECT) {
             handle_tag(d, tag, 0, at, na);
             const char *e = find_ci(p, end, "</select");
@@ -687,7 +709,7 @@ void html_free(hdoc_t *d) {
     for (int i = 0; i < d->nscripts; i++) { free(d->scripts[i].src); free(d->scripts[i].code); }
     free(d->scripts);
     for (int i = 0; i < d->nlinks; i++) free(d->links[i]);
-    for (int i = 0; i < d->nimgs; i++) free(d->imgs[i].url);
+    for (int i = 0; i < d->nimgs; i++) { free(d->imgs[i].url); canvas_free(d->imgs[i].cv); }
     for (int i = 0; i < d->nforms; i++) free(d->forms[i].action);
     for (int i = 0; i < d->nfields; i++) {
         free(d->fields[i].name);
@@ -1309,7 +1331,7 @@ static void pop_to(lay_t *L, int tag);
 static void close_top(lay_t *L);
 
 /* ---------- Flexbox ---------- */
-static int is_void_tag(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT; }
+static int is_void_tag(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT || t == T_CANVAS; }
 
 
 /* ops[i, end) dagi mazmunning tabiiy (bir qatorli) va eng kichik (eng uzun so'z) kengligi. */
@@ -1340,7 +1362,7 @@ static void flex_measure(lay_t *L, int i, int end, int size0, const css_decl_t *
         int t = o->tag;
         if (o->kind == OP_OPEN) {
             if (t == T_BR || t == T_HR || (is_block(t) && k > i)) { if (cur > best) best = cur; cur = 0; }
-            if (t == T_IMG && o->a >= 0) {
+            if ((t == T_IMG || t == T_CANVAS) && o->a >= 0) {
                 himg_t *im = &d->imgs[o->a];
                 int w = im->attr_w > 0 ? CSS(im->attr_w) : im->nat_w > 0 ? CSS(im->nat_w) : 0;
                 cur += w;
@@ -2036,6 +2058,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
     int in_flex = top(L)->flex && !top(L)->hidden;
     if (in_flex && (t == T_BR || t == T_HR)) return;
     if (t == T_SELECT) t = T_INPUT; /* maketda — oddiy maydon */
+    if (t == T_CANVAS) t = T_IMG;
     if (in_flex && (t == T_IMG || t == T_INPUT)) {
         if (leaf_hidden(L, o) || (t == T_INPUT && o->a < 0)) return;
         flex_anon_begin(L);

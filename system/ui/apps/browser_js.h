@@ -24,6 +24,8 @@ typedef struct {
     /* Aylantirish (CSS px); NAN — o'zgarmaydi. op < 0 — sahifa. */
     void (*scroll_to)(int op, double left, double top);
     void (*flush)(void);                      /* DOM'ni sinxronlab qayta joylashtirish (o'lcham so'ralganda) */
+    /* Yuklangan rasm piksellari (drawImage): w, h — bufer, nat_w, nat_h — asl o'lcham. NULL — tayyor emas */
+    const uint32_t *(*img_pixels)(int img, int *w, int *h, int *nat_w, int *nat_h);
 } bjs_host_t;
 
 /* Hujjat skriptlarini ishga tushiradi (DOM quriladi). 0 — muvaffaqiyat; skript yo'q bo'lsa hech narsa qilmaydi. */
@@ -34,6 +36,8 @@ int bjs_tick(hdoc_t *d);
 double bjs_next_timer(hdoc_t *d);
 /* Hodisani tugunga yuboradi (ko'tariladi). 1 — preventDefault() chaqirilgan. */
 int bjs_dispatch(hdoc_t *d, dnode_t *target, const char *type);
+/* Sensor hodisasi koordinatalar bilan (CSS px: client va page). up — barmoq ko'tarildi. */
+int bjs_dispatch_pt(hdoc_t *d, dnode_t *target, const char *type, double cx, double cy, double px, double py, int up);
 int bjs_active(const hdoc_t *d);
 
 #endif
