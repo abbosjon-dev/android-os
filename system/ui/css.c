@@ -359,9 +359,10 @@ static int parse_tracks(const char *v, int n, css_decl_t *d) {
 }
 
 /* grid-column: auto | N | span N | a / b | a / span N */
-static int parse_gridcol(const char *v, int n, css_decl_t *d) {
-    d->gc_start = d->gc_end = 0;
-    d->gc_span = 0;
+/* grid-column / grid-row: "a", "a / b", "span N", "a / span N" */
+static int parse_gridline(const char *v, int n, int8_t *st_, int8_t *en_, uint8_t *sp_) {
+    int8_t st = 0, en = 0;
+    uint8_t spn = 0;
     const char *sl = memchr(v, '/', (size_t)n);
     for (int part = 0; part < (sl ? 2 : 1); part++) {
         const char *a = part ? sl + 1 : v, *e = part ? v + n : (sl ? sl : v + n);
@@ -376,15 +377,86 @@ static int parse_gridcol(const char *v, int n, css_decl_t *d) {
         if (!strncasecmp(buf, "span", 4)) {
             int sp = atoi(buf + 4);
             if (sp <= 0) sp = 1;
-            d->gc_span = (uint8_t)(sp > CSS_MAX_TRACKS ? CSS_MAX_TRACKS : sp);
+            spn = (uint8_t)(sp > CSS_MAX_ROWS ? CSS_MAX_ROWS : sp);
         } else if (!strcasecmp(buf, "auto")) {
         } else {
             char *end;
             long x = strtol(buf, &end, 10);
             if (end == buf || *end || x == 0 || x > 64 || x < -64) return 0;
-            if (part) d->gc_end = (int8_t)x;
-            else d->gc_start = (int8_t)x;
+            if (part) en = (int8_t)x;
+            else st = (int8_t)x;
         }
+    }
+    *st_ = st; *en_ = en; *sp_ = spn;
+    return 1;
+}
+
+static int parse_gridcol(const char *v, int n, css_decl_t *d) {
+    if (!parse_gridline(v, n, &d->gc_start, &d->gc_end, &d->gc_span)) { d->gc_start = d->gc_end = 0; d->gc_span = 0; return 0; }
+    if (d->gc_span > CSS_MAX_TRACKS) d->gc_span = CSS_MAX_TRACKS;
+    return 1;
+}
+
+static uint32_t name_hash(const char *v, int n) {
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < n; i++) h = (h ^ (unsigned char)v[i]) * 16777619u;
+    return h ? h : 1;
+}
+
+/* grid-template-areas: "a a b" "c c b" — har nom to'rtburchak bo'lishi kerak. */
+static int parse_areas(const char *v, int n, css_decl_t *d) {
+    if (word_eq(v, n, "none")) { d->narea = d->arows = d->acols = 0; return 1; }
+    int rows = 0, cols = -1, na = 0;
+    uint32_t cell[CSS_MAX_ROWS][CSS_MAX_TRACKS];
+    for (int i = 0; i < n;) {
+        while (i < n && isspace((unsigned char)v[i])) i++;
+        if (i >= n) break;
+        char q = v[i];
+        if (q != '"' && q != '\'') return 0;
+        int j = ++i;
+        while (j < n && v[j] != q) j++;
+        if (j >= n || rows >= CSS_MAX_ROWS) return 0;
+        int c = 0;
+        for (int k = i; k < j;) {
+            while (k < j && isspace((unsigned char)v[k])) k++;
+            if (k >= j) break;
+            int st = k;
+            if (v[k] == '.') { while (k < j && v[k] == '.') k++; }
+            else while (k < j && !isspace((unsigned char)v[k]) && v[k] != '.') k++;
+            if (c >= CSS_MAX_TRACKS) return 0;
+            cell[rows][c++] = v[st] == '.' ? 0 : name_hash(v + st, k - st);
+        }
+        if (!c || (cols >= 0 && c != cols)) return 0;
+        cols = c;
+        rows++;
+        i = j + 1;
+    }
+    if (!rows) return 0;
+    struct { uint32_t h; int r0, c0, r1, c1, cnt; } a[CSS_MAX_AREAS];
+    for (int r = 0; r < rows; r++)
+        for (int c = 0; c < cols; c++) {
+            uint32_t h = cell[r][c];
+            if (!h) continue;
+            int k = 0;
+            while (k < na && a[k].h != h) k++;
+            if (k == na) {
+                if (na >= CSS_MAX_AREAS) return 0;
+                a[na].h = h; a[na].r0 = a[na].r1 = r; a[na].c0 = a[na].c1 = c; a[na].cnt = 0;
+                na++;
+            }
+            if (r < a[k].r0) a[k].r0 = r;
+            if (r > a[k].r1) a[k].r1 = r;
+            if (c < a[k].c0) a[k].c0 = c;
+            if (c > a[k].c1) a[k].c1 = c;
+            a[k].cnt++;
+        }
+    for (int k = 0; k < na; k++)
+        if (a[k].cnt != (a[k].r1 - a[k].r0 + 1) * (a[k].c1 - a[k].c0 + 1)) return 0; /* to'rtburchak emas */
+    d->narea = (uint8_t)na; d->arows = (uint8_t)rows; d->acols = (uint8_t)cols;
+    for (int k = 0; k < na; k++) {
+        d->area[k].h = a[k].h;
+        d->area[k].r0 = (uint8_t)a[k].r0; d->area[k].c0 = (uint8_t)a[k].c0;
+        d->area[k].r1 = (uint8_t)a[k].r1; d->area[k].c1 = (uint8_t)a[k].c1;
     }
     return 1;
 }
@@ -450,6 +522,183 @@ static int weight_bold(const char *v, int n, int *bold) {
     return 0;
 }
 
+/* ---------- transform ---------- */
+/* Uzunlik yoki foiz (manfiy ham): px — 1, % — 2, 0 — xato. */
+static int tf_len(const char *v, int n, float *out) {
+    char buf[40];
+    while (n > 0 && isspace((unsigned char)*v)) { v++; n--; }
+    while (n > 0 && isspace((unsigned char)v[n - 1])) n--;
+    if (n <= 0 || n > 39) return 0;
+    memcpy(buf, v, (size_t)n);
+    buf[n] = 0;
+    char *end;
+    float x = strtof(buf, &end);
+    if (end == buf || !isfinite(x)) return 0;
+    if (!*end) { if (x != 0) return 0; *out = 0; return 1; }
+    if (!strcmp(end, "%")) { *out = x; return 2; }
+    if (!strcasecmp(end, "px")) *out = x;
+    else if (!strcasecmp(end, "em") || !strcasecmp(end, "rem")) *out = x * 16;
+    else if (!strcasecmp(end, "pt")) *out = x * 4 / 3;
+    else return 0;
+    return 1;
+}
+
+static int tf_num(const char *v, int n, float *out) {
+    char buf[40];
+    while (n > 0 && isspace((unsigned char)*v)) { v++; n--; }
+    while (n > 0 && isspace((unsigned char)v[n - 1])) n--;
+    if (n <= 0 || n > 39) return 0;
+    memcpy(buf, v, (size_t)n);
+    buf[n] = 0;
+    char *end;
+    float x = strtof(buf, &end);
+    if (end == buf || !isfinite(x)) return 0;
+    if (!strcmp(end, "%")) x /= 100;
+    else if (*end) return 0;
+    *out = x;
+    return 1;
+}
+
+/* Burchak radianda (deg, rad, turn, grad). */
+static int tf_angle(const char *v, int n, float *out) {
+    char buf[40];
+    while (n > 0 && isspace((unsigned char)*v)) { v++; n--; }
+    while (n > 0 && isspace((unsigned char)v[n - 1])) n--;
+    if (n <= 0 || n > 39) return 0;
+    memcpy(buf, v, (size_t)n);
+    buf[n] = 0;
+    char *end;
+    float x = strtof(buf, &end);
+    if (end == buf) return 0;
+    if (!strcasecmp(end, "deg")) x = x * 3.14159265f / 180;
+    else if (!strcasecmp(end, "turn")) x = x * 6.2831853f;
+    else if (!strcasecmp(end, "grad")) x = x * 3.14159265f / 200;
+    else if (strcasecmp(end, "rad") && (*end || x != 0)) return 0;
+    *out = x;
+    return 1;
+}
+
+/* transform: none | translate()… scale()… matrix(a,0,0,d,e,f). Burilish/qiyshaytirish chizib
+ * bo'lmaydi: 0 (yoki 180°/90° ning karralisi emas) bo'lsa e'tiborsiz qoldiriladi. */
+static int parse_transform(const char *v, int n, float tf[6]) {
+    float s[2] = { 1, 1 }, t[4] = { 0, 0, 0, 0 };
+    if (word_eq(v, n, "none")) goto done;
+    int i = 0, nfn = 0;
+    while (i < n) {
+        while (i < n && isspace((unsigned char)v[i])) i++;
+        if (i >= n) break;
+        int ns = i;
+        while (i < n && (isalnum((unsigned char)v[i]) || v[i] == '-')) i++;
+        int nl = i - ns;
+        if (i >= n || v[i] != '(' || nl <= 0 || nl > 15) return 0;
+        char name[16];
+        for (int k = 0; k < nl; k++) name[k] = (char)tolower((unsigned char)v[ns + k]);
+        name[nl] = 0;
+        int as = ++i;
+        while (i < n && v[i] != ')') i++;
+        if (i >= n) return 0;
+        int ae = i++;
+        /* argumentlar: vergul yoki bo'shliq bilan */
+        const char *a[6];
+        int al[6], na = 0;
+        for (int k = as; k < ae && na < 6;) {
+            while (k < ae && (isspace((unsigned char)v[k]) || v[k] == ',')) k++;
+            if (k >= ae) break;
+            int st = k;
+            while (k < ae && !isspace((unsigned char)v[k]) && v[k] != ',') k++;
+            a[na] = v + st;
+            al[na++] = k - st;
+        }
+        if (++nfn > 20) return 0;
+        float x = 0, y = 0;
+        int ux = 1, uy = 1;
+        if (!strcmp(name, "translate") || !strcmp(name, "translate3d")) {
+            if (na < 1 || !(ux = tf_len(a[0], al[0], &x))) return 0;
+            if (na >= 2 && !(uy = tf_len(a[1], al[1], &y))) return 0;
+        } else if (!strcmp(name, "translatex")) {
+            if (na != 1 || !(ux = tf_len(a[0], al[0], &x))) return 0;
+        } else if (!strcmp(name, "translatey")) {
+            if (na != 1 || !(uy = tf_len(a[0], al[0], &y))) return 0;
+        } else if (!strcmp(name, "translatez")) {
+            continue;
+        } else if (!strcmp(name, "scale") || !strcmp(name, "scale3d") || !strcmp(name, "scalex") || !strcmp(name, "scaley")) {
+            float k1, k2;
+            if (na < 1 || !tf_num(a[0], al[0], &k1)) return 0;
+            k2 = k1;
+            if (name[5] == 0 || name[5] == '3') { if (na >= 2 && !tf_num(a[1], al[1], &k2)) return 0; }
+            if (name[5] == 'x') k2 = 1;
+            if (name[5] == 'y') { k2 = k1; k1 = 1; }
+            s[0] *= k1;
+            s[1] *= k2;
+            continue;
+        } else if (!strcmp(name, "matrix")) {
+            float m[6];
+            if (na != 6) return 0;
+            for (int k = 0; k < 6; k++)
+                if (!tf_num(a[k], al[k], &m[k])) return 0;
+            if (fabsf(m[1]) > 1e-4f || fabsf(m[2]) > 1e-4f) continue; /* burilish — e'tiborsiz */
+            t[0] += s[0] * m[4];
+            t[2] += s[1] * m[5];
+            s[0] *= m[0];
+            s[1] *= m[3];
+            continue;
+        } else if (!strncmp(name, "rotate", 6) || !strncmp(name, "skew", 4)) {
+            float ang;
+            for (int k = 0; k < na; k++)
+                if (!tf_angle(a[k], al[k], &ang) && !tf_num(a[k], al[k], &ang)) return 0;
+            continue;
+        } else if (!strcmp(name, "perspective")) {
+            continue;
+        } else return 0;
+        if (ux == 1) t[0] += s[0] * x; else t[1] += s[0] * x;
+        if (uy == 1) t[2] += s[1] * y; else t[3] += s[1] * y;
+    }
+    if (!nfn) return 0;
+done:
+    for (int k = 0; k < 2; k++) {
+        if (s[k] < 0) s[k] = -s[k]; /* ko'zgu chizilmaydi */
+        if (s[k] > 20) s[k] = 20;
+    }
+    for (int k = 0; k < 4; k++) {
+        if (t[k] > 30000) t[k] = 30000;
+        if (t[k] < -30000) t[k] = -30000;
+    }
+    tf[0] = s[0]; tf[1] = s[1]; tf[2] = t[0]; tf[3] = t[1]; tf[4] = t[2]; tf[5] = t[3];
+    return 1;
+}
+
+/* transform-origin: left|center|right|top|bottom|uzunlik|foiz (1 yoki 2 qiymat) */
+static int parse_torigin(const char *v, int n, float o[4]) {
+    const char *tok[3];
+    int tl[3], k = split_tokens(v, n, tok, tl, 3);
+    float r[4] = { 50, 0, 50, 0 };
+    int setx = 0, sety = 0;
+    for (int i = 0; i < k && i < 2; i++) {
+        const char *t = tok[i];
+        int l = tl[i];
+        int ax = -1; /* 0 — x, 1 — y, 2 — har ikkisi (center yoki son) */
+        float pct = -1, px = 0;
+        if (word_eq(t, l, "left")) { ax = 0; pct = 0; }
+        else if (word_eq(t, l, "right")) { ax = 0; pct = 100; }
+        else if (word_eq(t, l, "top")) { ax = 1; pct = 0; }
+        else if (word_eq(t, l, "bottom")) { ax = 1; pct = 100; }
+        else if (word_eq(t, l, "center")) { ax = 2; pct = 50; }
+        else {
+            float x;
+            int u = tf_len(t, l, &x);
+            if (!u) return 0;
+            ax = 2;
+            if (u == 2) pct = x; else { pct = 0; px = x; }
+        }
+        if (ax == 2) ax = (i == 0 && !setx) ? 0 : (!sety ? 1 : 0);
+        if (ax == 0) { if (setx) return 0; setx = 1; r[0] = pct; r[1] = px; }
+        else { if (sety) return 0; sety = 1; r[2] = pct; r[3] = px; }
+    }
+    if (!k) return 0;
+    memcpy(o, r, sizeof(r));
+    return 1;
+}
+
 static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_decl_t *d) {
     char prop[32];
     if (pl <= 0 || pl > 31) return;
@@ -503,6 +752,71 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
         if (parse_tracks(v, vl, d)) bit2 = CP2_GRIDCOLS;
     } else if (!strcmp(prop, "grid-column")) {
         if (parse_gridcol(v, vl, d)) bit2 = CP2_GRIDCOL;
+    } else if (!strcmp(prop, "grid-row")) {
+        if (parse_gridline(v, vl, &d->gr_start, &d->gr_end, &d->gr_span)) bit2 = CP2_GRIDROW;
+    } else if (!strcmp(prop, "grid-row-start") || !strcmp(prop, "grid-row-end")) {
+        int8_t a, b;
+        uint8_t sp;
+        if (parse_gridline(v, vl, &a, &b, &sp) && !b) {
+            if (!(d->set2 & CP2_GRIDROW)) { d->gr_start = d->gr_end = 0; d->gr_span = 0; }
+            if (prop[9] == 's') d->gr_start = a; else d->gr_end = a;
+            if (sp) d->gr_span = sp;
+            bit2 = CP2_GRIDROW;
+        }
+    } else if (!strcmp(prop, "grid-area")) {
+        const char *sl = memchr(v, '/', (size_t)vl);
+        int isnum = vl > 0 && (isdigit((unsigned char)v[0]) || v[0] == '-' || !strncasecmp(v, "span", 4) || !strncasecmp(v, "auto", 4));
+        if (sl || isnum) { /* row-start / column-start / row-end / column-end */
+            const char *p[4];
+            int pl[4], np = 0;
+            for (const char *a = v, *e = v + vl; a <= e && np < 4;) {
+                const char *x = memchr(a, '/', (size_t)(e - a));
+                if (!x) x = e;
+                p[np] = a; pl[np++] = (int)(x - a);
+                a = x + 1;
+                if (x == e) break;
+            }
+            int8_t ln[4] = { 0, 0, 0, 0 };
+            uint8_t sp[4] = { 0, 0, 0, 0 };
+            int ok = 1;
+            for (int k = 0; k < np && ok; k++) {
+                int8_t dummy;
+                ok = parse_gridline(p[k], pl[k], &ln[k], &dummy, &sp[k]);
+            }
+            if (ok) {
+                d->gr_start = ln[0]; d->gr_end = np > 2 ? ln[2] : 0;
+                d->gr_span = np > 2 && sp[2] ? sp[2] : sp[0];
+                d->gc_start = np > 1 ? ln[1] : 0; d->gc_end = np > 3 ? ln[3] : 0;
+                d->gc_span = np > 3 && sp[3] ? sp[3] : (np > 1 ? sp[1] : 0);
+                if (d->gc_span > CSS_MAX_TRACKS) d->gc_span = CSS_MAX_TRACKS;
+                d->garea = 0;
+                bit2 = CP2_GRIDROW | CP2_GRIDCOL | CP2_GRIDAREA;
+            }
+        } else {
+            int l = vl;
+            while (l > 0 && isspace((unsigned char)v[l - 1])) l--;
+            int ok = l > 0;
+            for (int k = 0; k < l; k++)
+                if (isspace((unsigned char)v[k])) ok = 0;
+            if (ok) { d->garea = name_hash(v, l); bit2 = CP2_GRIDAREA; }
+        }
+    } else if (!strcmp(prop, "grid-template-areas")) {
+        if (parse_areas(v, vl, d)) bit2 = CP2_AREAS;
+    } else if (!strcmp(prop, "grid-template-rows") || !strcmp(prop, "grid-auto-rows")) {
+        css_decl_t t;
+        memset(&t, 0, sizeof(t));
+        if (parse_tracks(v, vl, &t) && !t.autofill) {
+            if (prop[5] == 't') {
+                d->nrtrack = t.ntrack;
+                memcpy(d->rtrk_unit, t.trk_unit, sizeof(d->rtrk_unit));
+                memcpy(d->rtrk_v, t.trk_v, sizeof(d->rtrk_v));
+                memcpy(d->rtrk_min, t.trk_min, sizeof(d->rtrk_min));
+                bit2 = CP2_GRIDROWS;
+            } else if (t.ntrack >= 1) {
+                d->rauto_unit = t.trk_unit[0]; d->rauto_v = t.trk_v[0]; d->rauto_min = t.trk_min[0];
+                bit2 = CP2_AUTOROWS;
+            }
+        }
     } else if (!strcmp(prop, "grid-column-start") || !strcmp(prop, "grid-column-end")) {
         css_decl_t t;
         memset(&t, 0, sizeof(t));
@@ -533,6 +847,13 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
             } else d->overflow = (uint8_t)(mx | my);
             bit2 = CP2_OVERFLOW;
         }
+    } else if (!strcmp(prop, "box-sizing")) {
+        if (word_eq(v, vl, "border-box")) { d->bsz = 1; bit2 = CP2_BOXSIZING; }
+        else if (word_eq(v, vl, "content-box")) { d->bsz = 0; bit2 = CP2_BOXSIZING; }
+    } else if (!strcmp(prop, "transform")) {
+        if (parse_transform(v, vl, d->tf)) bit2 = CP2_TRANSFORM;
+    } else if (!strcmp(prop, "transform-origin")) {
+        if (parse_torigin(v, vl, d->tor)) bit2 = CP2_TORIGIN;
     } else if (!strcmp(prop, "max-height")) {
         float px;
         if (length_px(v, vl, &px)) { d->maxh = (int16_t)(px < 0 ? 0 : px > 30000 ? 30000 : px); bit2 = CP2_MAXH; }
@@ -1131,6 +1452,9 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
         if (m2 & CP2_MINH) o->minh = d->minh;
         if (m2 & CP2_OVERFLOW) o->overflow = d->overflow;
         if (m2 & CP2_MAXH) o->maxh = d->maxh;
+        if (m2 & CP2_TRANSFORM) memcpy(o->tf, d->tf, sizeof(o->tf));
+        if (m2 & CP2_TORIGIN) memcpy(o->tor, d->tor, sizeof(o->tor));
+        if (m2 & CP2_BOXSIZING) o->bsz = d->bsz;
         if (m2 & CP2_GRIDCOLS) {
             o->ntrack = d->ntrack; o->autofill = d->autofill;
             memcpy(o->trk_unit, d->trk_unit, sizeof(o->trk_unit));
@@ -1138,6 +1462,16 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
             memcpy(o->trk_min, d->trk_min, sizeof(o->trk_min));
         }
         if (m2 & CP2_GRIDCOL) { o->gc_start = d->gc_start; o->gc_end = d->gc_end; o->gc_span = d->gc_span; }
+        if (m2 & CP2_GRIDROW) { o->gr_start = d->gr_start; o->gr_end = d->gr_end; o->gr_span = d->gr_span; }
+        if (m2 & CP2_GRIDAREA) o->garea = d->garea;
+        if (m2 & CP2_GRIDROWS) {
+            o->nrtrack = d->nrtrack;
+            memcpy(o->rtrk_unit, d->rtrk_unit, sizeof(o->rtrk_unit));
+            memcpy(o->rtrk_v, d->rtrk_v, sizeof(o->rtrk_v));
+            memcpy(o->rtrk_min, d->rtrk_min, sizeof(o->rtrk_min));
+        }
+        if (m2 & CP2_AUTOROWS) { o->rauto_unit = d->rauto_unit; o->rauto_v = d->rauto_v; o->rauto_min = d->rauto_min; }
+        if (m2 & CP2_AREAS) { o->narea = d->narea; o->arows = d->arows; o->acols = d->acols; memcpy(o->area, d->area, sizeof(o->area)); }
         o->set2 |= m2;
     }
     if (!m) return;

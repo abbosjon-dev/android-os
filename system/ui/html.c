@@ -595,7 +595,7 @@ void html_free(hdoc_t *d) {
         free(d->fields[i].placeholder);
     }
     free(d->links); free(d->imgs); free(d->forms); free(d->fields);
-    free(d->pool); free(d->ops); free(d->box);
+    free(d->pool); free(d->ops); free(d->box); free(d->tfs);
     for (int i = 0; i < d->ncss_urls; i++) free(d->css_urls[i]);
     css_free(d->css);
     free(d->inl); free(d->ostyle); free(d->ostyle_ok);
@@ -644,6 +644,7 @@ typedef struct {
     int pr;                 /* o'ng chekinish (padding + border) */
     int cy0, minh;          /* mazmun boshi va height/min-height */
     int clip, clipb, exact; /* faol kesuvchi (avlodlarga o'tadi), o'z HB_CLIP qutisi, height aniq (overflow) */
+    int tf, tfb;            /* faol transform (avlodlarga o'tadi) va o'z HB_TF qutisi */
     int maxh;               /* max-height (faqat overflow bilan), 0 — yo'q */
     uint8_t offu[4];
     int16_t off[4];
@@ -653,6 +654,7 @@ typedef struct {
  * ustun (x, kenglik) beriladi; keyin har bola o'z ustunida odatdagidek joylashtiriladi. */
 #define FLEX_ITEMS 128
 #define FLEX_DEPTH 16
+#define GRID_ROWS 256
 typedef struct {
     int dir, justify, align, gap_c, gap_r;
     int n, next, placed;
@@ -660,6 +662,12 @@ typedef struct {
     int box0[FLEX_ITEMS], box1[FLEX_ITEMS], bgbox[FLEX_ITEMS], bottom[FLEX_ITEMS];
     int cont_lx, cont_w;
     int line_y, cur_line, line_first, line_last, max_bottom;
+    /* grid: har element o'z katagida (qator + qamrov); hammasi konteyner boshida joylashtiriladi,
+     * yopilganda qator balandliklari hisoblanib, elementlar o'z qatoriga suriladi */
+    int grid, nrows;
+    int rspan[FLEX_ITEMS];
+    int rfix[GRID_ROWS];    /* qatorning aniq balandligi (px), -1 — mazmunga qarab; -2 — minmax: rmin dan kam emas */
+    int rmin[GRID_ROWS];
 } flex_t;
 
 /* Joyi hali aniqlanmagan absolute element (o'rab turuvchi blok yopilganda joylanadi). */
@@ -694,6 +702,7 @@ static hbox_t *add_box(lay_t *L, int kind) {
     b->op = top(L)->op;
     b->z = (int16_t)top(L)->zkey;
     b->clip = top(L)->clip;
+    b->tf = top(L)->tf;
     return b;
 }
 
@@ -946,6 +955,7 @@ static void push(lay_t *L, int tag) {
     s->wexp = 0;
     s->pr = 0;
     s->clipb = -1;
+    s->tfb = -1;
     s->exact = 0;
     s->maxh = 0;
 }
@@ -992,7 +1002,7 @@ static int pos_open(lay_t *L, st_t *s, const css_decl_t *cs, int in_flex) {
     }
     int pos = cs->pos;
     if ((pos == CSS_POS_ABSOLUTE || pos == CSS_POS_FIXED) && in_flex) pos = CSS_POS_RELATIVE; /* soddalashtirish */
-    if (pos == CSS_POS_FIXED) s->clip = -1; /* oynaga bog'langan — ota kesuvchilar ta'sir qilmaydi */
+    if (pos == CSS_POS_FIXED) s->clip = s->tf = -1; /* oynaga bog'langan — ota kesuvchilar ta'sir qilmaydi */
     s->pos = pos;
     for (int i = 0; i < 4; i++) {
         s->offu[i] = (cs->set2 & ((uint32_t)CP2_TOP << i)) ? cs->off_unit[i] : CSS_LEN_AUTO;
@@ -1064,11 +1074,15 @@ static int pos_close(lay_t *L, st_t *s, int idx) {
         int maxx = s->ex;
         for (int i = s->box0; i < d->nbox; i++) {
             hbox_t *b = &d->box[i];
-            if (b->kind == HB_RECT && i == s->bg_box) continue;
+            if ((b->kind == HB_RECT && i == s->bg_box) || b->kind == HB_TF || b->kind == HB_CLIP) continue;
             if (b->x + b->w > maxx) maxx = b->x + b->w;
         }
         w = maxx - s->ex + s->pr;
         if (s->bg_box >= 0 && s->bg_box < d->nbox && d->box[s->bg_box].w > w) d->box[s->bg_box].w = w;
+        if (s->tfb >= 0 && s->tfb < d->nbox && d->box[s->tfb].x + d->box[s->tfb].w > s->ex + w) /* transform qutisi ham */
+            d->box[s->tfb].w = s->ex + w - d->box[s->tfb].x > 0 ? s->ex + w - d->box[s->tfb].x : 0;
+        if (s->clipb >= 0 && s->clipb < d->nbox && d->box[s->clipb].x + d->box[s->clipb].w > s->ex + w)
+            d->box[s->clipb].w = s->ex + w - d->box[s->clipb].x > 0 ? s->ex + w - d->box[s->clipb].x : 0;
     }
     int h = L->y - s->ey;
     resolve_pend(L, idx, s->ex, s->ey, w, h); /* o'z avlodlari */
@@ -1111,6 +1125,8 @@ static void z_sort(hdoc_t *d) {
         nb[i] = d->box[o[i].i];
         if (nb[i].clip >= 0 && nb[i].clip < d->nbox) nb[i].clip = map[nb[i].clip];
         else nb[i].clip = -1;
+        if (nb[i].tf >= 0 && nb[i].tf < d->nbox) nb[i].tf = map[nb[i].tf];
+        else nb[i].tf = -1;
     }
     free(map);
     free(d->box);
@@ -1472,9 +1488,17 @@ static void grid_plan(lay_t *L, st_t *s, const hop_t *o, const css_decl_t *cs) {
             for (int c = 0; c < ncol; c++) { tu[c] = cs->trk_unit[c]; tv[c] = cs->trk_v[c]; tmin[c] = CSS(cs->trk_min[c]); }
         }
     }
-    /* bolalar: joylashtirish va o'lchash */
-    int col[FLEX_ITEMS], span[FLEX_ITEMS], row[FLEX_ITEMS], nat[FLEX_ITEMS], mnw[FLEX_ITEMS];
-    int m = 0, cc = 0, rr = 0;
+    /* grid-template-areas ustunlari ko'p bo'lsa — qo'shimcha auto ustunlar */
+    int has_areas = (cs->set2 & CP2_AREAS) && cs->narea > 0;
+    if (has_areas && cs->acols > ncol && !((cs->set2 & CP2_GRIDCOLS) && cs->autofill)) {
+        for (int c = ncol; c < cs->acols && c < CSS_MAX_TRACKS; c++) { tu[c] = CSS_TR_AUTO; tv[c] = 0; tmin[c] = 0; }
+        ncol = cs->acols > CSS_MAX_TRACKS ? CSS_MAX_TRACKS : cs->acols;
+    }
+    int nexp_rows = (cs->set2 & CP2_GRIDROWS) ? cs->nrtrack : 0;
+    if (has_areas && cs->arows > nexp_rows) nexp_rows = cs->arows;
+    /* bolalar: o'lchash va aniq joylar */
+    int col[FLEX_ITEMS], span[FLEX_ITEMS], row[FLEX_ITEMS], rsp[FLEX_ITEMS], nat[FLEX_ITEMS], mnw[FLEX_ITEMS];
+    int m = 0;
     for (int i = 0; i < nc && m < FLEX_ITEMS; i++) {
         const hop_t *co = &d->ops[ch[i].op];
         const css_decl_t *ccs = NULL;
@@ -1494,32 +1518,102 @@ static void grid_plan(lay_t *L, st_t *s, const hop_t *o, const css_decl_t *cs) {
         }
         nat[m] = nw + CSS(1);
         mnw[m] = mn;
-        int sp = 1, st = -1;
-        if (ccs && (ccs->set2 & CP2_GRIDCOL)) {
-            if (ccs->gc_span) sp = ccs->gc_span;
-            if (ccs->gc_start) st = ccs->gc_start > 0 ? ccs->gc_start - 1 : ncol + 1 + ccs->gc_start;
-            if (ccs->gc_end) {
-                int e = ccs->gc_end > 0 ? ccs->gc_end - 1 : ncol + 1 + ccs->gc_end;
-                if (st >= 0 && e > st) sp = e - st;
-                else if (st < 0 && e > 0 && !ccs->gc_span) { sp = 1; st = e - 1; }
+        int sp = 1, st = -1, rs = 1, rst = -1;
+        if (ccs && (ccs->set2 & CP2_GRIDAREA) && ccs->garea && has_areas) {
+            for (int a = 0; a < cs->narea; a++)
+                if (cs->area[a].h == ccs->garea) {
+                    st = cs->area[a].c0; sp = cs->area[a].c1 - cs->area[a].c0 + 1;
+                    rst = cs->area[a].r0; rs = cs->area[a].r1 - cs->area[a].r0 + 1;
+                    break;
+                }
+        } else {
+            if (ccs && (ccs->set2 & CP2_GRIDCOL)) {
+                if (ccs->gc_span) sp = ccs->gc_span;
+                if (ccs->gc_start) st = ccs->gc_start > 0 ? ccs->gc_start - 1 : ncol + 1 + ccs->gc_start;
+                if (ccs->gc_end) {
+                    int e = ccs->gc_end > 0 ? ccs->gc_end - 1 : ncol + 1 + ccs->gc_end;
+                    if (st >= 0 && e > st) sp = e - st;
+                    else if (st < 0 && e > 0 && !ccs->gc_span) { sp = 1; st = e - 1; }
+                }
+            }
+            if (ccs && (ccs->set2 & CP2_GRIDROW)) {
+                if (ccs->gr_span) rs = ccs->gr_span;
+                if (ccs->gr_start) rst = ccs->gr_start > 0 ? ccs->gr_start - 1 : (nexp_rows ? nexp_rows + 1 + ccs->gr_start : -1);
+                if (ccs->gr_end) {
+                    int e = ccs->gr_end > 0 ? ccs->gr_end - 1 : (nexp_rows ? nexp_rows + 1 + ccs->gr_end : -1);
+                    if (rst >= 0 && e > rst) rs = e - rst;
+                    else if (rst < 0 && e > 0 && !ccs->gr_span) { rs = 1; rst = e - 1; }
+                }
             }
         }
         if (sp > ncol) sp = ncol;
         if (sp < 1) sp = 1;
         if (st > ncol - sp) st = ncol - sp;
-        if (st >= 0) {
-            if (st < cc) { rr++; }
-            cc = st;
-        } else if (cc + sp > ncol) { rr++; cc = 0; }
-        col[m] = cc; span[m] = sp; row[m] = rr;
-        cc += sp;
-        if (cc >= ncol) { cc = 0; rr++; }
+        if (rs < 1) rs = 1;
+        if (rs > CSS_MAX_ROWS) rs = CSS_MAX_ROWS;
+        if (rst >= GRID_ROWS - rs) rst = GRID_ROWS - rs;
+        col[m] = st; span[m] = sp; row[m] = rst; rsp[m] = rs;
         m++;
     }
-    /* qator raqamlari ketma-ket bo'lsin (bo'sh qatorlarsiz) */
-    for (int k = 0, last = -1, nr = -1; k < m; k++) {
-        if (row[k] != last) { last = row[k]; nr++; }
-        row[k] = nr;
+    /* joylashtirish (CSS auto-placement, siyrak): avval aniq qatorlilar, keyin qolganlari tartib bilan */
+    static uint16_t occ[GRID_ROWS];
+    memset(occ, 0, sizeof(occ));
+    int maxrow = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        int cr = 0, cc = 0;
+        for (int k = 0; k < m; k++) {
+            if ((row[k] >= 0) != (pass == 0)) continue;
+            uint16_t mask = (uint16_t)(((1u << span[k]) - 1) << (col[k] >= 0 ? col[k] : 0));
+            int r = row[k], c = col[k];
+            if (pass == 0) {
+                if (c < 0) { /* qatorda bo'sh joy */
+                    c = 0;
+                    for (int t = 0; t + span[k] <= ncol; t++) {
+                        uint16_t mk = (uint16_t)(((1u << span[k]) - 1) << t);
+                        int ok = 1;
+                        for (int q = r; q < r + rsp[k] && ok; q++) if (occ[q] & mk) ok = 0;
+                        if (ok) { c = t; break; }
+                    }
+                }
+            } else if (c >= 0) { /* faqat ustun aniq */
+                if (c < cc) cr++;
+                for (r = cr; r < GRID_ROWS - rsp[k]; r++) {
+                    int ok = 1;
+                    for (int q = r; q < r + rsp[k] && ok; q++) if (occ[q] & mask) ok = 0;
+                    if (ok) break;
+                }
+                cr = r; cc = c + span[k];
+            } else { /* to'liq avtomatik: kursordan keyingi birinchi bo'sh joy */
+                r = cr; c = cc;
+                for (;; ) {
+                    if (c + span[k] > ncol) { r++; c = 0; }
+                    if (r >= GRID_ROWS - rsp[k]) { r = GRID_ROWS - rsp[k]; c = 0; break; }
+                    uint16_t mk = (uint16_t)(((1u << span[k]) - 1) << c);
+                    int ok = 1;
+                    for (int q = r; q < r + rsp[k] && ok; q++) if (occ[q] & mk) ok = 0;
+                    if (ok) break;
+                    c++;
+                }
+                cr = r; cc = c + span[k];
+            }
+            if (r < 0) r = 0;
+            row[k] = r; col[k] = c;
+            mask = (uint16_t)(((1u << span[k]) - 1) << c);
+            for (int q = r; q < r + rsp[k] && q < GRID_ROWS; q++) occ[q] |= mask;
+            if (r + rsp[k] > maxrow) maxrow = r + rsp[k];
+        }
+    }
+    /* qator o'lchamlari */
+    int nrows = maxrow > nexp_rows ? maxrow : nexp_rows;
+    if (nrows > GRID_ROWS) nrows = GRID_ROWS;
+    f->grid = 1;
+    f->nrows = nrows;
+    for (int r = 0; r < nrows; r++) {
+        int u = CSS_TR_AUTO, v = 0, mn = 0;
+        if ((cs->set2 & CP2_GRIDROWS) && r < cs->nrtrack) { u = cs->rtrk_unit[r]; v = cs->rtrk_v[r]; mn = cs->rtrk_min[r]; }
+        else if (cs->set2 & CP2_AUTOROWS) { u = cs->rauto_unit; v = cs->rauto_v; mn = cs->rauto_min; }
+        f->rfix[r] = u == CSS_TR_PX ? CSS(v) : -1;
+        f->rmin[r] = mn > 0 ? CSS(mn) : 0;
     }
     /* ustun kengliklari */
     int w[CSS_MAX_TRACKS], fixed = gap * (ncol - 1), frsum = 0, autosum = 0, nauto = 0;
@@ -1569,6 +1663,7 @@ static void grid_plan(lay_t *L, st_t *s, const hop_t *o, const css_decl_t *cs) {
         f->w[k] = x[c1] + w[c1] - x[c0];
         if (f->w[k] < 1) f->w[k] = 1;
         f->line[k] = row[k];
+        f->rspan[k] = rsp[k];
     }
     f->n = m;
     f->line_y = f->max_bottom = L->y;
@@ -1599,9 +1694,11 @@ static void flex_item_begin(lay_t *L, st_t *s) {
     finish_line(L);
     int k = f->next < f->n ? f->next : -1;
     f->next++;
-    if (f->dir == 1 || k < 0) {
+    if (f->grid && k >= 0) {
+        L->y = f->line_y; /* katakka keyin suriladi */
+    } else if (f->dir == 1 || k < 0) {
         L->y = f->placed ? f->max_bottom + (k >= 0 ? f->gap_r : 0) : f->line_y;
-        f->line_y = L->y;
+        if (!f->grid) f->line_y = L->y;
     } else {
         if (f->line[k] != f->cur_line) {
             if (f->cur_line >= 0) {
@@ -1652,9 +1749,47 @@ static void flex_item_end(lay_t *L, st_t *s) {
 }
 
 /* Flex konteyner yopilmoqda: oxirgi qatorni tekislab, y'ni eng pastki elementga qo'yadi. */
+/* Grid yopilmoqda: qator balandliklari (mazmun, aniq px, minmax), elementlarni qatoriga surish va cho'zish. */
+static void grid_finish(lay_t *L, flex_t *f) {
+    hdoc_t *d = L->d;
+    int nr = f->nrows, h[GRID_ROWS];
+    for (int r = 0; r < nr; r++) h[r] = f->rfix[r] >= 0 ? f->rfix[r] : f->rmin[r];
+    /* bitta qatorli elementlar, keyin bir necha qatorni egallaganlar (yetmasa oxirgi auto qatorga) */
+    for (int pass = 0; pass < 2; pass++)
+        for (int k = 0; k < f->n && k < f->placed; k++) {
+            int r0 = f->line[k], sp = f->rspan[k], ih = f->bottom[k] - f->line_y;
+            if (r0 < 0 || r0 >= nr || (sp == 1) != (pass == 0)) continue;
+            if (r0 + sp > nr) sp = nr - r0;
+            int have = f->gap_r * (sp - 1), last = -1;
+            for (int r = r0; r < r0 + sp; r++) {
+                have += h[r];
+                if (f->rfix[r] < 0) last = r;
+            }
+            if (ih > have && last >= 0) h[last] += ih - have;
+        }
+    int y[GRID_ROWS + 1];
+    y[0] = f->line_y;
+    for (int r = 0; r < nr; r++) y[r + 1] = y[r] + h[r] + (r + 1 < nr ? f->gap_r : 0);
+    for (int k = 0; k < f->n && k < f->placed; k++) {
+        int r0 = f->line[k], sp = f->rspan[k];
+        if (r0 < 0 || r0 >= nr) continue;
+        if (r0 + sp > nr) sp = nr - r0;
+        int cell_h = y[r0 + sp] - y[r0] - (r0 + sp < nr ? f->gap_r : 0), ih = f->bottom[k] - f->line_y;
+        int dy = y[r0] - f->line_y;
+        if (f->align == CSS_AI_CENTER) dy += (cell_h - ih) / 2;
+        else if (f->align == CSS_AI_END) dy += cell_h - ih;
+        if (dy)
+            for (int i = f->box0[k]; i < f->box1[k] && i < d->nbox; i++)
+                if (!d->box[i].fixed) d->box[i].y += dy;
+        if (f->align == CSS_AI_STRETCH && f->bgbox[k] >= 0 && f->bgbox[k] < d->nbox) d->box[f->bgbox[k]].h = cell_h;
+    }
+    f->max_bottom = y[nr]; /* aniq qator balandligidan oshgan mazmun keyingi oqimga ta'sir qilmaydi */
+}
+
 static void flex_close(lay_t *L, st_t *s) {
     flex_t *f = &L->flex[s->flex - 1];
-    if (f->dir == 0) flex_end_line(L, f);
+    if (f->grid) grid_finish(L, f);
+    else if (f->dir == 0) flex_end_line(L, f);
     if (f->placed) L->y = f->max_bottom;
     L->x = L->lx;
     L->line_start = L->d->nbox;
@@ -1675,12 +1810,30 @@ static void apply_box(lay_t *L, st_t *s, const css_decl_t *cs, int t) {
     uint32_t bg = (cs->set & CP_BG) ? adapt_bg(cs->bg) : 0;
     int root = t == T_BODY || t == T_HTML;
     if (bg && root) { L->d->bg = bg; bg = 0; }
-    int any = cs->set & (CP_PAD | CP_BORDER | CP_MAXW);
+    /* width: oddiy oqimdagi blok (flex/grid elementi va absolute o'z kengligini oladi) */
+    int wset = (cs->set & CP_WIDTH) && cs->width_unit != CSS_LEN_AUTO && !s->fitem && s->block &&
+               s->pos != CSS_POS_ABSOLUTE && s->pos != CSS_POS_FIXED && t != T_TD && t != T_TH && t != T_TR &&
+               !root;
+    int any = (cs->set & (CP_PAD | CP_BORDER | CP_MAXW)) || wset;
     if (!bg && !any) return;
-    /* max-width: o'ng tomondan toraytirish, margin: auto bo'lsa — markazlash */
-    if ((cs->set & CP_MAXW) && cs->maxw > 0) {
-        int avail = L->width - L->lx, mw = CSS(cs->maxw);
-        if (mw > 0 && mw < avail) {
+    /* max-width / width: o'ng tomondan toraytirish, margin: auto bo'lsa — markazlash */
+    int mw = (cs->set & CP_MAXW) && cs->maxw > 0 ? CSS(cs->maxw) : 0;
+    if (wset) {
+        int avail = L->width - L->lx;
+        int w = cs->width_unit == CSS_LEN_PCT ? avail * cs->width / 100 : CSS(cs->width);
+        if (!((cs->set2 & CP2_BOXSIZING) && cs->bsz)) { /* content-box: padding va chegara qo'shiladi */
+            for (int i = 1; i <= 3; i += 2) {
+                int b = cs->bw[i] ? CSS(cs->bw[i]) : 0;
+                if (cs->bw[i] && b < 1) b = 1;
+                w += b + ((cs->set & CP_PAD) ? CSS(cs->pad[i]) : 0);
+            }
+        }
+        if (w < 1) w = 1;
+        if (!mw || w < mw) mw = w;
+    }
+    if (mw > 0) {
+        int avail = L->width - L->lx;
+        if (mw < avail) {
             int extra = avail - mw, left = cs->mauto ? extra / 2 : 0;
             s->indent += left;
             L->width -= extra - left;
@@ -1720,7 +1873,7 @@ static void apply_box(lay_t *L, st_t *s, const css_decl_t *cs, int t) {
     s->deco_pb = bw[2] + pad[2];
     s->pr = bw[1] + pad[1];
     /* juda tor bo'lib qolmasin */
-    if (L->width - s->indent < CSS(60)) {
+    if (L->width - s->indent < CSS(60) && !wset) {
         int fix = CSS(60) - (L->width - s->indent);
         L->width += fix;
         s->wrestore -= fix;
@@ -1912,6 +2065,31 @@ static void open_tag(lay_t *L, const hop_t *o) {
     if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_FLEX && !s->hidden && s->block) flex_plan(L, s, o, cs);
     else if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_GRID && !s->hidden && s->block) grid_plan(L, s, o, cs);
     s->cy0 = L->y;
+    if (cs && (cs->set2 & CP2_TRANSFORM) && !s->hidden && s->block &&
+        (cs->tf[0] != 1 || cs->tf[1] != 1 || cs->tf[2] || cs->tf[3] || cs->tf[4] || cs->tf[5])) {
+        hdoc_t *d = L->d;
+        if (d->ntf >= d->ctf) {
+            int nc = d->ctf ? d->ctf * 2 : 16;
+            htf_t *nt = realloc(d->tfs, sizeof(htf_t) * (size_t)nc);
+            if (nt) { d->tfs = nt; d->ctf = nc; }
+        }
+        hbox_t *a = d->ntf < d->ctf ? add_box(L, HB_TF) : NULL;
+        if (a) {
+            float k = html_css_scale();
+            htf_t *t = &d->tfs[d->ntf];
+            t->sx = cs->tf[0]; t->sy = cs->tf[1];
+            t->tx = cs->tf[2] * k; t->txp = cs->tf[3] / 100;
+            t->ty = cs->tf[4] * k; t->typ = cs->tf[5] / 100;
+            if (cs->set2 & CP2_TORIGIN) { t->oxp = cs->tor[0] / 100; t->ox = cs->tor[1] * k; t->oyp = cs->tor[2] / 100; t->oy = cs->tor[3] * k; }
+            else { t->oxp = t->oyp = 0.5f; t->ox = t->oy = 0; }
+            a->off = d->ntf++;
+            a->oof = 1;
+            a->x = s->cbx; a->y = s->cby; a->w = 0;
+            s->tfb = s->tf = d->nbox - 1;
+            for (int i = s->box0; i < s->tfb; i++) d->box[i].tf = s->tfb; /* o'z foni/chegarasi ham */
+            if (L->line_start == s->tfb) L->line_start = d->nbox;
+        }
+    }
     if (cs && (cs->set2 & CP2_OVERFLOW) && cs->overflow && !s->hidden && s->block) { /* overflow: hidden */
         hbox_t *a = add_box(L, HB_CLIP);
         if (a) {
@@ -1963,13 +2141,32 @@ static void close_top(lay_t *L) {
         int mr = a->x + a->w, mb = a->y + a->h;
         for (int i = s->clipb + 1; i < L->d->nbox; i++) {
             const hbox_t *b = &L->d->box[i];
-            if (b->kind == HB_CLIP || b->fixed) continue;
+            if (b->kind == HB_CLIP || b->kind == HB_TF || b->fixed) continue;
             if (b->x + b->w > mr) mr = b->x + b->w;
             if (b->y + b->h > mb) mb = b->y + b->h;
         }
         int pad_b = s->bg_box >= 0 ? CSS(8) : 0; /* oxirgi qator chetga yopishmasin */
         a->off = mr - a->x;
         a->len = mb - a->y + (mb > a->y + a->h ? pad_b : 0);
+    }
+    if (s->tfb >= 0 && s->tfb < L->d->nbox) { /* transform: elementning chegara qutisi */
+        finish_line(L);
+        hbox_t *a = &L->d->box[s->tfb];
+        if (s->bg_box >= 0 && s->bg_box < L->d->nbox) {
+            const hbox_t *bb = &L->d->box[s->bg_box];
+            a->x = bb->x; a->y = bb->y; a->w = bb->w; a->h = bb->h;
+        } else { /* fonsiz: mazmun chegarasi */
+            int x0 = 1 << 30, x1 = -(1 << 30);
+            for (int i = s->tfb + 1; i < L->d->nbox; i++) {
+                const hbox_t *b = &L->d->box[i];
+                if (b->kind == HB_CLIP || b->kind == HB_TF || b->fixed) continue;
+                if (b->x < x0) x0 = b->x;
+                if (b->x + b->w > x1) x1 = b->x + b->w;
+            }
+            if (x1 > x0) { a->x = x0; a->w = x1 - x0; }
+            a->h = L->y - a->y;
+        }
+        if (a->h < 0) a->h = 0;
     }
     if (pos_close(L, s, L->sp)) { /* absolute/fixed: oqim tiklandi */
         if (L->sp > 0) L->sp--;
@@ -2024,6 +2221,8 @@ void html_layout(hdoc_t *d, int width) {
     s->cbx = s->cby = 0;
     s->cbw = width;
     s->clip = s->clipb = -1;
+    s->tf = s->tfb = -1;
+    d->ntf = 0;
     L.line_h = line_height(s->size);
     for (int i = 0; i < d->nops; i++) {
         const hop_t *o = &d->ops[i];

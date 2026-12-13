@@ -14,7 +14,7 @@
 #include "css.h"
 #include "font.h"
 
-enum { HB_TEXT, HB_RECT, HB_IMG, HB_FIELD, HB_CLIP };
+enum { HB_TEXT, HB_RECT, HB_IMG, HB_FIELD, HB_CLIP, HB_TF };
 
 typedef struct {
     uint8_t kind, font, underline, button;
@@ -38,7 +38,18 @@ typedef struct {
     int clip;          /* kesuvchi HB_CLIP qutisi indeksi (overflow: hidden), -1 — yo'q.
                         * HB_CLIP o'zi chizilmaydi: x,y,w,h — kesish to'rtburchagi, bw[0] — 1: x, 2: y bo'yicha;
                         * uning clip maydoni — tashqi kesuvchi (zanjir). */
+    int tf;            /* qutiga ta'sir qiluvchi eng ichki HB_TF qutisi (CSS transform), -1 — yo'q.
+                        * HB_TF chizilmaydi: x,y,w,h — elementning chegara qutisi, off — doc->tfs indeksi;
+                        * uning clip/tf maydonlari — tashqi kontekst. Bir element ham transform, ham overflow
+                        * bo'lsa HB_CLIP ning tf'i shu HB_TF bo'ladi (kesish transform ichida). */
 } hbox_t;
+
+/* transform parametrlari (joylashuv pikselida): p' = o + s*(p - o) + t, o — markaz (origin) */
+typedef struct {
+    float sx, sy;
+    float tx, txp, ty, typ;   /* siljitish: px va chegara qutisi o'lchamiga nisbatan ulush (0..1) */
+    float oxp, ox, oyp, oy;   /* transform-origin: ulush + px */
+} htf_t;
 
 typedef struct {
     char *url;
@@ -105,6 +116,8 @@ typedef struct hdoc_s {
     /* html_layout natijasi */
     hbox_t *box;
     int nbox, cbox;
+    htf_t *tfs;              /* transform parametrlari (HB_TF.off) */
+    int ntf, ctf;
     int height;
 } hdoc_t;
 

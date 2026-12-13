@@ -478,17 +478,62 @@ static void anchor_scroll(const hbox_t *a, int *sx, int *sy) {
     if (a->bw[0] & 8) *sy = (int)y;
 }
 
-/* Quti mazmuni qancha siljigan (kesuvchilar zanjiri bo'yicha). */
-static void box_tr(const hbox_t *b, int *dx, int *dy) {
-    *dx = *dy = 0;
-    int c = b->clip;
-    for (int guard = 0; c >= 0 && c < doc->nbox && guard < 64; guard++) {
-        int sx, sy;
-        anchor_scroll(&doc->box[c], &sx, &sy);
-        *dx += sx;
-        *dy += sy;
-        c = doc->box[c].clip;
+/* Qutining joylashuv koordinatalaridan hujjat koordinatalariga akslantirish: X = ax*x + bx.
+ * Zanjir: aylantiriladigan kesuvchilar (siljish) va CSS transform (masshtab + siljitish),
+ * ichkaridan tashqariga. Ikkalasi bo'lsa — qaysi biri ichkarida ekanini HB_CLIP.tf aytadi. */
+typedef struct { float ax, ay, bx, by; } xf_t;
+
+static void tf_apply(const hbox_t *T, xf_t *m) {
+    if (T->off < 0 || T->off >= doc->ntf) return;
+    const htf_t *t = &doc->tfs[T->off];
+    float ox = T->x + t->oxp * T->w + t->ox, oy = T->y + t->oyp * T->h + t->oy;
+    float tx = t->tx + t->txp * T->w, ty = t->ty + t->typ * T->h;
+    m->ax *= t->sx;
+    m->bx = t->sx * m->bx + ox * (1 - t->sx) + tx;
+    m->ay *= t->sy;
+    m->by = t->sy * m->by + oy * (1 - t->sy) + ty;
+}
+
+static void box_xf(const hbox_t *b, xf_t *m) {
+    *m = (xf_t){ 1, 1, 0, 0 };
+    int c = b->clip, t = b->tf;
+    for (int guard = 0; guard < 128; guard++) {
+        if (c >= doc->nbox) c = -1;
+        if (t >= doc->nbox) t = -1;
+        if (c < 0 && t < 0) break;
+        if (c >= 0 && (t < 0 || doc->box[c].tf == t)) {
+            const hbox_t *a = &doc->box[c];
+            int sx, sy;
+            anchor_scroll(a, &sx, &sy);
+            m->bx -= (float)sx;
+            m->by -= (float)sy;
+            c = a->clip;
+            t = a->tf;
+        } else {
+            const hbox_t *a = &doc->box[t];
+            tf_apply(a, m);
+            c = a->clip;
+            t = a->tf;
+        }
     }
+}
+
+/* Qutining ekrandagi to'rtburchagi. ox/oy — hujjat boshi, fy — fixed qutilar uchun y boshi. */
+static float xf_clamp(float v) { return v > 4e7f ? 4e7f : v < -4e7f ? -4e7f : v; }
+
+static rect_t xf_rect(const xf_t *m, const hbox_t *b, int ox, int oy, int fy) {
+    float x = xf_clamp(m->ax * b->x + m->bx), y = xf_clamp(m->ay * b->y + m->by);
+    float x2 = xf_clamp(x + m->ax * b->w), y2 = xf_clamp(y + m->ay * b->h);
+    int X = (int)floorf(x + 0.5f), Y = (int)floorf(y + 0.5f);
+    return rect_make(ox + X, (b->fixed ? fy : oy) + Y, (int)floorf(x2 + 0.5f) - X, (int)floorf(y2 + 0.5f) - Y);
+}
+
+/* Ekran nuqtasi qutining joylashuv koordinatalarida. 0 — akslantirib bo'lmaydi (masshtab 0). */
+static int xf_inv(const xf_t *m, float px, float py, float *qx, float *qy) {
+    if (fabsf(m->ax) < 1e-4f || fabsf(m->ay) < 1e-4f) return 0;
+    *qx = (px - m->bx) / m->ax;
+    *qy = (py - m->by) / m->ay;
+    return 1;
 }
 
 /* overflow — qutining kesish to'rtburchagi ekran koordinatalarida (zanjir kesishmasi).
@@ -498,9 +543,9 @@ static rect_t box_clip(const hbox_t *b, rect_t pr, int ox, int oy, int fy) {
     int c = b->clip;
     for (int guard = 0; c >= 0 && c < doc->nbox && guard < 64; guard++) {
         const hbox_t *a = &doc->box[c];
-        int tx, ty;
-        box_tr(a, &tx, &ty);
-        rect_t ar = rect_make(ox + a->x - tx, (a->fixed ? fy : oy) + a->y - ty, a->w, a->h);
+        xf_t m;
+        box_xf(a, &m);
+        rect_t ar = xf_rect(&m, a, ox, oy, fy);
         if (!(a->bw[0] & 1)) { ar.x = pr.x; ar.w = pr.w; }
         if (!(a->bw[0] & 2)) { ar.y = pr.y; ar.h = pr.h; }
         r = rect_intersect(r, ar);
@@ -517,10 +562,9 @@ static int scroller_at(rect_t pr, int x, int y) {
         const hbox_t *a = &doc->box[i];
         if (a->kind != HB_CLIP || !(a->bw[0] & 12)) continue;
         if (scroll_max_x(a) == 0 && scroll_max_y(a) == 0) continue;
-        int tx, ty;
-        box_tr(a, &tx, &ty);
-        rect_t r = rect_intersect(rect_make(ox + a->x - tx, (a->fixed ? fy : oy) + a->y - ty, a->w, a->h),
-                                  box_clip(a, pr, ox, oy, fy));
+        xf_t m;
+        box_xf(a, &m);
+        rect_t r = rect_intersect(xf_rect(&m, a, ox, oy, fy), box_clip(a, pr, ox, oy, fy));
         if (!rect_contains(r, x, y)) continue;
         int depth = 0;
         for (int c = a->clip; c >= 0 && c < doc->nbox && depth < 64; c = doc->box[c].clip) depth++;
@@ -553,21 +597,32 @@ static int js_metrics(int op, double *m) {
         for (int i = 0; i < 10; i++) m[i] = round(v[i]);
         return 1;
     }
-    int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30), found = 0, anchor = -1, fixed = 0, tx = 0, ty = 0;
+    /* hujjat koordinatalarida (aylantirishsiz), transform va ichki siljishlar qo'llangan */
+    int x0 = 1 << 30, y0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30), found = 0, anchor = -1, fixed = 0;
     for (int i = 0; i < doc->nbox; i++) {
         const hbox_t *b = &doc->box[i];
-        if (b->op != op) continue;
+        if (b->op != op || b->kind == HB_TF) continue;
         if (b->kind == HB_CLIP) { anchor = i; continue; }
-        if (!found) { if (b->clip >= 0) box_tr(b, &tx, &ty); fixed = b->fixed; }
+        xf_t xm;
+        box_xf(b, &xm);
+        rect_t r = xf_rect(&xm, b, 0, 0, 0);
+        if (!found) fixed = b->fixed;
         found = 1;
-        if (b->x < x0) x0 = b->x;
-        if (b->y < y0) y0 = b->y;
-        if (b->x + b->w > x1) x1 = b->x + b->w;
-        if (b->y + b->h > y1) y1 = b->y + b->h;
+        if (r.x < x0) x0 = r.x;
+        if (r.y < y0) y0 = r.y;
+        if (r.x + r.w > x1) x1 = r.x + r.w;
+        if (r.y + r.h > y1) y1 = r.y + r.h;
     }
     if (anchor >= 0) {
         const hbox_t *a = &doc->box[anchor];
-        if (!found) { x0 = a->x; y0 = a->y; x1 = a->x + a->w; y1 = a->y + a->h; fixed = a->fixed; box_tr(a, &tx, &ty); found = 1; }
+        if (!found) {
+            xf_t xm;
+            box_xf(a, &xm);
+            rect_t r = xf_rect(&xm, a, 0, 0, 0);
+            x0 = r.x; y0 = r.y; x1 = r.x + r.w; y1 = r.y + r.h;
+            fixed = a->fixed;
+            found = 1;
+        }
         int sx, sy;
         anchor_scroll(a, &sx, &sy);
         m[4] = sx / k; m[5] = sy / k;
@@ -576,8 +631,8 @@ static int js_metrics(int op, double *m) {
         m[8] = a->w / k; m[9] = a->h / k;
     }
     if (!found) return 0;
-    m[0] = (x0 - tx) / k;
-    m[1] = (y0 - ty - (fixed ? 0 : sc.offset)) / k;
+    m[0] = x0 / k;
+    m[1] = (y0 - (fixed ? 0 : sc.offset)) / k;
     m[2] = (x1 - x0) / k;
     m[3] = (y1 - y0) / k;
     if (anchor < 0) { m[6] = m[8] = m[2]; m[7] = m[9] = m[3]; }
@@ -707,11 +762,15 @@ static dnode_t *js_target(rect_t pr, int x, int y) {
     for (int i = doc->nbox - 1; i >= 0; i--) {
         hbox_t *b = &doc->box[i];
         int py = b->fixed ? y - (pr.y + margin()) : py0;
-        if (b->kind == HB_CLIP) continue;
+        if (b->kind == HB_CLIP || b->kind == HB_TF) continue;
         if (best && b->z < best->z) break; /* yuqori qatlamda topildi */
-        int tx = 0, ty = 0;
-        if (b->clip >= 0) box_tr(b, &tx, &ty);
-        if (px + tx < b->x || px + tx >= b->x + b->w || py + ty < b->y || py + ty >= b->y + b->h) continue;
+        float qx = (float)px, qy = (float)py;
+        if (b->clip >= 0 || b->tf >= 0) {
+            xf_t m;
+            box_xf(b, &m);
+            if (!xf_inv(&m, (float)px, (float)py, &qx, &qy)) continue;
+        }
+        if (qx < b->x || qx >= b->x + b->w || qy < b->y || qy >= b->y + b->h) continue;
         if (!clip_hit(b, pr, x, y)) continue;
         if (b->kind != HB_RECT) { best = b; break; }
         long a = (long)b->w * b->h;
@@ -946,6 +1005,10 @@ static void draw_image(surface_t *s, hbox_t *b, int x, int y) {
         gfx_fill_rrect(s, rect_make(x, y, b->w, b->h), DP(8), theme.surface2);
         return;
     }
+    if ((long long)b->w * b->h > 4096LL * 4096 || b->w > 16384 || b->h > 16384) { /* masshtab juda katta */
+        gfx_fill_rect(s, rect_make(x, y, b->w, b->h), theme.surface2);
+        return;
+    }
     if (im->dw != b->w || im->dh != b->h || !im->disp) {
         free(im->disp);
         im->disp = (im->w == b->w && im->h == b->h) ? NULL : image_scale(im->px, im->w, im->h, b->w, b->h);
@@ -996,19 +1059,43 @@ static void draw_page(surface_t *s, rect_t pr) {
     int ox = pr.x + margin(), oy = pr.y + margin() - (int)sc.offset;
     int top_ = pr.y - oy, bot = pr.y + pr.h - oy;
     rect_t page_clip = s->clip;
-    int cur_clip = -1, tx = 0, ty = 0;
+    int cur_clip = -1, cur_tf = -1, ident = 1, fy = pr.y + margin();
+    xf_t m = { 1, 1, 0, 0 };
+    (void)top_; (void)bot;
     for (int i = 0; i < doc->nbox; i++) {
         hbox_t *b = &doc->box[i];
-        if (b->kind == HB_CLIP) continue;
-        if (b->clip != cur_clip) {
+        if (b->kind == HB_CLIP || b->kind == HB_TF) continue;
+        if (b->clip != cur_clip || b->tf != cur_tf) {
             cur_clip = b->clip;
-            gfx_set_clip(s, cur_clip < 0 ? page_clip : rect_intersect(page_clip, box_clip(b, pr, ox, oy, pr.y + margin())));
-            tx = ty = 0;
-            if (cur_clip >= 0) box_tr(b, &tx, &ty);
+            cur_tf = b->tf;
+            gfx_set_clip(s, cur_clip < 0 ? page_clip : rect_intersect(page_clip, box_clip(b, pr, ox, oy, fy)));
+            m = (xf_t){ 1, 1, 0, 0 };
+            if (cur_clip >= 0 || cur_tf >= 0) box_xf(b, &m);
+            ident = m.ax == 1 && m.ay == 1;
         }
-        if (!b->fixed && (b->y - ty + b->h < top_ || b->y - ty > bot)) continue;
-        int x = ox + b->x - tx, y = (b->fixed ? pr.y + margin() : oy) + b->y - ty; /* fixed — aylantirilmaydi */
+        rect_t br = xf_rect(&m, b, ox, oy, fy); /* fixed — aylantirilmaydi */
+        if (!b->fixed && (br.y + br.h < pr.y || br.y > pr.y + pr.h)) continue;
         if (s->clip.w <= 0 || s->clip.h <= 0) continue;
+        int x = br.x, y = br.y;
+        hbox_t scaled;
+        if (!ident) { /* transform: scale — o'lchamlar, shrift, chegara va radius */
+            if (br.w <= 0 || br.h <= 0) continue;
+            scaled = *b;
+            float k = m.ax < m.ay ? m.ax : m.ay;
+            scaled.w = br.w;
+            scaled.h = br.h;
+            float fs = b->size * m.ay + 0.5f;
+            scaled.size = fs > 600 ? 600 : (int)fs; /* juda katta glif — xotira */
+            if (b->kind == HB_TEXT && scaled.size < 1) continue;
+            float rr = b->radius * k + 0.5f;
+            scaled.radius = rr > 1e6f ? 1000000 : (int)rr;
+            for (int q = 0; q < 4; q++) {
+                float fv = b->bw[q] * (q & 1 ? m.ax : m.ay) + 0.5f;
+                int v = fv > 255 ? 255 : (int)fv;
+                scaled.bw[q] = (uint8_t)(b->bw[q] && v < 1 ? 1 : v > 255 ? 255 : v);
+            }
+            b = &scaled;
+        }
         switch (b->kind) {
         case HB_TEXT:
             if (b->button) gfx_fill_rect(s, rect_make(x - DP(10), y - DP(4), b->w + DP(20), b->h + DP(8)), theme.surface2);
@@ -1240,9 +1327,15 @@ static hbox_t *box_at(rect_t pr, int x, int y) {
     int slop = DP(8);
     for (int i = doc->nbox - 1; i >= 0; i--) {
         hbox_t *b = &doc->box[i];
-        int py = b->fixed ? y - (pr.y + margin()) : py0, tx = 0, ty = 0;
-        if (b->clip >= 0) box_tr(b, &tx, &ty);
-        int qx = px + tx, qy = py + ty;
+        if (b->link < 0 && b->field < 0) continue;
+        int py = b->fixed ? y - (pr.y + margin()) : py0;
+        float fx = (float)px, fy = (float)py;
+        if (b->clip >= 0 || b->tf >= 0) {
+            xf_t m;
+            box_xf(b, &m);
+            if (!xf_inv(&m, (float)px, (float)py, &fx, &fy)) continue;
+        }
+        int qx = (int)floorf(fx), qy = (int)floorf(fy);
         if (qx >= b->x - slop && qx < b->x + b->w + slop && qy >= b->y - slop && qy < b->y + b->h + slop &&
             (b->link >= 0 || b->field >= 0) && clip_hit(b, pr, x, y))
             return b;
@@ -1254,9 +1347,9 @@ static rect_t field_rect(rect_t pr, int fi) {
     for (int i = 0; doc && i < doc->nbox; i++)
         if (doc->box[i].kind == HB_FIELD && doc->box[i].field == fi) {
             hbox_t *b = &doc->box[i];
-            int tx = 0, ty = 0;
-            if (b->clip >= 0) box_tr(b, &tx, &ty);
-            return rect_make(pr.x + margin() + b->x - tx, pr.y + margin() - (b->fixed ? 0 : (int)sc.offset) + b->y - ty, b->w, b->h);
+            xf_t m;
+            box_xf(b, &m);
+            return xf_rect(&m, b, pr.x + margin(), pr.y + margin() - (int)sc.offset, pr.y + margin());
         }
     return rect_make(-10000, -10000, 0, 0);
 }

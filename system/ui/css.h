@@ -34,6 +34,8 @@ enum { CSS_ALIGN_LEFT, CSS_ALIGN_CENTER, CSS_ALIGN_RIGHT };
 enum { CSS_DISP_NONE, CSS_DISP_BLOCK, CSS_DISP_INLINE, CSS_DISP_FLEX, CSS_DISP_GRID };
 /* grid ustunlari: birlik */
 enum { CSS_TR_AUTO, CSS_TR_PX, CSS_TR_PCT, CSS_TR_FR };
+#define CSS_MAX_AREAS 16
+#define CSS_MAX_ROWS 32
 #define CSS_MAX_TRACKS 12
 enum { CSS_JC_START, CSS_JC_CENTER, CSS_JC_END, CSS_JC_BETWEEN, CSS_JC_AROUND, CSS_JC_EVENLY };
 enum { CSS_AI_STRETCH, CSS_AI_START, CSS_AI_CENTER, CSS_AI_END };
@@ -43,7 +45,9 @@ enum { CSS_FS_PX, CSS_FS_EM }; /* font-size: CSS px yoki ota-onaga nisbatan */
 enum {
     CP2_POS = 1 << 0, CP2_TOP = 1 << 1, CP2_RIGHT = 1 << 2, CP2_BOTTOM = 1 << 3, CP2_LEFT = 1 << 4,
     CP2_Z = 1 << 5, CP2_HEIGHT = 1 << 6, CP2_MINH = 1 << 7, CP2_OVERFLOW = 1 << 8,
-    CP2_GRIDCOLS = 1 << 9, CP2_GRIDCOL = 1 << 10, CP2_MAXH = 1 << 11,
+    CP2_GRIDCOLS = 1 << 9, CP2_GRIDCOL = 1 << 10, CP2_MAXH = 1 << 11, CP2_TRANSFORM = 1 << 12,
+    CP2_TORIGIN = 1 << 13, CP2_BOXSIZING = 1 << 14, CP2_GRIDROW = 1 << 15, CP2_AREAS = 1 << 16,
+    CP2_GRIDAREA = 1 << 17, CP2_GRIDROWS = 1 << 18, CP2_AUTOROWS = 1 << 19,
 };
 #define CSS_Z_AUTO (-32768)
 enum { CSS_POS_STATIC, CSS_POS_RELATIVE, CSS_POS_ABSOLUTE, CSS_POS_FIXED, CSS_POS_STICKY };
@@ -84,6 +88,21 @@ typedef struct {
     int16_t trk_min[CSS_MAX_TRACKS];       /* minmax() quyi chegarasi, px */
     int8_t gc_start, gc_end;               /* grid-column chiziqlari (0 — auto, manfiy — oxiridan) */
     uint8_t gc_span;                       /* span N (0 — 1) */
+    /* transform (set2): faqat siljitish va masshtab. p' = s*p + t; t — px va o'z o'lchamiga nisbatan foiz */
+    float tf[6];                           /* sx, sy, tx px, tx %, ty px, ty % (CSS px) */
+    float tor[4];                          /* transform-origin: x %, x px, y %, y px (standart 50% 50%) */
+    uint8_t bsz;                           /* box-sizing: 1 — border-box */
+    /* grid qatorlari (set2) */
+    int8_t gr_start, gr_end;               /* grid-row chiziqlari (0 — auto, manfiy — oxiridan) */
+    uint8_t gr_span;
+    uint32_t garea;                        /* grid-area: nom (xesh), 0 — yo'q */
+    uint8_t nrtrack;                       /* grid-template-rows */
+    uint8_t rtrk_unit[CSS_MAX_TRACKS];
+    int16_t rtrk_v[CSS_MAX_TRACKS], rtrk_min[CSS_MAX_TRACKS];
+    uint8_t rauto_unit;                    /* grid-auto-rows (bitta) */
+    int16_t rauto_v, rauto_min;
+    uint8_t narea, arows, acols;           /* grid-template-areas: nomlangan to'rtburchaklar (0 dan, oxiri kiritilgan) */
+    struct { uint32_t h; uint8_t r0, c0, r1, c1; } area[CSS_MAX_AREAS];
 } css_decl_t;
 
 typedef struct css_sheet css_sheet_t;
