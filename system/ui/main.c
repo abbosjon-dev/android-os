@@ -1209,6 +1209,19 @@ static int run_snapshot(int argc, char **argv, const char *fonts) {
             ev.type = EV_POINTER_UP;
             handle(&ev);
         }
+        else if (!strcmp(argv[i], "--pinch") && i + 1 < argc) {
+            /* Ikki barmoq: markaz va oxirgi masshtab (masalan 360,700,2.5) */
+            int x, y;
+            float k;
+            if (sscanf(argv[++i], "%d,%d,%f", &x, &y, &k) != 3) continue;
+            event_t ev = { .type = EV_PINCH, .x = x, .y = y, .key = PINCH_BEGIN, .mods = 1000 };
+            handle(&ev);
+            for (int s = 1; s <= 8; s++) {
+                ev.key = s == 8 ? PINCH_END : PINCH_UPDATE;
+                ev.mods = (int)(1000 * (1 + (k - 1) * s / 8.0f));
+                handle(&ev);
+            }
+        }
         else if (!strcmp(argv[i], "--notify") && i + 1 < argc) notify_post("Tizim", argv[++i]);
         else if (!strcmp(argv[i], "--open") && i + 1 < argc) {
             const char *id = argv[++i];
