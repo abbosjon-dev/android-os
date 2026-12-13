@@ -103,6 +103,12 @@ Xabarlar (`system/ui/ipc.h`):
 | ilova → qobiq | `SET_PERM` | ilova ruxsatini berish/olib qo'yish (faqat Sozlamalar: `PERM_SYSTEM`) |
 | ilova → qobiq | `UNINSTALL` | o'rnatilgan ilovani o'chirish (faqat Sozlamalar) |
 | ilova → qobiq | `INSTALL` | paketni o'rnatish (faqat Do'kon: `PERM_INSTALL`, fayl o'z papkasida bo'lishi shart) |
+| ilova → qobiq | `ALERT` | e'tibor so'rash: ekranni yoqib ilovani oldinga chiqarish (faqat `bg` ga ega o'rnatilgan ilovalar, masalan Soat) |
+
+**Fon ishlari**. `app_t.bg` bo'lgan ilovani qobiq yopiq bo'lsa ham fonda ishga tushirib turadi
+(`background_step`, sekundiga bir marta; yiqilsa 30 soniyadan keyin qayta). `runtime.c` ilova chiza
+olmasa ham `bg()` ni sekundiga chaqiradi. Soat budilnik va taymerni shu yerda tekshiradi, vaqt
+kelganda bildirishnoma yuboradi va `MSG_ALERT` bilan qobiqdan oldinga chiqishni so'raydi.
 
 Fondagi ilovalarga `FRAME_DONE` yuborilmaydi, shuning uchun ular protsessorni behuda ishlatmaydi.
 Ilova jarayoni qulasa, qobiq buni `waitpid` orqali sezadi, ilovani yopadi va bildirishnoma ko'rsatadi.
@@ -139,6 +145,14 @@ shell ilovani `fork()` qilgandan keyin, `exec`dan oldin `sandbox_enter()` chaqir
 Ilova tizim amalini (qayta yuklash, o'chirish) to'g'ridan-to'g'ri bajara olmaydi: u `MSG_SYSTEM`
 so'rovini yuboradi va shell ilovada `PERM_SYSTEM` ruxsati borligini tekshiradi. Sozlamalar faqat
 shell orqali yoziladi (`MSG_SET_PREF`). Ruxsatlar ro'yxati: Sozlamalar → Ilovalar va ruxsatlar.
+
+### Umumiy xotira
+
+`/data/media` (`Yuklanmalar`, `Hujjatlar`, `Rasmlar`) — egasi root, guruhi `media` (9100),
+`02770` (setgid: yangi fayllar ham shu guruhda). `PERM_STORAGE` bor ilovaga `sandbox_enter`
+qo'shimcha guruh sifatida `media` ni beradi va `umask(007)` o'rnatadi; boshqalari bu papkani
+ko'ra olmaydi. Yo'l `NUR_MEDIA` orqali beriladi (`media_dir()`). Brauzer yuklab olgan fayllarni
+`Yuklanmalar` ga yozadi (`O_EXCL`, band bo'lsa "nom (2).ext").
 
 ### Ruxsat so'rash
 
@@ -294,6 +308,24 @@ masshtablanadi, bosish/maydonlar/JS metrikalari uchun teskari akslantirish (`xf_
 saqlaydi (`checked`, asl `type`). Checkbox/radio bosilganda holat `click` hodisasidan oldin
 o'zgaradi; `preventDefault()` bo'lsa qaytariladi, aks holda `input`/`change`. Radio yoqilsa shu
 formadagi shu nomli boshqalari o'chadi. JS'da `checked` va `type` maydon holatiga bog'langan.
+
+**`<select>` va `range`**. Variantlar `hfield_t.opt_label/opt_value` da, `sel` — tanlangan indeks.
+Bosilganda pastdan tanlash oynasi ochiladi; tanlansa `input` va `change`. `range` — `rmin/rmax/rstep`,
+qiymat qadamga yaxlitlanadi (`html_range_fmt`), surish paytida `input`, qo'yib yuborilganda `change`.
+`<label>` matni bosilsa `for` dagi yoki ichidagi birinchi maydon bosilgan hisoblanadi.
+
+**Animatsiyalar**. `css.c` `@keyframes` (va `@-webkit-keyframes`) bosqichlarini jadvalga yig'adi
+(`css_keyframes`), `animation*`, `transition*`, `opacity` e'lonlarini o'qiydi (alohida yozilgan
+qismlar ham kaskadda birlashadi). Joylashtirishda `transform`, `opacity < 1`, animatsiya yoki
+transition bo'lgan blok `HB_TF` langariga ega bo'ladi: `htf_t` da asosiy qiymatlar, bosqichlar
+(`doc->kfs`), vaqt funksiyalari. Brauzer har kadrda `anim_update()` bilan joriy qiymatlarni
+hisoblaydi (`eff`): holat element bo'yicha (DOM tuguni) saqlanadi, shuning uchun qayta
+joylashtirish animatsiyani boshidan boshlamaydi, maqsad qiymat o'zgarsa esa transition joriy
+ko'rinadigan qiymatdan yangisiga o'tadi. Faqat kompozitsiya xususiyatlari (`transform`, `opacity`)
+animatsiya qilinadi — joylashuv qayta hisoblanmaydi. Shaffoflik `xf_t.al` orqali zanjir bo'ylab
+ko'paytiriladi va rang, chegara, matn va rasmlarga qo'llanadi. Animatsiya ketayotganda `tick()`
+qayta chizishni so'raydi; tizimda animatsiyalar o'chirilgan bo'lsa yakuniy qiymatlar ko'rsatiladi.
+Hodisalar chizish paytida navbatga qo'yilib, `tick()` da yuboriladi.
 
 **Binar ma'lumotlar** (`browser_js.c`). `fetch`/XHR javobi JS'ga `ArrayBuffer` sifatida beriladi,
 so'rov tanasi ham `ArrayBuffer` bo'lishi mumkin. UTF-8 kodlash/dekodlash C'da (`utf8enc`,

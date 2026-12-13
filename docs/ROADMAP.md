@@ -46,7 +46,10 @@
 - [x] Brauzer: CSS grid, `overflow: hidden`, localStorage/sessionStorage
 - [x] Brauzer: `overflow: auto` (ichki aylantirish), `max-height`, JS o'lchov/aylantirish API, WebSocket
 - [x] Brauzer: `grid-row`/`grid-template-areas`, `transform`, `Blob`/`FormData`/`TextEncoder`, checkbox/radio
-- [ ] Brauzer: `<select>`, `<label>` bosish, `rotate()`, CSS animatsiyalar
+- [x] Brauzer: `<select>`, `<label>` bosish, `range`, CSS animatsiyalar (`@keyframes`, `transition`, `opacity`), fayllarni yuklab olish
+- [ ] Brauzer: `rotate()`, `:hover`/`:focus` psevdo-klasslari, `<canvas>`
+- [x] Fayllar ilovasi va umumiy xotira (`PERM_STORAGE`)
+- [x] Soat: budilnik va taymer (fon rejimida ishlaydi)
 - [x] Qulf ekrani: PIN kod, yoqish tugmasi, ekranni avtomatik o'chirish
 
 ## 4-bosqich: haqiqiy telefon
