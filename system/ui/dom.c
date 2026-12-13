@@ -19,6 +19,44 @@ static int count_nodes(dom_t *m) { return m->nnodes; }
 static char *xstrdup(const char *s) { return s ? strdup(s) : NULL; }
 static char *pool_str(const hdoc_t *d, int off) { return off >= 0 ? strdup(d->pool + off) : NULL; }
 
+/* Alohida saqlanadigan atributlar (attrs ro'yxatiga tushmaydi) */
+static int special_attr(int tag, const char *nm) {
+    static const char *const all[] = { "id", "class", "style", "onclick", "hidden" };
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++)
+        if (!strcasecmp(nm, all[i])) return 1;
+    if (tag == T_IMG && !strcasecmp(nm, "alt")) return 1;
+    if (tag == T_LABEL && !strcasecmp(nm, "for")) return 1;
+    if (IS_FIELD_TAG(tag) && (!strcasecmp(nm, "name") || !strcasecmp(nm, "placeholder") || !strcasecmp(nm, "value") ||
+                              !strcasecmp(nm, "type") || !strcasecmp(nm, "checked")))
+        return 1;
+    return 0;
+}
+
+/* xa ("nom\x1fqiymat\x1e...") → attrs ro'yxati (tartib saqlanadi) */
+static void import_xa(dnode_t *e, const char *xa) {
+    dattr_t **tail = &e->attrs;
+    while (*tail) tail = &(*tail)->next;
+    for (const char *p = xa; p && *p;) {
+        const char *us = strchr(p, '\x1f');
+        if (!us) break;
+        const char *rs = strchr(us, '\x1e');
+        if (!rs) break;
+        char *nm = strndup(p, (size_t)(us - p));
+        if (nm && !special_attr(e->tag, nm)) {
+            dattr_t *a = calloc(1, sizeof(*a));
+            if (a) {
+                a->name = nm;
+                a->value = strndup(us + 1, (size_t)(rs - us - 1));
+                *tail = a;
+                tail = &a->next;
+                nm = NULL;
+            }
+        }
+        free(nm);
+        p = rs + 1;
+    }
+}
+
 static dnode_t *new_node(dom_t *m, int type, int tag) {
     dnode_t *n = calloc(1, sizeof(*n));
     if (!n) abort();
@@ -184,6 +222,7 @@ static void build_from(dom_t *m, hdoc_t *dst, const hdoc_t *src, dnode_t *parent
         e->cls = pool_str(src, o->cls);
         e->onclick = pool_str(src, o->js);
         if (tg == T_IMG && o->c >= 0) { e->text = pool_str(src, o->c); e->c = -1; }
+        if (o->xa >= 0) import_xa(e, src->pool + o->xa);
         if (tg == T_LABEL) {
             if (o->c > 0) { /* for="…" — oddiy atribut sifatida */
                 dattr_t *fa = calloc(1, sizeof(*fa));
@@ -283,6 +322,46 @@ static void style_resolve(hdoc_t *d, dnode_t *n) {
     else n->sty = html_add_inline(d, &dc);
 }
 
+/* Barcha atributlar (selektorlar uchun): "nom\x1fqiymat\x1e..." (malloc) */
+static char *ser_attrs(hdoc_t *d, const dnode_t *n) {
+    size_t len = 0, cap = 64;
+    char *b = malloc(cap);
+    if (!b) return NULL;
+    b[0] = 0;
+    static const char *const sp[] = { "href", "src", "alt", "name", "type", "value", "placeholder", "checked", "hidden", "for" };
+    const dattr_t *a = n->attrs;
+    size_t si = 0;
+    for (;;) {
+        const char *nm, *v;
+        char *tmp = NULL;
+        if (a) { nm = a->name; v = a->value; a = a->next; }
+        else if (si < sizeof(sp) / sizeof(sp[0])) {
+            nm = sp[si++];
+            if (!special_attr(n->tag, nm) && strcmp(nm, "hidden")) continue;
+            tmp = dom_get_attr(d, n, nm);
+            if (!tmp) continue;
+            v = tmp;
+        } else break;
+        if (!nm) { free(tmp); continue; }
+        if (!v) v = "";
+        size_t nl = strlen(nm), vl = strlen(v);
+        if (len + nl + vl + 3 > 65536) { free(tmp); break; }
+        if (len + nl + vl + 3 > cap) {
+            cap = (len + nl + vl + 3) * 2;
+            char *nb = realloc(b, cap);
+            if (!nb) { free(tmp); break; }
+            b = nb;
+        }
+        for (size_t i = 0; i < nl; i++) b[len++] = nm[i] == '\x1f' || nm[i] == '\x1e' ? '_' : (char)tolower((unsigned char)nm[i]);
+        b[len++] = '\x1f';
+        for (size_t i = 0; i < vl; i++) b[len++] = v[i] == '\x1f' || v[i] == '\x1e' ? ' ' : v[i];
+        b[len++] = '\x1e';
+        b[len] = 0;
+        free(tmp);
+    }
+    return b;
+}
+
 static int str_pool(hdoc_t *d, const char *s) { return s ? html_pool_add(d, s, (int)strlen(s)) : -1; }
 
 static void emit(hdoc_t *d, dnode_t *n, dnode_t **by_op, int cap) {
@@ -312,6 +391,11 @@ static void emit(hdoc_t *d, dnode_t *n, dnode_t **by_op, int cap) {
         o->cls = str_pool(d, c->cls);
         o->js = str_pool(d, c->onclick);
         o->sty = c->sty;
+        {
+            char *xa = ser_attrs(d, c);
+            if (xa && *xa) o->xa = html_pool_add(d, xa, (int)strlen(xa));
+            free(xa);
+        }
         by_op[idx] = c;
         if (is_void(c->tag)) continue;
         emit(d, c, by_op, cap);
@@ -671,8 +755,19 @@ char *dom_get_attr(hdoc_t *d, const dnode_t *n, const char *name) {
     if (!strcasecmp(name, "style")) return xstrdup(n->style);
     if (!strcasecmp(name, "onclick")) return xstrdup(n->onclick);
     if (!strcasecmp(name, "hidden")) return n->flags & F_HIDDEN ? strdup("") : NULL;
-    if (!strcasecmp(name, "href") && n->tag == T_A) return n->a >= 0 && n->a < d->nlinks ? strdup(d->links[n->a]) : NULL;
-    if (!strcasecmp(name, "src") && n->tag == T_IMG) return n->a >= 0 && n->a < d->nimgs ? strdup(d->imgs[n->a].url) : NULL;
+    /* href/src: asl yozuv (attrs) — getAttribute; "\x01href" — to'liq manzil (xususiyat) */
+    int abs = name[0] == '\x01' && (!strcasecmp(name + 1, "href") || !strcasecmp(name + 1, "src"));
+    if (abs) name++;
+    if (!strcasecmp(name, "href") && n->tag == T_A) {
+        dattr_t *r = abs ? NULL : *attr_slot((dnode_t *)n, "href");
+        if (r) return strdup(r->value);
+        return n->a >= 0 && n->a < d->nlinks ? strdup(d->links[n->a]) : NULL;
+    }
+    if (!strcasecmp(name, "src") && n->tag == T_IMG) {
+        dattr_t *r = abs ? NULL : *attr_slot((dnode_t *)n, "src");
+        if (r) return strdup(r->value);
+        return n->a >= 0 && n->a < d->nimgs ? strdup(d->imgs[n->a].url) : NULL;
+    }
     if (!strcasecmp(name, "alt") && n->tag == T_IMG) return xstrdup(n->text);
     if (IS_FIELD_TAG(n->tag) && n->a >= 0 && n->a < d->nfields) {
         hfield_t *f = &d->fields[n->a];
@@ -716,8 +811,8 @@ void dom_set_attr(hdoc_t *d, dnode_t *n, const char *name, const char *v) {
     }
     if (!strcasecmp(name, "onclick")) { free(n->onclick); n->onclick = strdup(v); touch(d); return; }
     if (!strcasecmp(name, "hidden")) { dom_set_hidden(d, n, 1); return; }
-    if (!strcasecmp(name, "href") && n->tag == T_A) { n->a = add_link(d, v); touch(d); return; }
-    if (!strcasecmp(name, "src") && n->tag == T_IMG) { n->a = add_img(d, v, 0, 0); touch(d); return; }
+    if (!strcasecmp(name, "href") && n->tag == T_A) { n->a = add_link(d, v); touch(d); }
+    if (!strcasecmp(name, "src") && n->tag == T_IMG) { n->a = add_img(d, v, 0, 0); touch(d); }
     if (!strcasecmp(name, "alt") && n->tag == T_IMG) { free(n->text); n->text = strdup(v); touch(d); return; }
     if (IS_FIELD_TAG(n->tag) && n->a >= 0 && n->a < d->nfields) {
         hfield_t *f = &d->fields[n->a];
@@ -858,15 +953,74 @@ void dom_style_set(hdoc_t *d, dnode_t *n, const char *prop, const char *value) {
 }
 
 /* ---------- Qidirish ---------- */
+/* Selektor elementlari uchun vaqtinchalik matnlar (atributlar) */
+static char *arena[512];
+static int narena;
+static void arena_reset(void) {
+    for (int i = 0; i < narena; i++) free(arena[i]);
+    narena = 0;
+}
+
+static hdoc_t *chain_doc;
+static int chain_need;
+static int dn_prev(const css_elem_t *self, css_elem_t *out);
+
+static void dn_elem(const dnode_t *e, css_elem_t *o) {
+    *o = (css_elem_t){ .tag = tag_names[e->tag], .id = e->id, .cls = e->cls };
+    int need = chain_need;
+    hdoc_t *d = chain_doc;
+    if (!need) return;
+    if ((need & CSS_NEED_ATTR) && d && narena < 512) {
+        char *a = ser_attrs(d, e);
+        if (a) { arena[narena++] = a; o->attrs = a; }
+    }
+    if (need & (CSS_NEED_POS | CSS_NEED_PREV)) {
+        const dnode_t *par = e->parent;
+        int i = 0, ti = 0, c = 0, tc = 0;
+        if (par) {
+            for (const dnode_t *s = par->first; s; s = s->next) {
+                if (s->type != DN_ELEM) continue;
+                c++;
+                if (s->tag == e->tag) tc++;
+                if (s == e) { i = c; ti = tc; }
+            }
+        }
+        o->idx = i; o->cnt = c; o->tidx = ti; o->tcnt = tc;
+        o->node = e;
+        o->prev = dn_prev;
+    }
+    if (need & CSS_NEED_STATE) {
+        int empty = 1;
+        for (const dnode_t *s = e->first; s && empty; s = s->next)
+            if (s->type == DN_ELEM || (s->text && s->text[0])) empty = 0;
+        if (empty) o->st |= CSS_ST_EMPTY;
+        if (e->tag == T_HTML || (e->parent && e->parent->type == DN_DOC)) o->st |= CSS_ST_ROOT;
+        if (e->tag == T_A && e->a >= 0) o->st |= CSS_ST_LINK;
+        if (d && IS_FIELD_TAG(e->tag) && e->a >= 0 && e->a < d->nfields) {
+            const hfield_t *f = &d->fields[e->a];
+            o->st |= CSS_ST_FORM;
+            if (HF_IS_CHECK(f->type) && f->checked) o->st |= CSS_ST_CHECKED;
+            if (e->a == d->focus_field) o->st |= CSS_ST_FOCUS;
+            if (*attr_slot((dnode_t *)e, "disabled")) o->st |= CSS_ST_DISABLED;
+        }
+    }
+}
+
+static int dn_prev(const css_elem_t *self, css_elem_t *out) {
+    const dnode_t *n = self->node;
+    if (!n) return 0;
+    for (const dnode_t *p = n->prev; p; p = p->prev)
+        if (p->type == DN_ELEM) { dn_elem(p, out); return 1; }
+    return 0;
+}
+
 static int chain_of(const dnode_t *n, css_elem_t *ch, int max) {
     const dnode_t *st[64];
     int k = 0;
+    arena_reset();
     for (const dnode_t *p = n; p && p->type == DN_ELEM && k < 64; p = p->parent) st[k++] = p;
     if (k > max) k = max;
-    for (int i = 0; i < k; i++) {
-        const dnode_t *e = st[k - 1 - i];
-        ch[i] = (css_elem_t){ tag_names[e->tag], e->id, e->cls };
-    }
+    for (int i = 0; i < k; i++) dn_elem(st[k - 1 - i], &ch[i]);
     return k;
 }
 
@@ -884,7 +1038,10 @@ static int walk(hdoc_t *d, dnode_t *n, const css_sel_t *s, int (*cb)(dnode_t *, 
 int dom_query(hdoc_t *d, dnode_t *root, const char *selector, int (*cb)(dnode_t *, void *), void *ud) {
     css_sel_t *s = css_sel_compile(selector);
     if (!s) return -1;
+    chain_doc = d;
+    chain_need = css_sel_need(s);
     walk(d, root, s, cb, ud);
+    arena_reset();
     css_sel_free(s);
     return 0;
 }
@@ -893,9 +1050,12 @@ int dom_matches(hdoc_t *d, dnode_t *n, const char *selector) {
     if (n->type != DN_ELEM) return 0;
     css_sel_t *s = css_sel_compile(selector);
     if (!s) return -1;
+    chain_doc = d;
+    chain_need = css_sel_need(s);
     css_elem_t ch[64];
     int k = chain_of(n, ch, 64);
     int r = css_sel_match(s, ch, k);
+    arena_reset();
     css_sel_free(s);
     return r;
 }

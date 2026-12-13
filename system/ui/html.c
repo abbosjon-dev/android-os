@@ -61,7 +61,7 @@ static int pool_add(hdoc_t *d, const char *s, int n) {
 static void op(hdoc_t *d, int kind, int tag, int a, int b, int c) {
     if (d->nops >= MAX_OPS) return;
     GROW(d->ops, d->nops, d->cops);
-    d->ops[d->nops++] = (hop_t){ kind, tag, a, b, c, -1, -1, -1, -1 };
+    d->ops[d->nops++] = (hop_t){ kind, tag, a, b, c, -1, -1, -1, -1, -1 };
 }
 
 int html_pool_add(hdoc_t *d, const char *s, int n) { return pool_add(d, s, n); }
@@ -472,6 +472,38 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
         char *code = attr_dup(oc);
         if (code) { o->js = pool_add(d, code, (int)strlen(code)); free(code); }
     }
+    /* qolgan atributlar ([atribut] selektorlari va getAttribute uchun) */
+    {
+        char *buf = NULL;
+        size_t bl = 0, bc = 0;
+        for (int i = 0; i < na; i++) {
+            const attr_t *x = &at[i];
+            if (!x->nl || (x->nl == 2 && !strncasecmp(x->name, "id", 2)) || (x->nl == 5 && !strncasecmp(x->name, "class", 5)) ||
+                (x->nl == 5 && !strncasecmp(x->name, "style", 5)))
+                continue;
+            char *v = x->val && x->vl ? attr_dup(x) : strdup("");
+            if (!v) continue;
+            size_t vl = strlen(v), need = bl + (size_t)x->nl + vl + 3;
+            if (need > 65536) { free(v); break; }
+            if (need > bc) {
+                bc = need * 2;
+                char *nb = realloc(buf, bc);
+                if (!nb) { free(v); break; }
+                buf = nb;
+            }
+            for (int k = 0; k < x->nl; k++) {
+                char ch = (char)tolower((unsigned char)x->name[k]);
+                buf[bl++] = ch == '\x1f' || ch == '\x1e' ? '_' : ch;
+            }
+            buf[bl++] = '\x1f';
+            for (size_t k = 0; k < vl; k++) buf[bl++] = v[k] == '\x1f' || v[k] == '\x1e' ? ' ' : v[k];
+            buf[bl++] = '\x1e';
+            free(v);
+        }
+        if (bl) o->xa = pool_add(d, buf, (int)bl);
+        free(buf);
+        o = &d->ops[d->nops - 1];
+    }
     if (st && st->vl) {
         css_decl_t dc;
         memset(&dc, 0, sizeof(dc));
@@ -494,6 +526,7 @@ void html_add_css(hdoc_t *d, const char *text, int len) {
 
 hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *ctype) {
     hdoc_t *d = calloc(1, sizeof(*d));
+    if (d) d->focus_field = -1;
     snprintf(d->base, sizeof(d->base), "%s", url);
     cur_form = -1;
     /* Kodirovka */
@@ -691,6 +724,7 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
 
 hdoc_t *html_plain(const char *text, int len, const char *url) {
     hdoc_t *d = calloc(1, sizeof(*d));
+    if (d) d->focus_field = -1;
     snprintf(d->base, sizeof(d->base), "%s", url);
     op(d, OP_OPEN, T_PRE, -1, 0, 0);
     char *conv = NULL;
@@ -724,7 +758,7 @@ void html_free(hdoc_t *d) {
     free(d->pool); free(d->ops); free(d->box); free(d->tfs); free(d->kfs);
     for (int i = 0; i < d->ncss_urls; i++) free(d->css_urls[i]);
     css_free(d->css);
-    free(d->inl); free(d->ostyle); free(d->ostyle_ok);
+    free(d->inl); free(d->ostyle); free(d->ostyle_ok); free(d->sib);
     free(d);
 }
 
@@ -1294,28 +1328,172 @@ static uint32_t adapt_bg(uint32_t c) {
     return c | 0xFF000000u;
 }
 
+/* ops daraxtidagi qo'shnilar (layout'dagi kabi avtomatik yopish bilan) */
+static int sib_void(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT || t == T_CANVAS; }
+
+static void sib_build(hdoc_t *d) {
+    free(d->sib);
+    d->sib = calloc((size_t)d->nops + 1, sizeof(hsib_t));
+    if (!d->sib) return;
+    enum { MAXD = 256 };
+    static int stk[MAXD + 1], last[MAXD + 1];
+    int sp = 0;
+    stk[0] = -1;
+    last[0] = -1;
+    for (int i = 0; i < d->nops; i++) {
+        const hop_t *o = &d->ops[i];
+        d->sib[i].prev = -1;
+        if (o->kind == OP_TEXT) {
+            if (sp > 0 && o->b > 0) d->sib[stk[sp]].empty = 0;
+            continue;
+        }
+        int t = o->tag;
+        if (o->kind == OP_CLOSE) {
+            int j = sp;
+            while (j > 0 && d->ops[stk[j]].tag != t) j--;
+            if (j > 0) sp = j - 1;
+            continue;
+        }
+        if (t == T_LI || t == T_DT || t == T_DD) {
+            for (int j = sp; j > 0; j--) {
+                int tt = d->ops[stk[j]].tag;
+                if (tt == T_UL || tt == T_OL || tt == T_DL) break;
+                if (tt == T_LI || tt == T_DT || tt == T_DD) { sp = j - 1; break; }
+            }
+        } else if (t == T_TD || t == T_TH) {
+            for (int j = sp; j > 0; j--) {
+                int tt = d->ops[stk[j]].tag;
+                if (tt == T_TR || tt == T_TABLE) break;
+                if (tt == T_TD || tt == T_TH) { sp = j - 1; break; }
+            }
+        } else if (t == T_TR) {
+            for (int j = sp; j > 0; j--) {
+                int tt = d->ops[stk[j]].tag;
+                if (tt == T_TABLE) break;
+                if (tt == T_TR) { sp = j - 1; break; }
+            }
+        }
+        if (is_block(t) && sp > 0 && d->ops[stk[sp]].tag == T_P) sp--;
+        if (sp > 0) d->sib[stk[sp]].empty = 0;
+        hsib_t *h = &d->sib[i];
+        h->prev = last[sp];
+        h->idx = 1;
+        h->tidx = 1;
+        for (int p = h->prev; p >= 0; p = d->sib[p].prev)
+            if (d->ops[p].tag == t) { h->tidx = d->sib[p].tidx + 1; break; }
+        if (h->prev >= 0) h->idx = d->sib[h->prev].idx + 1;
+        h->empty = 1;
+        last[sp] = i;
+        if (!sib_void(t) && sp < MAXD) {
+            stk[++sp] = i;
+            last[sp] = -1;
+        }
+    }
+    /* soni: oxirgisidan orqaga */
+    for (int i = d->nops - 1; i >= 0; i--) {
+        const hop_t *o = &d->ops[i];
+        if (o->kind != OP_OPEN || d->sib[i].cnt) continue;
+        /* i — oxirgi qo'shni (hali soni yozilmagan) */
+        int cnt = d->sib[i].idx;
+        int tc[T_COUNT];
+        memset(tc, 0, sizeof(tc));
+        for (int p = i; p >= 0; p = d->sib[p].prev) {
+            hsib_t *h = &d->sib[p];
+            h->cnt = cnt;
+            int tg = d->ops[p].tag;
+            if (tg >= 0 && tg < T_COUNT) {
+                if (!tc[tg]) tc[tg] = h->tidx;
+                h->tcnt = tc[tg];
+            }
+        }
+    }
+}
+
+static const char *xa_get(const char *xa, const char *name) {
+    size_t n = strlen(name);
+    for (const char *p = xa; p && *p;) {
+        const char *us = strchr(p, '\x1f');
+        if (!us) break;
+        if ((size_t)(us - p) == n && !strncmp(p, name, n)) return us + 1;
+        const char *rs = strchr(us, '\x1e');
+        if (!rs) break;
+        p = rs + 1;
+    }
+    return NULL;
+}
+
+static int lay_prev(const css_elem_t *self, css_elem_t *out);
+
+/* ops[oi] (OP_OPEN) → selektor elementi */
+static void lay_elem(hdoc_t *d, int oi, css_elem_t *e, int need) {
+    const hop_t *o = &d->ops[oi];
+    *e = (css_elem_t){ .tag = tag_names[o->tag], .id = o->id >= 0 ? d->pool + o->id : NULL, .cls = o->cls >= 0 ? d->pool + o->cls : NULL };
+    const char *xa = o->xa >= 0 ? d->pool + o->xa : NULL;
+    if (need & CSS_NEED_ATTR) e->attrs = xa;
+    if (d->sib && (need & (CSS_NEED_POS | CSS_NEED_PREV | CSS_NEED_STATE))) {
+        const hsib_t *h = &d->sib[oi];
+        e->idx = h->idx; e->cnt = h->cnt; e->tidx = h->tidx; e->tcnt = h->tcnt;
+        e->ctx = d;
+        e->ni = oi;
+        e->prev = lay_prev;
+        if (h->empty) e->st |= CSS_ST_EMPTY;
+    }
+    if (need & CSS_NEED_STATE) {
+        if (o->tag == T_HTML) e->st |= CSS_ST_ROOT;
+        if (o->tag == T_A && o->a >= 0) e->st |= CSS_ST_LINK;
+        if (IS_FIELD_TAG(o->tag) && o->a >= 0 && o->a < d->nfields) {
+            const hfield_t *f = &d->fields[o->a];
+            e->st |= CSS_ST_FORM;
+            if (HF_IS_CHECK(f->type) && f->checked) e->st |= CSS_ST_CHECKED;
+            if (o->a == d->focus_field) e->st |= CSS_ST_FOCUS;
+            if (xa_get(xa, "disabled")) e->st |= CSS_ST_DISABLED;
+        }
+    }
+}
+
+static int lay_prev(const css_elem_t *self, css_elem_t *out) {
+    hdoc_t *d = (hdoc_t *)self->ctx;
+    if (!d || !d->sib || self->ni < 0 || self->ni >= d->nops) return 0;
+    int p = d->sib[self->ni].prev;
+    if (p < 0) return 0;
+    lay_elem(d, p, out, CSS_NEED_ATTR | CSS_NEED_POS | CSS_NEED_PREV | CSS_NEED_STATE);
+    return 1;
+}
+
+void html_restyle(hdoc_t *d) {
+    if (!d) return;
+    free(d->ostyle_ok);
+    d->ostyle_ok = NULL;
+}
+
 /* Element uchun hisoblangan uslub (kesh bilan). chain — st[1..sp] (+ o, agar extra). */
 static const css_decl_t *style_of(lay_t *L, const hop_t *o, int extra) {
     hdoc_t *d = L->d;
     if (!css_active(d)) return NULL;
     int idx = (int)(o - d->ops);
+    int need = css_need(d->css);
     if (!d->ostyle_ok) {
         free(d->ostyle);
         d->ostyle = calloc((size_t)d->nops + 1, sizeof(css_decl_t));
         d->ostyle_ok = calloc((size_t)d->nops + 1, 1);
         if (!d->ostyle || !d->ostyle_ok) return NULL;
+        if (need & (CSS_NEED_POS | CSS_NEED_PREV | CSS_NEED_STATE)) sib_build(d);
+        else { free(d->sib); d->sib = NULL; }
     }
     if (!d->ostyle_ok[idx]) {
         css_elem_t chain[258];
         int n = 0;
         for (int i = 1; i <= L->sp; i++) {
             st_t *t = &L->st[i];
-            chain[n++] = (css_elem_t){ tag_names[t->tag], t->id >= 0 ? d->pool + t->id : NULL,
-                                       t->cls >= 0 ? d->pool + t->cls : NULL };
+            if (t->anon) continue;
+            if (need && t->op >= 0 && t->op < d->nops && d->ops[t->op].kind == OP_OPEN && d->ops[t->op].tag == t->tag &&
+                (i == 1 || L->st[i - 1].op != t->op))
+                lay_elem(d, t->op, &chain[n++], need);
+            else
+                chain[n++] = (css_elem_t){ .tag = tag_names[t->tag], .id = t->id >= 0 ? d->pool + t->id : NULL,
+                                           .cls = t->cls >= 0 ? d->pool + t->cls : NULL };
         }
-        if (extra)
-            chain[n++] = (css_elem_t){ tag_names[o->tag], o->id >= 0 ? d->pool + o->id : NULL,
-                                       o->cls >= 0 ? d->pool + o->cls : NULL };
+        if (extra) lay_elem(d, idx, &chain[n++], need);
         css_compute(d->css, chain, n, o->sty >= 0 ? &d->inl[o->sty] : NULL, &d->ostyle[idx]);
         d->ostyle_ok[idx] = 1;
     }

@@ -1456,7 +1456,7 @@ static const char prelude[] =
 "def(P,'innerHTML',function(){return D.html(this,false)},function(v){D.setHtml(this,v==null?'':String(v))});\n"
 "def(P,'outerHTML',function(){return D.html(this,true)});\n"
 "for(const a of ['id','title','name','type','placeholder','href','src','alt','lang','dir','rel','target','action','method'])\n"
-"  def(P,a,function(){const v=D.getAttr(this,a);return v==null?'':v},function(v){D.setAttr(this,a,String(v))});\n"
+"  def(P,a,function(){const v=D.getAttr(this,(a==='href'||a==='src')?'\\x01'+a:a);return v==null?'':v},function(v){D.setAttr(this,a,String(v))});\n"
 "def(P,'className',function(){return D.getAttr(this,'class')||''},function(v){D.setAttr(this,'class',String(v))});\n"
 "def(P,'hidden',function(){return D.hidden(this)},function(v){D.hidden(this,!!v)});\n"
 "def(P,'disabled',function(){return D.getAttr(this,'disabled')!=null},function(v){v?D.setAttr(this,'disabled',''):D.rmAttr(this,'disabled')});\n"

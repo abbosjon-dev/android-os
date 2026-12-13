@@ -1838,7 +1838,19 @@ static rect_t field_rect(rect_t pr, int fi) {
     return rect_make(-10000, -10000, 0, 0);
 }
 
+/* :focus / :checked ishlatilgan bo'lsa — uslublar qayta hisoblanadi */
+static void state_restyle(void) {
+    if (doc && (css_need(doc->css) & CSS_NEED_STATE)) {
+        html_restyle(doc);
+        lay_w = -1;
+    }
+}
+
 static void set_focus(int f) {
+    if (doc) {
+        int ff = f >= 0 && f < nflds ? f : -1;
+        if (doc->focus_field != ff) { doc->focus_field = ff; state_restyle(); }
+    }
     if (focus == -2 && f != -2) { te_focus(&addr, 0); set_addr_text(doc_url); }
     if (focus >= 0 && focus < nflds && f != focus) te_focus(&flds[focus].te, 0);
     focus = f;
@@ -2135,6 +2147,7 @@ static void event(const event_t *ev, rect_t c) {
                 f->checked = 1;
             } else f->checked = !f->checked;
             if (doc->dom) doc->dom->dirty = 1;
+            state_restyle();
         }
         if (bjs_active(doc)) {
             /* JavaScript: click hodisasi; qutilar sinxronlashdan keyin eskiradi — qayta topiladi */
@@ -2144,6 +2157,7 @@ static void event(const event_t *ev, rect_t c) {
                     doc->fields[ck].checked = ck_prev;
                     if (ck_other >= 0 && ck_other < doc->nfields) doc->fields[ck_other].checked = 1;
                     if (doc->dom) doc->dom->dirty = 1;
+                    state_restyle();
                 }
                 return;
             }

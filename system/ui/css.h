@@ -145,9 +145,24 @@ typedef struct {
 
 typedef struct css_sheet css_sheet_t;
 
+/* Element holati (psevdo-klasslar uchun) */
+enum {
+    CSS_ST_CHECKED = 1, CSS_ST_DISABLED = 2, CSS_ST_FOCUS = 4, CSS_ST_EMPTY = 8,
+    CSS_ST_ROOT = 16, CSS_ST_LINK = 32, CSS_ST_FORM = 64, /* forma elementi (:enabled uchun) */
+};
+/* Selektorga kerak bo'ladigan qo'shimcha ma'lumotlar (css_need / css_sel_need) */
+enum { CSS_NEED_ATTR = 1, CSS_NEED_POS = 2, CSS_NEED_PREV = 4, CSS_NEED_STATE = 8 };
+
 /* Element (selektor tekshiruvi uchun): klass — bo'sh joy bilan ajratilgan ro'yxat. */
-typedef struct {
+typedef struct css_elem {
     const char *tag, *id, *cls;
+    const char *attrs;            /* "nom\x1fqiymat\x1e" ketma-ketligi (id/class/style'dan tashqari); NULL */
+    int idx, cnt, tidx, tcnt;     /* qo'shnilar orasidagi o'rni (1 dan) va soni; shu tegdagilar orasida. 0 — noma'lum */
+    unsigned st;                  /* CSS_ST_* */
+    const void *ctx, *node;       /* prev() uchun */
+    int ni;
+    /* oldingi qo'shni element (+ va ~ uchun); 1 — topildi */
+    int (*prev)(const struct css_elem *self, struct css_elem *out);
 } css_elem_t;
 
 css_sheet_t *css_new(void);
@@ -164,6 +179,9 @@ typedef struct css_sel css_sel_t;
 css_sel_t *css_sel_compile(const char *sel);
 int css_sel_match(const css_sel_t *s, const css_elem_t *chain, int n);
 void css_sel_free(css_sel_t *s);
+/* CSS_NEED_* — selektor/jadval qaysi ma'lumotlardan foydalanadi */
+int css_sel_need(const css_sel_t *s);
+int css_need(const css_sheet_t *s);
 /* d da berilgan xususiyatlarni o ga ko'chiradi (o'ng tomondagi ustun). */
 void css_decl_merge(css_decl_t *o, const css_decl_t *d);
 /* Nomlar xeshi (@keyframes / animation-name). */

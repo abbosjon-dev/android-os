@@ -12,17 +12,29 @@
 #define MAX_CLS   8
 #define VIEW_PX   400  /* @media uchun ekran kengligi (CSS px) — telefon */
 
-typedef struct {
+/* Atribut selektori: [nom], [nom=q], ~= |= ^= $= *= ; i — registrsiz */
+typedef struct { char *name, *val; char op; char icase; } asel_t;
+/* Psevdo-klass */
+enum { PS_NTH, PS_NTH_LAST, PS_NTH_TYPE, PS_NTH_LAST_TYPE, PS_STATE, PS_NEVER, PS_NOT };
+struct comp;
+typedef struct { int kind, a, b; struct comp *sub; int nsub; } pseudo_t;
+
+typedef struct comp {
     char *tag, *id;
     char *cls[MAX_CLS];
     int ncls;
-    int child; /* chapdagi bilan aloqa: 1 — bola (>), 0 — avlod */
+    asel_t *as;
+    int nas;
+    pseudo_t *ps;
+    int nps;
+    int child; /* chapdagi bilan aloqa: 0 — avlod, 1 — bola (>), 2 — keyingi qo'shni (+), 3 — keyingi qo'shnilar (~) */
 } comp_t;
 
 typedef struct {
     comp_t c[MAX_COMP];
     int n;
     int spec, order, decl;
+    int need;  /* CSS_NEED_* */
 } rule_t;
 
 #define NBUCKET 2048
@@ -39,6 +51,7 @@ struct css_sheet {
     int nkf, ckf;
     struct kset { uint32_t name; int start, n; } *ksets;
     int nks, cks;
+    int need;               /* qoidalar talab qiladigan CSS_NEED_* */
 };
 
 css_sheet_t *css_new(void) { return calloc(1, sizeof(css_sheet_t)); }
@@ -47,6 +60,14 @@ static void comp_free(comp_t *c) {
     free(c->tag);
     free(c->id);
     for (int i = 0; i < c->ncls; i++) free(c->cls[i]);
+    for (int i = 0; i < c->nas; i++) { free(c->as[i].name); free(c->as[i].val); }
+    free(c->as);
+    for (int i = 0; i < c->nps; i++) {
+        for (int k = 0; k < c->ps[i].nsub; k++) comp_free(&c->ps[i].sub[k]);
+        free(c->ps[i].sub);
+    }
+    free(c->ps);
+    memset(c, 0, sizeof(*c));
 }
 
 void css_free(css_sheet_t *s) {
@@ -1501,63 +1522,260 @@ void css_parse_decls(const char *text, int len, css_decl_t *out) {
 }
 
 /* ---------- Selektorlar ---------- */
-/* 1 — selektor qo'llanadi; 0 — qo'llanmaydi (psevdo-klass, atribut, qo'shni ...). */
+static int add_ps(comp_t *c, pseudo_t p) {
+    if (c->nps >= 16) return 0;
+    pseudo_t *n = realloc(c->ps, sizeof(pseudo_t) * (size_t)(c->nps + 1));
+    if (!n) return 0;
+    c->ps = n;
+    c->ps[c->nps++] = p;
+    return 1;
+}
+
+/* an+b (odd, even, -n+3, 2n+1, 5 ...); 1 — to'g'ri */
+static int parse_nth(const char *p, const char *e, int *a, int *b) {
+    char buf[64];
+    int n = 0;
+    for (; p < e && n < 63; p++)
+        if (!isspace((unsigned char)*p)) buf[n++] = (char)tolower((unsigned char)*p);
+    buf[n] = 0;
+    if (!n || p < e) return 0;
+    if (!strcmp(buf, "odd")) { *a = 2; *b = 1; return 1; }
+    if (!strcmp(buf, "even")) { *a = 2; *b = 0; return 1; }
+    const char *q = buf;
+    char *end;
+    char *np = strchr(buf, 'n');
+    if (np) {
+        if (np == q) *a = 1;
+        else if (np == q + 1 && (*q == '+' || *q == '-')) *a = *q == '-' ? -1 : 1;
+        else {
+            long v = strtol(q, &end, 10);
+            if (end != np || v > 100000 || v < -100000) return 0;
+            *a = (int)v;
+        }
+        q = np + 1;
+        if (!*q) { *b = 0; return 1; }
+        if (*q != '+' && *q != '-') return 0;
+        if (!isdigit((unsigned char)q[1])) return 0;
+    } else *a = 0;
+    long v = strtol(q, &end, 10);
+    if (*end || end == q || v > 100000 || v < -100000) return 0;
+    *b = (int)v;
+    return 1;
+}
+
+static int parse_compound(const char **pp, const char *e, comp_t *c, int *spec, int *need, int depth);
+
+/* :not(a, b) argumenti — oddiy selektorlar ro'yxati */
+static int parse_not(const char *p, const char *e, pseudo_t *ps, int *spec, int *need, int depth) {
+    int best = 0;
+    while (p < e) {
+        p = skip_ws(p, e);
+        if (ps->nsub >= 8) return 0;
+        comp_t *n = realloc(ps->sub, sizeof(comp_t) * (size_t)(ps->nsub + 1));
+        if (!n) return 0;
+        ps->sub = n;
+        comp_t *c = &ps->sub[ps->nsub++];
+        memset(c, 0, sizeof(*c));
+        int sp = 0;
+        if (!parse_compound(&p, e, c, &sp, need, depth + 1)) return 0;
+        if (sp > best) best = sp;
+        p = skip_ws(p, e);
+        if (p < e && *p != ',') return 0;
+        if (p < e) p++;
+    }
+    if (!ps->nsub) return 0;
+    *spec += best;
+    return 1;
+}
+
+/* Bitta murakkab bo'lmagan selektor (teg, #id, .klass, [atribut], :psevdo). 1 — to'g'ri */
+static int parse_compound(const char **pp, const char *e, comp_t *c, int *spec, int *need, int depth) {
+    const char *p = *pp;
+    int any = 0;
+    while (p < e && !isspace((unsigned char)*p) && *p != '>' && *p != '+' && *p != '~' && *p != ',') {
+        char ch = *p;
+        if (ch == '*') { p++; any = 1; continue; }
+        if (ch == '.' || ch == '#') {
+            const char *s = ++p;
+            while (p < e && is_ident(*p)) p++;
+            if (p == s) return 0;
+            if (ch == '#') {
+                if (c->id) return 0;
+                c->id = dupn(s, (int)(p - s));
+                *spec += 100;
+            } else {
+                if (c->ncls >= MAX_CLS) return 0;
+                c->cls[c->ncls++] = dupn(s, (int)(p - s));
+                *spec += 10;
+            }
+            any = 1;
+            continue;
+        }
+        if (ch == '[') {
+            p = skip_ws(p + 1, e);
+            const char *s = p;
+            while (p < e && is_ident(*p)) p++;
+            if (p == s || c->nas >= 8) return 0;
+            asel_t at = { dupn(s, (int)(p - s)), NULL, 0, 0 };
+            for (char *t = at.name; *t; t++) *t = (char)tolower((unsigned char)*t);
+            p = skip_ws(p, e);
+            if (p < e && *p != ']') {
+                if (*p == '=') { at.op = '='; p++; }
+                else if (p + 1 < e && strchr("~|^$*", *p) && p[1] == '=') { at.op = *p; p += 2; }
+                else { free(at.name); return 0; }
+                p = skip_ws(p, e);
+                if (p < e && (*p == '"' || *p == '\'')) {
+                    char q = *p++;
+                    const char *vs = p;
+                    while (p < e && *p != q) p++;
+                    if (p >= e) { free(at.name); return 0; }
+                    at.val = dupn(vs, (int)(p - vs));
+                    p++;
+                } else {
+                    const char *vs = p;
+                    while (p < e && is_ident(*p)) p++;
+                    if (p == vs) { free(at.name); return 0; }
+                    at.val = dupn(vs, (int)(p - vs));
+                }
+                p = skip_ws(p, e);
+                if (p < e && (*p == 'i' || *p == 'I')) { at.icase = 1; p = skip_ws(p + 1, e); }
+                else if (p < e && (*p == 's' || *p == 'S')) p = skip_ws(p + 1, e);
+            }
+            if (p >= e || *p != ']') { free(at.name); free(at.val); return 0; }
+            p++;
+            asel_t *na = realloc(c->as, sizeof(asel_t) * (size_t)(c->nas + 1));
+            if (!na) { free(at.name); free(at.val); return 0; }
+            c->as = na;
+            c->as[c->nas++] = at;
+            *spec += 10;
+            *need |= CSS_NEED_ATTR;
+            any = 1;
+            continue;
+        }
+        if (ch == ':') {
+            p++;
+            if (p < e && *p == ':') return 0; /* ::before va h.k. — qo'llanmaydi */
+            const char *s = p;
+            while (p < e && is_ident(*p)) p++;
+            int l = (int)(p - s);
+            if (!l) return 0;
+            char nm[32];
+            if (l > 31) return 0;
+            for (int i = 0; i < l; i++) nm[i] = (char)tolower((unsigned char)s[i]);
+            nm[l] = 0;
+            const char *as = NULL, *ae = NULL;
+            if (p < e && *p == '(') {
+                int par = 1;
+                as = ++p;
+                while (p < e && par) {
+                    if (*p == '(') par++;
+                    else if (*p == ')') par--;
+                    if (par) p++;
+                }
+                if (p >= e) return 0;
+                ae = p++;
+            }
+            pseudo_t ps = { 0, 0, 0, NULL, 0 };
+            int pspec = 10;
+            static const struct { const char *n; int kind, a, b; } simple[] = {
+                { "first-child", PS_NTH, 0, 1 }, { "last-child", PS_NTH_LAST, 0, 1 },
+                { "first-of-type", PS_NTH_TYPE, 0, 1 }, { "last-of-type", PS_NTH_LAST_TYPE, 0, 1 },
+                { "checked", PS_STATE, CSS_ST_CHECKED, CSS_ST_CHECKED },
+                { "disabled", PS_STATE, CSS_ST_DISABLED, CSS_ST_DISABLED },
+                { "enabled", PS_STATE, CSS_ST_FORM | CSS_ST_DISABLED, CSS_ST_FORM },
+                { "focus", PS_STATE, CSS_ST_FOCUS, CSS_ST_FOCUS },
+                { "focus-visible", PS_STATE, CSS_ST_FOCUS, CSS_ST_FOCUS },
+                { "empty", PS_STATE, CSS_ST_EMPTY, CSS_ST_EMPTY },
+                { "root", PS_STATE, CSS_ST_ROOT, CSS_ST_ROOT },
+                { "link", PS_STATE, CSS_ST_LINK, CSS_ST_LINK },
+                { "any-link", PS_STATE, CSS_ST_LINK, CSS_ST_LINK },
+                { "visited", PS_NEVER, 0, 0 }, { "hover", PS_NEVER, 0, 0 }, { "active", PS_NEVER, 0, 0 },
+                { "focus-within", PS_NEVER, 0, 0 }, { "target", PS_NEVER, 0, 0 },
+            };
+            int found = 0;
+            if (!as) {
+                if (!strcmp(nm, "only-child") || !strcmp(nm, "only-of-type")) {
+                    int t = nm[5] == 'c' ? 0 : 2;
+                    if (!add_ps(c, (pseudo_t){ PS_NTH + t, 0, 1, NULL, 0 }) ||
+                        !add_ps(c, (pseudo_t){ PS_NTH_LAST + t, 0, 1, NULL, 0 }))
+                        return 0;
+                    *need |= CSS_NEED_POS;
+                    *spec += 10;
+                    any = 1;
+                    continue;
+                }
+                for (size_t i = 0; i < sizeof(simple) / sizeof(simple[0]); i++)
+                    if (!strcmp(nm, simple[i].n)) {
+                        ps = (pseudo_t){ simple[i].kind, simple[i].a, simple[i].b, NULL, 0 };
+                        found = 1;
+                        break;
+                    }
+                if (!found) return 0;
+                *need |= ps.kind == PS_STATE ? CSS_NEED_STATE : ps.kind == PS_NEVER ? 0 : CSS_NEED_POS;
+            } else if (!strcmp(nm, "nth-child") || !strcmp(nm, "nth-last-child") || !strcmp(nm, "nth-of-type") ||
+                       !strcmp(nm, "nth-last-of-type")) {
+                ps.kind = !strcmp(nm, "nth-child") ? PS_NTH : !strcmp(nm, "nth-last-child") ? PS_NTH_LAST
+                          : !strcmp(nm, "nth-of-type") ? PS_NTH_TYPE : PS_NTH_LAST_TYPE;
+                if (!parse_nth(as, ae, &ps.a, &ps.b)) return 0;
+                *need |= CSS_NEED_POS;
+            } else if ((!strcmp(nm, "not") || !strcmp(nm, "is") || !strcmp(nm, "where")) && depth < 2) {
+                ps.kind = PS_NOT;
+                pspec = 0;
+                if (!parse_not(as, ae, &ps, &pspec, need, depth)) {
+                    for (int k = 0; k < ps.nsub; k++) comp_free(&ps.sub[k]);
+                    free(ps.sub);
+                    return 0;
+                }
+                if (nm[0] == 'w') pspec = 0;
+                if (nm[0] != 'n') ps.a = 1; /* :is / :where — biri mos kelsa */
+            } else return 0;
+            if (!add_ps(c, ps)) {
+                for (int k = 0; k < ps.nsub; k++) comp_free(&ps.sub[k]);
+                free(ps.sub);
+                return 0;
+            }
+            *spec += pspec;
+            any = 1;
+            continue;
+        }
+        if (is_ident(ch)) {
+            const char *s = p;
+            while (p < e && is_ident(*p)) p++;
+            if (c->tag || any) return 0;
+            c->tag = dupn(s, (int)(p - s));
+            for (char *t = c->tag; *t; t++) *t = (char)tolower((unsigned char)*t);
+            *spec += 1;
+            any = 1;
+            continue;
+        }
+        return 0; /* \\ va boshqalar */
+    }
+    *pp = p;
+    return any;
+}
+
+/* 1 — selektor qo'llanadi; 0 — qo'llanmaydi (::psevdo-element, noma'lum psevdo-klass ...). */
 static int parse_selector(const char *p, const char *e, rule_t *r) {
     memset(r, 0, sizeof(*r));
-    int child = 0;
+    int child = 0, pending = 0;
     p = skip_ws(p, e);
     while (p < e) {
         if (r->n >= MAX_COMP) return 0;
         comp_t *c = &r->c[r->n];
         c->child = child;
-        int any = 0;
-        while (p < e && !isspace((unsigned char)*p) && *p != '>') {
-            char ch = *p;
-            if (ch == '*') { p++; any = 1; continue; }
-            if (ch == '.' || ch == '#') {
-                const char *s = ++p;
-                while (p < e && is_ident(*p)) p++;
-                if (p == s) return 0;
-                if (ch == '#') {
-                    if (c->id) return 0;
-                    c->id = dupn(s, (int)(p - s));
-                    r->spec += 100;
-                } else {
-                    if (c->ncls >= MAX_CLS) return 0;
-                    c->cls[c->ncls++] = dupn(s, (int)(p - s));
-                    r->spec += 10;
-                }
-                any = 1;
-                continue;
-            }
-            if (ch == ':') {
-                /* faqat :link / :visited — havolaga mos deb olamiz */
-                const char *s = ++p;
-                while (p < e && is_ident(*p)) p++;
-                int l = (int)(p - s);
-                if (!((l == 4 && !strncasecmp(s, "link", 4)) || (l == 7 && !strncasecmp(s, "visited", 7)))) return 0;
-                r->spec += 10;
-                continue;
-            }
-            if (is_ident(ch)) {
-                const char *s = p;
-                while (p < e && is_ident(*p)) p++;
-                if (c->tag || any) return 0;
-                c->tag = dupn(s, (int)(p - s));
-                for (char *t = c->tag; *t; t++) *t = (char)tolower((unsigned char)*t);
-                r->spec += 1;
-                any = 1;
-                continue;
-            }
-            return 0; /* [atribut], +, ~, \ ... */
-        }
-        if (!any) return 0;
+        if (child >= 2) r->need |= CSS_NEED_PREV | CSS_NEED_POS;
+        if (!parse_compound(&p, e, c, &r->spec, &r->need, 0)) return 0;
         r->n++;
+        pending = 0;
         p = skip_ws(p, e);
         child = 0;
-        if (p < e && *p == '>') { child = 1; p = skip_ws(p + 1, e); }
+        if (p < e && (*p == '>' || *p == '+' || *p == '~')) {
+            child = *p == '>' ? 1 : *p == '+' ? 2 : 3;
+            pending = 1;
+            p = skip_ws(p + 1, e);
+        }
     }
-    return r->n > 0 && !child;
+    return r->n > 0 && !pending;
 }
 
 static int has_class(const char *list, const char *c) {
@@ -1573,21 +1791,118 @@ static int has_class(const char *list, const char *c) {
     return 0;
 }
 
+/* attrs ro'yxatidan qiymat (uzunligi *len); NULL — yo'q */
+static const char *attr_get(const char *attrs, const char *name, int *len) {
+    if (!attrs) return NULL;
+    size_t nl = strlen(name);
+    const char *p = attrs;
+    while (*p) {
+        const char *us = strchr(p, '\x1f');
+        if (!us) return NULL;
+        const char *rs = strchr(us + 1, '\x1e');
+        if (!rs) rs = us + 1 + strlen(us + 1);
+        if ((size_t)(us - p) == nl && !strncasecmp(p, name, nl)) { *len = (int)(rs - us - 1); return us + 1; }
+        p = *rs ? rs + 1 : rs;
+    }
+    return NULL;
+}
+
+static int ncmp(const char *a, const char *b, size_t n, int ic) { return ic ? strncasecmp(a, b, n) : strncmp(a, b, n); }
+
+static int attr_match(const asel_t *a, const css_elem_t *el) {
+    int vl = 0;
+    const char *v;
+    if (!strcmp(a->name, "id")) v = el->id, vl = v ? (int)strlen(v) : 0;
+    else if (!strcmp(a->name, "class")) v = el->cls, vl = v ? (int)strlen(v) : 0;
+    else v = attr_get(el->attrs, a->name, &vl);
+    if (!v) return 0;
+    if (!a->op) return 1;
+    const char *w = a->val;
+    size_t wl = strlen(w);
+    int ic = a->icase;
+    switch (a->op) {
+    case '=': return (size_t)vl == wl && !ncmp(v, w, wl, ic);
+    case '^': return wl && (size_t)vl >= wl && !ncmp(v, w, wl, ic);
+    case '$': return wl && (size_t)vl >= wl && !ncmp(v + vl - wl, w, wl, ic);
+    case '*':
+        if (!wl) return 0;
+        for (int i = 0; i + (int)wl <= vl; i++)
+            if (!ncmp(v + i, w, wl, ic)) return 1;
+        return 0;
+    case '|': return ((size_t)vl == wl && !ncmp(v, w, wl, ic)) || ((size_t)vl > wl && !ncmp(v, w, wl, ic) && v[wl] == '-');
+    case '~':
+        if (!wl) return 0;
+        for (int i = 0; i < vl;) {
+            while (i < vl && isspace((unsigned char)v[i])) i++;
+            int s = i;
+            while (i < vl && !isspace((unsigned char)v[i])) i++;
+            if ((size_t)(i - s) == wl && !ncmp(v + s, w, wl, ic)) return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+static int nth_ok(int a, int b, int i) {
+    if (i <= 0) return 0;
+    if (!a) return i == b;
+    int d = i - b;
+    return d % a == 0 && d / a >= 0;
+}
+
 static int comp_match(const comp_t *c, const css_elem_t *el) {
     if (c->tag && strcasecmp(c->tag, el->tag ? el->tag : "")) return 0;
     if (c->id && (!el->id || strcmp(c->id, el->id))) return 0;
     for (int i = 0; i < c->ncls; i++)
         if (!has_class(el->cls, c->cls[i])) return 0;
+    for (int i = 0; i < c->nas; i++)
+        if (!attr_match(&c->as[i], el)) return 0;
+    for (int i = 0; i < c->nps; i++) {
+        const pseudo_t *p = &c->ps[i];
+        switch (p->kind) {
+        case PS_NTH: if (!nth_ok(p->a, p->b, el->idx)) return 0; break;
+        case PS_NTH_LAST: if (!el->idx || !nth_ok(p->a, p->b, el->cnt - el->idx + 1)) return 0; break;
+        case PS_NTH_TYPE: if (!nth_ok(p->a, p->b, el->tidx)) return 0; break;
+        case PS_NTH_LAST_TYPE: if (!el->tidx || !nth_ok(p->a, p->b, el->tcnt - el->tidx + 1)) return 0; break;
+        case PS_STATE: if ((el->st & (unsigned)p->a) != (unsigned)p->b) return 0; break;
+        case PS_NEVER: return 0;
+        case PS_NOT: {
+            int any = 0;
+            for (int k = 0; k < p->nsub && !any; k++) any = comp_match(&p->sub[k], el);
+            if (any != p->a) return 0;
+            break;
+        }
+        }
+    }
     return 1;
 }
 
-static int match_at(const rule_t *r, int ci, const css_elem_t *chain, int ei) {
-    if (!comp_match(&r->c[ci], &chain[ei])) return 0;
+/* el — daraxtdagi ei o'rnidagi element (yoki uning qo'shnisi); ajdodlari — chain[0..ei-1] */
+static int match_el(const rule_t *r, int ci, const css_elem_t *el, const css_elem_t *chain, int ei, int budget) {
+    if (!comp_match(&r->c[ci], el)) return 0;
     if (ci == 0) return 1;
-    if (r->c[ci].child) return ei > 0 && match_at(r, ci - 1, chain, ei - 1);
+    switch (r->c[ci].child) {
+    case 1: return ei > 0 && match_el(r, ci - 1, &chain[ei - 1], chain, ei - 1, budget);
+    case 2: {
+        css_elem_t p;
+        return el->prev && el->prev(el, &p) && match_el(r, ci - 1, &p, chain, ei, budget);
+    }
+    case 3: {
+        css_elem_t p, q = *el;
+        for (int k = 0; k < budget && q.prev && q.prev(&q, &p); k++) {
+            if (match_el(r, ci - 1, &p, chain, ei, budget)) return 1;
+            q = p;
+        }
+        return 0;
+    }
+    }
     for (int j = ei - 1; j >= 0; j--)
-        if (match_at(r, ci - 1, chain, j)) return 1;
+        if (match_el(r, ci - 1, &chain[j], chain, j, budget)) return 1;
     return 0;
+}
+
+static int match_at(const rule_t *r, int ci, const css_elem_t *chain, int ei) {
+    return match_el(r, ci, &chain[ei], chain, ei, 256);
 }
 
 /* ---------- Selektorlar (JavaScript: querySelector, matches) ---------- */
@@ -1601,13 +1916,34 @@ void css_sel_free(css_sel_t *s) {
     free(s);
 }
 
+/* Vergulgacha (qavs va qo'shtirnoq ichidagisi hisobga olinmaydi) */
+static const char *sel_end(const char *p, const char *e) {
+    int par = 0;
+    char q = 0;
+    for (; p < e; p++) {
+        if (q) { if (*p == q) q = 0; continue; }
+        if (*p == '"' || *p == '\'') q = *p;
+        else if (*p == '(' || *p == '[') par++;
+        else if ((*p == ')' || *p == ']') && par) par--;
+        else if (*p == ',' && !par) break;
+    }
+    return p;
+}
+
+int css_sel_need(const css_sel_t *s) {
+    int n = 0;
+    for (int i = 0; s && i < s->n; i++) n |= s->r[i].need;
+    return n;
+}
+
+int css_need(const css_sheet_t *s) { return s ? s->need : 0; }
+
 css_sel_t *css_sel_compile(const char *sel) {
     css_sel_t *s = calloc(1, sizeof(*s));
     if (!s) return NULL;
     const char *p = sel, *e = sel + strlen(sel);
     while (p < e) {
-        const char *q = p;
-        while (q < e && *q != ',') q++;
+        const char *q = sel_end(p, e);
         rule_t *nr = realloc(s->r, sizeof(rule_t) * (size_t)(s->n + 1));
         if (!nr) { css_sel_free(s); return NULL; }
         s->r = nr;
@@ -1759,15 +2095,10 @@ static void parse_block(css_sheet_t *s, const char *p, const char *e, int depth)
             /* vergul bilan ajratilgan selektorlar */
             const char *a = p;
             while (a < q) {
-                const char *b = a;
-                int par = 0;
-                while (b < q && (par || *b != ',')) {
-                    if (*b == '(') par++;
-                    else if (*b == ')' && par) par--;
-                    b++;
-                }
+                const char *b = sel_end(a, q);
                 rule_t r;
                 if (parse_selector(a, b, &r)) {
+                    s->need |= r.need;
                     if (di < 0) {
                         if (s->ndecls >= s->cdecls) {
                             s->cdecls = s->cdecls ? s->cdecls * 2 : 256;

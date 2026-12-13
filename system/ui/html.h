@@ -110,7 +110,15 @@ typedef struct {
     int kind, tag, a, b, c;  /* ichki: teglar va matn ro'yxati */
     int id, cls, sty;        /* OP_OPEN: id / class (pool ofseti) va style="" (doc->inl indeksi), yo'q — -1 */
     int js;                  /* OP_OPEN: onclick="" kodi (pool ofseti), yo'q — -1 */
+    int xa;                  /* OP_OPEN: boshqa atributlar "nom\x1fqiymat\x1e..." (pool ofseti), yo'q — -1 */
 } hop_t;
+
+/* Elementning qo'shnilar orasidagi o'rni (CSS :nth-child, +, ~ uchun) */
+typedef struct {
+    int idx, cnt, tidx, tcnt; /* 1 dan */
+    int prev;                 /* oldingi qo'shni elementning OP_OPEN indeksi, -1 */
+    int empty;
+} hsib_t;
 
 typedef struct {
     char *src;               /* tashqi skript manzili (brauzer yuklab code ga yozadi) yoki NULL */
@@ -139,6 +147,8 @@ typedef struct hdoc_s {
     int ncss_urls;
     css_decl_t *ostyle;      /* har bir OP_OPEN uchun hisoblangan uslub (kesh) */
     uint8_t *ostyle_ok;
+    hsib_t *sib;             /* ops bo'yicha (ostyle_ok bilan birga yangilanadi) */
+    int focus_field;         /* :focus — fokusdagi maydon indeksi (-1), brauzer o'rnatadi */
     uint32_t bg;             /* body/html foni (alfa 0 — yo'q) */
     char title[160];
     char base[2048];
@@ -166,6 +176,8 @@ void html_layout(hdoc_t *d, int width);
 /* Tashqi uslublar jadvalini qo'shadi (keyingi html_layout qo'llaydi). */
 void html_add_css(hdoc_t *d, const char *text, int len);
 void html_free(hdoc_t *d);
+/* Uslub keshini tozalaydi (:focus, :checked o'zgarganda); keyin html_layout kerak. */
+void html_restyle(hdoc_t *d);
 const char *html_text(const hdoc_t *d, const hbox_t *b);
 /* Matn qutisi uchun asosiy o'lcham (CSS 16px ga mos). */
 int html_base_size(void);
