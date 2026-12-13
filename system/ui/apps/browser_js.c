@@ -539,7 +539,13 @@ static JSValue w_http(JSContext *ctx, JSValueConst t, int argc, JSValueConst *ar
     if (slot < 0) return JS_ThrowRangeError(ctx, "tarmoq so'rovlari juda ko'p");
     char *m = arg_str(ctx, argc, argv, 0), *u = arg_str(ctx, argc, argv, 1), *ct = arg_str(ctx, argc, argv, 3);
     size_t blen = 0;
-    const char *bs = JS_IsNull(argv[2]) || JS_IsUndefined(argv[2]) ? NULL : JS_ToCStringLen(ctx, &blen, argv[2]);
+    const char *bs = NULL;
+    const uint8_t *bbin = NULL; /* ArrayBuffer tana (FormData, Blob, binar) */
+    if (JS_IsString(argv[2])) bs = JS_ToCStringLen(ctx, &blen, argv[2]);
+    else if (!JS_IsNull(argv[2]) && !JS_IsUndefined(argv[2])) {
+        bbin = JS_GetArrayBuffer(ctx, &blen, argv[2]);
+        if (!bbin) { free(m); free(u); free(ct); return JS_EXCEPTION; }
+    }
     int cred = 1;
     JS_ToInt32(ctx, &cred, argv[4]);
     jreq_t *r = calloc(1, sizeof(*r));
@@ -573,13 +579,13 @@ static JSValue w_http(JSContext *ctx, JSValueConst t, int argc, JSValueConst *ar
         goto out;
     }
     r->url = strdup(abs_);
-    if (bs) {
+    if (bs || bbin) {
         r->body = malloc(blen + 1);
-        if (r->body) { memcpy(r->body, bs, blen); r->body[blen] = 0; }
+        if (r->body) { memcpy(r->body, bs ? (const void *)bs : (const void *)bbin, blen); r->body[blen] = 0; }
         r->blen = blen;
     }
     if (ct && !strpbrk(ct, "\r\n")) snprintf(r->ctype, sizeof(r->ctype), "%s", ct);
-    if (!r->url || (bs && !r->body)) { ret = JS_ThrowOutOfMemory(ctx); goto out; }
+    if (!r->url || ((bs || bbin) && !r->body)) { ret = JS_ThrowOutOfMemory(ctx); goto out; }
     r->refs = 2;
     pthread_t th;
     pthread_attr_t at;
@@ -619,7 +625,7 @@ static int req_poll(jsx_t *x) {
         x->req_cb[i] = JS_UNDEFINED;
         JSValue a[5];
         a[0] = JS_NewInt32(x->ctx, r->status);
-        a[1] = JS_NewStringLen(x->ctx, r->resp ? (const char *)r->resp : "", r->resp ? r->rlen : 0);
+        a[1] = JS_NewArrayBufferCopy(x->ctx, r->resp ? r->resp : (const uint8_t *)"", r->resp ? r->rlen : 0); /* xom baytlar */
         a[2] = JS_NewString(x->ctx, r->info.final_url[0] ? r->info.final_url : r->url);
         a[3] = JS_NewString(x->ctx, r->info.content_type);
         a[4] = JS_NewString(x->ctx, r->err);
@@ -991,6 +997,74 @@ static int ws_poll(jsx_t *x) {
     return any;
 }
 
+/* utf8enc(str) -> ArrayBuffer (TextEncoder) */
+static JSValue w_utf8enc(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    size_t l = 0;
+    const char *str = argc > 0 ? JS_ToCStringLen(ctx, &l, argv[0]) : NULL;
+    if (!str) return argc > 0 ? JS_EXCEPTION : JS_NewArrayBufferCopy(ctx, (const uint8_t *)"", 0);
+    JSValue r = JS_NewArrayBufferCopy(ctx, (const uint8_t *)str, l);
+    JS_FreeCString(ctx, str);
+    return r;
+}
+
+/* UTF-8 to'g'riligini tekshirish (fatal rejim uchun). */
+static int utf8_valid(const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n;) {
+        uint8_t c = p[i];
+        int k = c < 0x80 ? 0 : (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : -1;
+        if (k < 0 || (k == 1 && c < 0xC2) || (size_t)k >= n - i) return 0; /* baytlar yetmaydi */
+        uint32_t cp = k == 0 ? c : k == 1 ? (c & 31u) : k == 2 ? (c & 15u) : (c & 7u);
+        for (int j = 1; j <= k; j++) {
+            if ((p[i + j] & 0xC0) != 0x80) return 0;
+            cp = cp << 6 | (p[i + j] & 63u);
+        }
+        if ((k == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (k == 3 && (cp < 0x10000 || cp > 0x10FFFF))) return 0;
+        i += (size_t)k + 1;
+    }
+    return 1;
+}
+
+/* utf8dec(ArrayBuffer, offset, length, fatal) -> string (TextDecoder). Noto'g'ri baytlar — U+FFFD. */
+static JSValue w_utf8dec(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t;
+    if (argc < 1) return JS_NewString(ctx, "");
+    size_t n = 0;
+    uint8_t *b = JS_GetArrayBuffer(ctx, &n, argv[0]);
+    if (!b) return JS_EXCEPTION;
+    double off = 0, len = (double)n;
+    if (argc > 1) JS_ToFloat64(ctx, &off, argv[1]);
+    if (argc > 2 && !JS_IsUndefined(argv[2])) JS_ToFloat64(ctx, &len, argv[2]);
+    if (!(off >= 0) || off > (double)n) off = (double)n;
+    if (!(len >= 0) || off + len > (double)n) len = (double)n - off;
+    const uint8_t *p = b + (size_t)off;
+    size_t l = (size_t)len;
+    if (l >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) { p += 3; l -= 3; } /* BOM */
+    if (argc > 3 && JS_ToBool(ctx, argv[3]) && !utf8_valid(p, l))
+        return JS_ThrowTypeError(ctx, "TextDecoder: noto'g'ri UTF-8 ma'lumot");
+    /* noto'g'ri ketma-ketliklarni U+FFFD bilan almashtirish */
+    if (utf8_valid(p, l)) return JS_NewStringLen(ctx, (const char *)p, l);
+    char *o = malloc(l * 3 + 1);
+    if (!o) return JS_ThrowOutOfMemory(ctx);
+    size_t ol = 0;
+    for (size_t i = 0; i < l;) {
+        uint8_t c = p[i];
+        int k = c < 0x80 ? 0 : (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : -1;
+        if (k >= 0 && i + (size_t)k < l && utf8_valid(p + i, (size_t)k + 1)) {
+            memcpy(o + ol, p + i, (size_t)k + 1);
+            ol += (size_t)k + 1;
+            i += (size_t)k + 1;
+        } else {
+            memcpy(o + ol, "\xEF\xBF\xBD", 3);
+            ol += 3;
+            i++;
+        }
+    }
+    JSValue r = JS_NewStringLen(ctx, o, ol);
+    free(o);
+    return r;
+}
+
 static JSValue w_cookie(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
     (void)t;
     jsx_t *x = X(ctx);
@@ -1149,6 +1223,8 @@ static const JSCFunctionListEntry dom_funcs[] = {
     JS_CFUNC_DEF("wsSend", 2, w_ws_send),
     JS_CFUNC_DEF("wsClose", 3, w_ws_close),
     JS_CFUNC_DEF("wsBuffered", 1, w_ws_buffered),
+    JS_CFUNC_DEF("utf8enc", 1, w_utf8enc),
+    JS_CFUNC_DEF("utf8dec", 4, w_utf8dec),
 };
 
 /* ---------- Prelyudiya: brauzer API'si JavaScript'da (C funksiyalar ustida) ---------- */
@@ -1349,12 +1425,56 @@ static const char prelude[] =
 " get(k){return this._m.get(String(k).toLowerCase())??null} has(k){return this._m.has(String(k).toLowerCase())} set(k,v){this._m.set(String(k).toLowerCase(),String(v))}\n"
 " append(k,v){k=String(k).toLowerCase();this._m.set(k,this._m.has(k)?this._m.get(k)+', '+v:String(v))} delete(k){this._m.delete(String(k).toLowerCase())}\n"
 " forEach(f,t){for(const [k,v] of this._m)f.call(t,v,k,this)} entries(){return this._m.entries()} keys(){return this._m.keys()} values(){return this._m.values()} [Symbol.iterator](){return this._m.entries()}}\n"
-"class Response{constructor(b,o){o=o||{};this._b=b==null?'':String(b);this.status=o.status??200;this.ok=this.status>=200&&this.status<300;this.statusText=o.statusText||'';\n"
-" this.headers=new Headers(o.headers);this.url=o.url||'';this.redirected=!!o.redirected;this.type='basic';this.bodyUsed=false}\n"
-" _use(){if(this.bodyUsed)return Promise.reject(new TypeError('body allaqachon o\\u2018qilgan'));this.bodyUsed=true;return Promise.resolve(this._b)}\n"
-" text(){return this._use()} json(){return this._use().then(JSON.parse)} clone(){return new Response(this._b,{status:this.status,statusText:this.statusText,headers:this.headers,url:this.url})}}\n"
+"const u8of=x=>x instanceof Blob?x._u:x instanceof ArrayBuffer?new Uint8Array(x):ArrayBuffer.isView(x)?new Uint8Array(x.buffer,x.byteOffset,x.byteLength):new Uint8Array(D.utf8enc(String(x)));\n"
+"const u8dec=u=>D.utf8dec(u.buffer,u.byteOffset,u.length,false);\n"
+"class Blob{constructor(parts,o){if(parts!=null&&typeof parts[Symbol.iterator]!=='function')throw new TypeError('Blob: qismlar ro‘yxat bo‘lishi kerak');\n"
+"  const us=[];let n=0;for(const p of parts||[]){const u=u8of(p);us.push(u);n+=u.length}const u=new Uint8Array(n);let k=0;for(const x of us){u.set(x,k);k+=x.length}\n"
+"  this._u=u;const t=o&&o.type!=null?String(o.type):'';this.type=/^[\\x20-\\x7e]*$/.test(t)?t.toLowerCase():''}\n"
+" get size(){return this._u.length}\n"
+" slice(a,b,t){const n=this._u.length,c=v=>v<0?Math.max(n+v,0):Math.min(v,n);a=a==null?0:c(Math.trunc(a)||0);b=b==null?n:c(Math.trunc(b)||0);\n"
+"  const r=new Blob([],{type:t==null?'':t});r._u=this._u.slice(a,Math.max(a,b));return r}\n"
+" arrayBuffer(){return Promise.resolve(this._u.slice().buffer)} bytes(){return Promise.resolve(this._u.slice())} text(){return Promise.resolve(u8dec(this._u))}\n"
+" get [Symbol.toStringTag](){return 'Blob'}}\n"
+"class File extends Blob{constructor(p,name,o){if(arguments.length<2)throw new TypeError('File: nom kerak');super(p,o);this.name=String(name);\n"
+"  this.lastModified=o&&o.lastModified!=null?Number(o.lastModified):Date.now()} get [Symbol.toStringTag](){return 'File'}}\n"
+"class FormData{constructor(form){this._e=[];if(form==null)return;if(!form.querySelectorAll)throw new TypeError('FormData: forma kerak');\n"
+"  for(const el of form.querySelectorAll('input,select,textarea')){const n=el.getAttribute('name');if(!n||el.hasAttribute('disabled'))continue;\n"
+"   const t=(el.getAttribute('type')||'').toLowerCase();if(['submit','button','reset','image','file'].includes(t))continue;\n"
+"   if(t==='checkbox'||t==='radio'){if(el.checked)this._e.push([n,el.getAttribute('value')?\?'on'])}else this._e.push([n,String(el.value?\?'')])}}\n"
+" _v(v,f){if(v instanceof Blob){if(!(v instanceof File)||f!==undefined){const r=new File([],f!==undefined?String(f):(v instanceof File?v.name:'blob'),{type:v.type});r._u=v._u;return r}return v}return String(v)}\n"
+" append(n,v,f){this._e.push([String(n),this._v(v,f)])}\n"
+" set(n,v,f){n=String(n);const val=this._v(v,f),i=this._e.findIndex(e=>e[0]===n);if(i<0){this._e.push([n,val]);return}this._e[i]=[n,val];this._e=this._e.filter((e,j)=>j<=i||e[0]!==n)}\n"
+" get(n){n=String(n);const e=this._e.find(e=>e[0]===n);return e?e[1]:null} getAll(n){n=String(n);return this._e.filter(e=>e[0]===n).map(e=>e[1])}\n"
+" has(n){n=String(n);return this._e.some(e=>e[0]===n)} delete(n){n=String(n);this._e=this._e.filter(e=>e[0]!==n)}\n"
+" *entries(){for(const e of this._e.slice())yield [e[0],e[1]]} *keys(){for(const e of this._e.slice())yield e[0]} *values(){for(const e of this._e.slice())yield e[1]}\n"
+" [Symbol.iterator](){return this.entries()} forEach(f,t){for(const e of this._e.slice())f.call(t,e[1],e[0],this)} get [Symbol.toStringTag](){return 'FormData'}}\n"
+"const multipart=fd=>{const B='----NurFormBoundary'+Math.random().toString(36).slice(2)+Date.now().toString(36);const esc=x=>x.replace(/\\r\\n|\\r|\\n/g,'%0D%0A').replace(/\"/g,'%22');\n"
+"  const parts=[];for(const [n,v] of fd._e){if(v instanceof File){parts.push('--'+B+'\\r\\nContent-Disposition: form-data; name=\"'+esc(n)+'\"; filename=\"'+esc(v.name)+'\"\\r\\nContent-Type: '+(v.type||'application/octet-stream')+'\\r\\n\\r\\n',v,'\\r\\n')}\n"
+"   else parts.push('--'+B+'\\r\\nContent-Disposition: form-data; name=\"'+esc(n)+'\"\\r\\n\\r\\n'+v.replace(/\\r(?!\\n)|(?<!\\r)\\n/g,'\\r\\n')+'\\r\\n')}\n"
+"  parts.push('--'+B+'--\\r\\n');return [new Blob(parts)._u.buffer,'multipart/form-data; boundary='+B]};\n"
 "const bodyOf=(b,h)=>{if(b==null)return [null,null];if(b instanceof URLSearchParams)return [String(b),'application/x-www-form-urlencoded;charset=UTF-8'];\n"
-" if(typeof b==='string')return [b,'text/plain;charset=UTF-8'];return [String(b),'text/plain;charset=UTF-8']};\n"
+" if(typeof b==='string')return [b,'text/plain;charset=UTF-8'];if(b instanceof FormData)return multipart(b);if(b instanceof Blob)return [b._u.slice().buffer,b.type||null];\n"
+" if(b instanceof ArrayBuffer)return [b.slice(0),null];if(ArrayBuffer.isView(b))return [u8of(b).slice().buffer,null];return [String(b),'text/plain;charset=UTF-8']};\n"
+"class Response{constructor(b,o){o=o||{};this.status=o.status??200;this.ok=this.status>=200&&this.status<300;this.statusText=o.statusText||'';\n"
+" this.headers=new Headers(o.headers);this.url=o.url||'';this.redirected=!!o.redirected;this.type='basic';this.bodyUsed=false;\n"
+" if(b==null)this._u=new Uint8Array(0);else{const [x,ct]=bodyOf(b);this._u=typeof x==='string'?new Uint8Array(D.utf8enc(x)):new Uint8Array(x);if(ct&&!this.headers.has('content-type'))this.headers.set('content-type',ct)}}\n"
+" _use(){if(this.bodyUsed)return Promise.reject(new TypeError('body allaqachon o‘qilgan'));this.bodyUsed=true;return Promise.resolve(this._u)}\n"
+" text(){return this._use().then(u8dec)} json(){return this.text().then(JSON.parse)} arrayBuffer(){return this._use().then(u=>u.slice().buffer)}\n"
+" bytes(){return this._use().then(u=>u.slice())} blob(){return this._use().then(u=>new Blob([u],{type:this.headers.get('content-type')||''}))}\n"
+" formData(){return this.text().then(t=>{const f=new FormData();for(const [k,v] of new URLSearchParams(t))f.append(k,v);return f})}\n"
+" clone(){if(this.bodyUsed)throw new TypeError('body allaqachon o‘qilgan');const r=new Response(null,{status:this.status,statusText:this.statusText,headers:this.headers,url:this.url});r._u=this._u;r.redirected=this.redirected;return r}}\n"
+"class TextEncoder{get encoding(){return 'utf-8'} encode(s){return new Uint8Array(D.utf8enc(s===undefined?'':String(s)))}\n"
+" encodeInto(s,dst){const u=this.encode(s);let n=Math.min(u.length,dst.length);if(n<u.length)while(n>0&&(u[n]&0xC0)===0x80)n--;dst.set(u.subarray(0,n));return {read:u8dec(u.subarray(0,n)).length,written:n}}}\n"
+"class TextDecoder{constructor(l,o){l=l===undefined?'utf-8':String(l).trim().toLowerCase();if(!['utf-8','utf8','unicode-1-1-utf-8'].includes(l))throw new RangeError('TextDecoder: faqat utf-8');\n"
+"  this.fatal=!!(o&&o.fatal);this.ignoreBOM=!!(o&&o.ignoreBOM)} get encoding(){return 'utf-8'}\n"
+" decode(b){if(b===undefined)return '';const u=u8of(b instanceof Blob?new Uint8Array(0):b);return D.utf8dec(u.buffer,u.byteOffset,u.length,this.fatal)}}\n"
+"const B64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';\n"
+"function btoa(s){s=String(s);let o='';for(let i=0;i<s.length;i+=3){const a=s.charCodeAt(i),b=s.charCodeAt(i+1),c=s.charCodeAt(i+2);\n"
+"  if(a>255||b>255||c>255){const e=new Error('btoa: Latin-1 dan tashqari belgi');e.name='InvalidCharacterError';throw e}\n"
+"  const n=a<<16|(b||0)<<8|(c||0);o+=B64[n>>18&63]+B64[n>>12&63]+(i+1<s.length?B64[n>>6&63]:'=')+(i+2<s.length?B64[n&63]:'=')}return o}\n"
+"function atob(s){s=String(s).replace(/[\\t\\n\\f\\r ]/g,'');if(s.length%4===0)s=s.replace(/==?$/,'');\n"
+"  if(s.length%4===1||/[^A-Za-z0-9+\\/]/.test(s)){const e=new Error('atob: noto‘g‘ri base64');e.name='InvalidCharacterError';throw e}\n"
+"  let o='',bits=0,n=0;for(const ch of s){n=n<<6|B64.indexOf(ch);bits+=6;if(bits>=8){bits-=8;o+=String.fromCharCode(n>>bits&255)}}return o}\n"
 "function fetch(input,init){init=init||{};return new Promise((res,rej)=>{const url=typeof input==='string'?input:(input&&input.url)||String(input);\n"
 " const h=new Headers(init.headers);const [b,ct]=bodyOf(init.body);const cred=init.credentials||'same-origin';\n"
 " try{D.http(String(init.method||'GET'),url,b,b==null?null:(h.get('content-type')||ct),cred==='include'?2:cred==='omit'?0:1,(st,text,fu,ctype,err)=>{\n"
@@ -1372,8 +1492,8 @@ static const char prelude[] =
 " send(body){if(this.readyState!==1)throw new Error('InvalidStateError');const [b,ct]=bodyOf(body);this._fire('loadstart');\n"
 "  try{D.http(this._m,this._u,b,b==null?null:(this._h.get('content-type')||ct),this.withCredentials?2:1,(st,text,fu,ctype,err)=>{if(this._ab)return;\n"
 "   if(st<=0){this.readyState=4;this.status=0;this._fire('readystatechange');this._fire('error');this._fire('loadend');return}\n"
-"   this.status=st;this.statusText=st===200?'OK':'';this.responseURL=fu;this._ct=ctype;this.responseText=text;\n"
-"   if(this.responseType==='json'){try{this.response=JSON.parse(text)}catch(e){this.response=null}}else this.response=text;\n"
+"   this.status=st;this.statusText=st===200?'OK':'';this.responseURL=fu;this._ct=ctype;const rt=this.responseType;this.responseText=rt===''||rt==='text'||rt==='json'?D.utf8dec(text,0,undefined,false):'';\n"
+"   if(rt==='json'){try{this.response=JSON.parse(this.responseText)}catch(e){this.response=null}}else if(rt==='arraybuffer')this.response=text;else if(rt==='blob')this.response=new Blob([text],{type:ctype});else this.response=this.responseText;\n"
 "   this.readyState=2;this._fire('readystatechange');this.readyState=3;this._fire('readystatechange');this.readyState=4;this._fire('readystatechange');this._fire('load');this._fire('loadend')})}catch(e){report(e);D.setTimer(()=>{this.readyState=4;this._fire('readystatechange');this._fire('error');this._fire('loadend')},0,false)}}}\n"
 "Object.assign(XMLHttpRequest,{UNSENT:0,OPENED:1,HEADERS_RECEIVED:2,LOADING:3,DONE:4});\n"
 "class WebSocket{constructor(url,protocols){const ps=protocols==null?[]:Array.isArray(protocols)?protocols.map(String):[String(protocols)];\n"
@@ -1387,17 +1507,17 @@ static const char prelude[] =
 " _fire(t,props){const e=props instanceof Event?props:Object.assign(new Event(t),props||{});try{Object.defineProperty(e,'target',{value:this,configurable:true});Object.defineProperty(e,'currentTarget',{value:this,configurable:true})}catch(x){}\n"
 "  const f=this['on'+t];if(typeof f==='function')invoke(this,f,e);for(const g of (this._l[t]||[]).slice())invoke(this,typeof g==='function'?g:e=>g.handleEvent(e),e)}\n"
 " _ev(t,d,c,cl){if(t===1){if(this.readyState!==0)return;this.readyState=1;this.protocol=d;this._fire('open')}\n"
-"  else if(t===2||t===3){if(this.readyState!==1)return;this._fire('message',{data:d,origin:this.url.replace(/^(wss?:\\/\\/[^\\/?#]*).*$/i,'$1')})}\n"
+"  else if(t===2||t===3){if(this.readyState!==1)return;if(t===3&&this.binaryType==='blob')d=new Blob([d]);this._fire('message',{data:d,origin:this.url.replace(/^(wss?:\\/\\/[^\\/?#]*).*$/i,'$1')})}\n"
 "  else if(t===4){this._err=1;this._fire('error')}\n"
 "  else if(t===5){this.readyState=3;this._id=-1;if(this._abort){if(!this._err)this._fire('error');c=1006;d='';cl=0}this._fire('close',{code:c,reason:d,wasClean:!!cl})}}\n"
 " send(d){if(this.readyState===0){const e=new Error('WebSocket hali ulanmagan');e.name='InvalidStateError';throw e}if(this.readyState!==1)return;\n"
-"  let v=d;if(typeof v!=='string'&&!(v instanceof ArrayBuffer))v=ArrayBuffer.isView(v)?v.buffer.slice(v.byteOffset,v.byteOffset+v.byteLength):String(v);\n"
+"  let v=d;if(v instanceof Blob)v=v._u.slice().buffer;if(typeof v!=='string'&&!(v instanceof ArrayBuffer))v=ArrayBuffer.isView(v)?v.buffer.slice(v.byteOffset,v.byteOffset+v.byteLength):String(v);\n"
 "  if(D.wsSend(this._id,v)<0){this.readyState=2;D.wsClose(this._id,1009,'')}}\n"
 " close(code,reason){if(code!==undefined){code=Number(code);if(!(code===1000||(code>=3000&&code<=4999))){const e=new Error('noto\\u2018g\\u2018ri yopish kodi');e.name='InvalidAccessError';throw e}}\n"
 "  reason=reason===undefined?'':String(reason);if(unescape(encodeURIComponent(reason)).length>123){const e=new Error('sabab juda uzun');e.name='SyntaxError';throw e}\n"
 "  if(this.readyState>=2)return;if(this.readyState===0)this._abort=1;this.readyState=2;D.wsClose(this._id,code===undefined?(reason?1000:0):code,reason)}}\n"
 "for(const o of [WebSocket,WebSocket.prototype])Object.assign(o,{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3});\n"
-"Object.assign(g,{URL,URLSearchParams,Headers,Response,fetch,XMLHttpRequest,WebSocket});\n"
+"Object.assign(g,{URL,URLSearchParams,Headers,Response,fetch,XMLHttpRequest,WebSocket,Blob,File,FormData,TextEncoder,TextDecoder,atob,btoa});\n"
 "g.__dispatch=(n,t)=>fire(n||g,new Event(t,{bubbles:t!=='load'&&t!=='focus'&&t!=='blur'}));\n"
 "g.__runTimer=f=>{if(typeof f==='function')f();else (0,eval)(f)};\n"
 "g.__report=report;\n"

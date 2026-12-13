@@ -335,9 +335,11 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
         else if (!strcasecmp(t, "password")) type = HF_PASSWORD;
         else if (!strcasecmp(t, "submit") || !strcasecmp(t, "image")) type = HF_SUBMIT;
         else if (!strcasecmp(t, "button") || !strcasecmp(t, "reset")) type = HF_BUTTON;
+        else if (!strcasecmp(t, "checkbox")) type = HF_CHECKBOX;
+        else if (!strcasecmp(t, "radio")) type = HF_RADIO;
         else if (strcasecmp(t, "text") && strcasecmp(t, "search") && strcasecmp(t, "email") && strcasecmp(t, "url") &&
                  strcasecmp(t, "number") && strcasecmp(t, "tel"))
-            return; /* checkbox, radio, file ... qo'llanmaydi */
+            return; /* file, range, color ... qo'llanmaydi */
         GROW(d->fields, d->nfields, d->cfields);
         hfield_t *f = &d->fields[d->nfields];
         f->form = cur_form;
@@ -345,7 +347,9 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
         f->name = attr_dup(attr_find(at, na, "name"));
         f->value = attr_dup(attr_find(at, na, "value"));
         f->placeholder = attr_dup(attr_find(at, na, "placeholder"));
-        if (!f->value) f->value = strdup(type == HF_SUBMIT && tag == T_INPUT ? "Yuborish" : "");
+        f->tname = tag == T_INPUT ? attr_dup(ty) : NULL;
+        f->checked = HF_IS_CHECK(type) && attr_find(at, na, "checked") != NULL;
+        if (!f->value) f->value = strdup(type == HF_SUBMIT && tag == T_INPUT ? "Yuborish" : HF_IS_CHECK(type) ? "on" : "");
         a = d->nfields++;
         if (type == HF_HIDDEN) return;
         break;
@@ -593,6 +597,7 @@ void html_free(hdoc_t *d) {
         free(d->fields[i].name);
         free(d->fields[i].value);
         free(d->fields[i].placeholder);
+        free(d->fields[i].tname);
     }
     free(d->links); free(d->imgs); free(d->forms); free(d->fields);
     free(d->pool); free(d->ops); free(d->box); free(d->tfs);
@@ -919,7 +924,8 @@ static void place_field(lay_t *L, int fi) {
     hfield_t *f = &L->d->fields[fi];
     int avail = L->width - L->lx;
     int w, h = CSS(36);
-    if (f->type == HF_TEXTAREA) { finish_line(L); w = avail; h = CSS(110); }
+    if (HF_IS_CHECK(f->type)) { w = h = CSS(22); }
+    else if (f->type == HF_TEXTAREA) { finish_line(L); w = avail; h = CSS(110); }
     else if (f->type == HF_SUBMIT || f->type == HF_BUTTON) w = text_width(FONT_MEDIUM, html_base_size(), f->value) + CSS(28);
     else w = avail < CSS(260) ? avail : CSS(260);
     if (w > avail) w = avail;
@@ -1235,7 +1241,7 @@ static void flex_measure(lay_t *L, int i, int end, int size0, const css_decl_t *
                 if (w > minw) minw = w;
             } else if (t == T_INPUT && o->a >= 0) {
                 hfield_t *f = &d->fields[o->a];
-                int w = f->type == HF_HIDDEN ? 0 :
+                int w = f->type == HF_HIDDEN ? 0 : HF_IS_CHECK(f->type) ? CSS(22) :
                         (f->type == HF_SUBMIT || f->type == HF_BUTTON) ? text_width(FONT_MEDIUM, html_base_size(), f->value) + CSS(28)
                                                                      : CSS(180);
                 cur += w + CSS(6);

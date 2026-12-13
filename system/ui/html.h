@@ -57,13 +57,16 @@ typedef struct {
     int nat_w, nat_h;      /* haqiqiy o'lcham (yuklangandan keyin), 0 — noma'lum */
 } himg_t;
 
-enum { HF_TEXT, HF_PASSWORD, HF_HIDDEN, HF_SUBMIT, HF_TEXTAREA, HF_BUTTON };
+enum { HF_TEXT, HF_PASSWORD, HF_HIDDEN, HF_SUBMIT, HF_TEXTAREA, HF_BUTTON, HF_CHECKBOX, HF_RADIO };
+#define HF_IS_CHECK(t) ((t) == HF_CHECKBOX || (t) == HF_RADIO)
 
 typedef struct {
     int form;              /* -1 — formasiz */
     int type;              /* HF_* */
     char *name, *value;    /* boshlang'ich qiymat */
     char *placeholder;
+    char *tname;           /* type atributi (asl yozuvi), NULL — berilmagan */
+    int checked;           /* checkbox/radio: joriy holat */
 } hfield_t;
 
 typedef struct {

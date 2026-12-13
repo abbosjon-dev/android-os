@@ -255,7 +255,7 @@ zanjir kesishmasini (padding qutisi) qo'llaydi.
 aylantirish. `HB_CLIP` langari mazmun o'lchamini ham saqlaydi (`off` — kenglik, `len` — balandlik),
 `max-height` faqat kesuvchi bloklarda qo'llanadi. Aylantirish holati brauzerda (`isc[]`: langar
 indeksi + `sx/sy`), maketda emas — qayta joylashtirish (reflow) uni buzmaydi. Chizish, bosish va
-maydonlar har quti uchun zanjirdagi siljishlar yig'indisini (`box_tr`) qo'shadi. Barmoq harakati
+maydonlar har quti uchun zanjir bo'yicha affin akslantirishni (`box_xf`) qo'llaydi. Barmoq harakati
 DP(12) dan keyin o'qni tanlaydi; ichki blok chetga yetsa harakat sahifaga o'tadi; qo'yib yuborilganda
 inersiya. JS metrikalari (`scrollTop`, `getBoundingClientRect`…) `host.flush` orqali kerak bo'lsa
 maketni yangilab, CSS pikselda (`html_css_scale()`) qaytariladi. Brauzer mutex'i rekursiv — JS
@@ -275,7 +275,31 @@ qator raqamini beradi, joylashtirish va qatorni tekislash/cho'zish `flex_item_be
 `flex_end_line` da. Ustunlar: px/% → auto (bitta ustunli bolalarning tabiiy kengligi) → qolgan
 joy `fr` larga (yoki `fr` bo'lmasa auto'larga); sig'masa auto ustunlar eng kichik kenglikkacha
 torayadi. `repeat(auto-fill, minmax(N, 1fr))` — ustunlar soni kenglikdan. Joylashtirish qatorma-qator
-(`grid-column: span N`, `a / b`, `-1`); `grid-row` va `grid-template-areas` hali yo'q.
+(`grid-column: span N`, `a / b`, `-1`). Qatorlar ham: `grid-row`, `grid-area` (nom yoki 1–4
+qism), `grid-template-areas` (to'rtburchak bo'lishi shart), `grid-template-rows`/`grid-auto-rows`.
+Avtomatik joylashtirish band kataklar xaritasi (`occ[]`) bilan: avval aniq qatorli bolalar, keyin
+qolganlari hujjat tartibida kursor bilan. Bolalar konteyner tepasida joylashtiriladi, so'ng
+`grid_finish` qator balandliklarini hisoblaydi (px, `minmax` minimumi, mazmun; bir necha qatorga
+cho'zilgan bola oxirgi auto qatorga qo'shiladi), qutilarni siljitadi va fonni katakka cho'zadi.
+
+**transform** (`html.c` → `HB_TF`, `browser.c` → `xf_t`). Identik bo'lmagan `transform` li blok
+ochilganda ko'rinmas `HB_TF` langari qo'shiladi; elementning o'z foni va ichidagi qutilar uning
+indeksini (`tf`) oladi. Blok yopilganda langar to'rtburchagi aniqlanadi (`%` va
+`transform-origin` uchun). Brauzer har quti uchun kesuvchi va transform langarlari zanjiridan
+affin akslantirish `x' = ax·x + bx` (`box_xf`) yig'adi; chizishda quti o'lchami, shrift, radius
+masshtablanadi, bosish/maydonlar/JS metrikalari uchun teskari akslantirish (`xf_inv`). Burish
+(`rotate`, `skew`) hozircha e'tiborsiz qoldiriladi. Juda katta qiymatlar chegaralanadi.
+
+**Forma boshqaruvlari**. `hfield_t` matn maydonlari, tugmalar, `hidden`, checkbox va radio'ni
+saqlaydi (`checked`, asl `type`). Checkbox/radio bosilganda holat `click` hodisasidan oldin
+o'zgaradi; `preventDefault()` bo'lsa qaytariladi, aks holda `input`/`change`. Radio yoqilsa shu
+formadagi shu nomli boshqalari o'chadi. JS'da `checked` va `type` maydon holatiga bog'langan.
+
+**Binar ma'lumotlar** (`browser_js.c`). `fetch`/XHR javobi JS'ga `ArrayBuffer` sifatida beriladi,
+so'rov tanasi ham `ArrayBuffer` bo'lishi mumkin. UTF-8 kodlash/dekodlash C'da (`utf8enc`,
+`utf8dec`: BOM, noto'g'ri baytlar → U+FFFD yoki `fatal`). `Blob`, `File`, `FormData`
+(`multipart/form-data` chegarasi bilan), `Response` (baytlar asosida), `TextEncoder`/`TextDecoder`
+prelude'da JS bilan yozilgan.
 
 **Web Storage** (`webstore.c`). Har manba (`https://host:port`) uchun alohida ombor, 1 MB.
 `localStorage` brauzer papkasida `storage/<xesh>.ls` fayllarida (atomar yozuv, fayl boshida manba

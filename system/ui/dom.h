@@ -69,6 +69,7 @@ void dom_set_inner_html(hdoc_t *d, dnode_t *n, const char *html);
 
 /* Atributlar: id, class, style, href, src, alt, hidden, onclick, value, boshqalar. NULL — yo'q (malloc qilingan nusxa). */
 char *dom_get_attr(hdoc_t *d, const dnode_t *n, const char *name);
+void dom_set_checked(hdoc_t *d, dnode_t *n, int on);
 void dom_set_attr(hdoc_t *d, dnode_t *n, const char *name, const char *value);
 void dom_remove_attr(hdoc_t *d, dnode_t *n, const char *name);
 void dom_set_class(hdoc_t *d, dnode_t *n, const char *cls);

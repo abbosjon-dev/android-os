@@ -841,7 +841,9 @@ static void submit_form(int form, int submitter) {
         hfield_t *f = &doc->fields[i];
         if (f->form != form || !f->name || !f->name[0]) continue;
         if ((f->type == HF_SUBMIT || f->type == HF_BUTTON) && i != submitter) continue;
-        const char *v = f->type == HF_SUBMIT || f->type == HF_BUTTON || f->type == HF_HIDDEN ? f->value : flds[i].buf;
+        if (HF_IS_CHECK(f->type) && !f->checked) continue;
+        const char *v = f->type == HF_SUBMIT || f->type == HF_BUTTON || f->type == HF_HIDDEN || HF_IS_CHECK(f->type)
+                            ? f->value : flds[i].buf;
         char en[1600], ev[2400];
         url_encode(f->name, en, sizeof(en));
         url_encode(v ? v : "", ev, sizeof(ev));
@@ -1114,7 +1116,20 @@ static void draw_page(surface_t *s, rect_t pr) {
         case HB_FIELD: {
             rect_t fr = rect_make(x, y, b->w, b->h);
             hfield_t *f = &doc->fields[b->field];
-            if (f->type == HF_SUBMIT || f->type == HF_BUTTON) {
+            if (HF_IS_CHECK(f->type)) {
+                int on = f->checked, rad = f->type == HF_RADIO;
+                int rr = rad ? fr.w / 2 : fr.w / 5;
+                gfx_fill_rrect(s, fr, rr, on ? theme.accent : theme.divider);
+                if (!on) gfx_fill_rrect(s, rect_inset(fr, DP(2)), rr - DP(2) > 0 ? rr - DP(2) : 0, bg);
+                else if (rad) {
+                    int d = fr.w * 2 / 5;
+                    gfx_fill_rrect(s, rect_make(fr.x + (fr.w - d) / 2, fr.y + (fr.h - d) / 2, d, d), d / 2, RGB(255, 255, 255));
+                } else {
+                    float u = fr.w / 22.0f, lw = 2.6f * u;
+                    gfx_line(s, fr.x + 5.5f * u, fr.y + 11.5f * u, fr.x + 9.5f * u, fr.y + 15.5f * u, lw, RGB(255, 255, 255));
+                    gfx_line(s, fr.x + 9.5f * u, fr.y + 15.5f * u, fr.x + 16.5f * u, fr.y + 7 * u, lw, RGB(255, 255, 255));
+                }
+            } else if (f->type == HF_SUBMIT || f->type == HF_BUTTON) {
                 uint32_t c = ui_pressed(fr) ? color_mix(theme.accent, RGB(0, 0, 0), 40) : theme.accent;
                 gfx_fill_rrect(s, fr, DP(14), c);
                 text_draw_in(s, FONT_MEDIUM, html_base_size(), fr, ALIGN_CENTER, RGB(255, 255, 255), f->value);
@@ -1580,11 +1595,44 @@ static void event(const event_t *ev, rect_t c) {
         lp_down = 0;
         if (sc.moved || lp_moved || lp_done) return;
         hbox_t *b = box_at(pr, ev->x, ev->y);
+        /* checkbox/radio: holat click'dan oldin o'zgaradi, preventDefault bo'lsa qaytariladi */
+        int ck = b && (b->kind == HB_FIELD || b->kind == HB_TEXT) && b->field >= 0 && b->field < doc->nfields &&
+                 HF_IS_CHECK(doc->fields[b->field].type) ? b->field : -1;
+        int ck_prev = 0, ck_other = -1;
+        if (ck >= 0) {
+            hfield_t *f = &doc->fields[ck];
+            ck_prev = f->checked;
+            if (f->type == HF_RADIO) {
+                if (f->name)
+                    for (int i = 0; i < doc->nfields; i++) {
+                        hfield_t *g = &doc->fields[i];
+                        if (i != ck && g->type == HF_RADIO && g->checked && g->form == f->form && g->name && !strcmp(g->name, f->name)) {
+                            ck_other = i;
+                            g->checked = 0;
+                        }
+                    }
+                f->checked = 1;
+            } else f->checked = !f->checked;
+            if (doc->dom) doc->dom->dirty = 1;
+        }
         if (bjs_active(doc)) {
             /* JavaScript: click hodisasi; qutilar sinxronlashdan keyin eskiradi — qayta topiladi */
             int gen = doc_gen;
-            if (js_event(js_target(pr, ev->x, ev->y), "click")) return;
+            if (js_event(js_target(pr, ev->x, ev->y), "click")) {
+                if (ck >= 0 && gen == doc_gen && doc && ck < doc->nfields) {
+                    doc->fields[ck].checked = ck_prev;
+                    if (ck_other >= 0 && ck_other < doc->nfields) doc->fields[ck_other].checked = 1;
+                    if (doc->dom) doc->dom->dirty = 1;
+                }
+                return;
+            }
             if (gen != doc_gen || !doc) return;
+            if (ck >= 0 && ck < doc->nfields && doc->fields[ck].checked != ck_prev) {
+                js_event(dom_find_res(doc, DOM_RES_FIELD, ck), "input");
+                if (gen != doc_gen || !doc) return;
+                js_event(dom_find_res(doc, DOM_RES_FIELD, ck), "change");
+                if (gen != doc_gen || !doc) return;
+            }
             if (doc->nbox == 0) ensure_layout(pr);
             b = box_at(pr, ev->x, ev->y);
         }
@@ -1592,7 +1640,7 @@ static void event(const event_t *ev, rect_t c) {
         if (b->kind == HB_FIELD || (b->field >= 0 && b->kind == HB_TEXT)) {
             hfield_t *f = &doc->fields[b->field];
             if (f->type == HF_SUBMIT) { set_focus(-1); submit_form(f->form, b->field); }
-            else if (f->type == HF_BUTTON) {}
+            else if (f->type == HF_BUTTON || HF_IS_CHECK(f->type)) { set_focus(-1); }
             else {
                 set_focus(b->field);
                 rect_t fr = field_rect(pr, b->field);

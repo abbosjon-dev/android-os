@@ -545,6 +545,20 @@ void dom_set_hidden(hdoc_t *d, dnode_t *n, int hidden) {
     if (f != n->flags) { n->flags = f; touch(d); }
 }
 
+/* checkbox/radio holati; radio yoqilsa — shu formadagi shu nomli boshqalari o'chadi */
+void dom_set_checked(hdoc_t *d, dnode_t *n, int on) {
+    if (n->type != DN_ELEM || n->tag != T_INPUT || n->a < 0 || n->a >= d->nfields) return;
+    hfield_t *f = &d->fields[n->a];
+    if (!HF_IS_CHECK(f->type)) return;
+    on = !!on;
+    if (on && f->type == HF_RADIO && f->name)
+        for (int i = 0; i < d->nfields; i++) {
+            hfield_t *g = &d->fields[i];
+            if (i != n->a && g->type == HF_RADIO && g->form == f->form && g->name && !strcmp(g->name, f->name)) g->checked = 0;
+        }
+    if (f->checked != on || on) { f->checked = on; touch(d); }
+}
+
 char *dom_get_attr(hdoc_t *d, const dnode_t *n, const char *name) {
     if (n->type != DN_ELEM) return NULL;
     if (!strcasecmp(name, "id")) return xstrdup(n->id);
@@ -560,6 +574,15 @@ char *dom_get_attr(hdoc_t *d, const dnode_t *n, const char *name) {
         if (!strcasecmp(name, "name")) return xstrdup(f->name);
         if (!strcasecmp(name, "placeholder")) return xstrdup(f->placeholder);
         if (!strcasecmp(name, "value")) return xstrdup(f->value);
+        if (!strcasecmp(name, "type")) {
+            if (f->tname) return xstrdup(f->tname);
+            if (n->tag == T_BUTTON) return strdup(f->type == HF_BUTTON ? "button" : "submit");
+            if (n->tag == T_INPUT) {
+                static const char *const tn[] = { "text", "password", "hidden", "submit", NULL, "button", "checkbox", "radio" };
+                return f->type != HF_TEXT && f->type >= 0 && f->type < 8 && tn[f->type] ? strdup(tn[f->type]) : NULL;
+            }
+        }
+        if (!strcasecmp(name, "checked") && HF_IS_CHECK(f->type)) return f->checked ? strdup("") : NULL;
     }
     dattr_t *a = *attr_slot((dnode_t *)n, name);
     return a ? strdup(a->value) : NULL;
@@ -590,8 +613,20 @@ void dom_set_attr(hdoc_t *d, dnode_t *n, const char *name, const char *v) {
         if (!strcasecmp(name, "value")) { free(f->value); f->value = strdup(v); d->dom->res_changed = 1; touch(d); return; }
         if (!strcasecmp(name, "type")) {
             int ty = !strcasecmp(v, "password") ? HF_PASSWORD : !strcasecmp(v, "hidden") ? HF_HIDDEN :
-                     !strcasecmp(v, "submit") ? HF_SUBMIT : !strcasecmp(v, "button") ? HF_BUTTON : HF_TEXT;
-            if (n->tag == T_INPUT) { f->type = ty; touch(d); }
+                     !strcasecmp(v, "submit") ? HF_SUBMIT : !strcasecmp(v, "button") ? HF_BUTTON :
+                     !strcasecmp(v, "checkbox") ? HF_CHECKBOX : !strcasecmp(v, "radio") ? HF_RADIO : HF_TEXT;
+            if (n->tag == T_INPUT) {
+                if (HF_IS_CHECK(ty) && !HF_IS_CHECK(f->type) && (!f->value || !f->value[0])) { free(f->value); f->value = strdup("on"); }
+                f->type = ty;
+                free(f->tname);
+                f->tname = strdup(v);
+                d->dom->res_changed = 1;
+                touch(d);
+            }
+            return;
+        }
+        if (!strcasecmp(name, "checked") && HF_IS_CHECK(f->type)) {
+            dom_set_checked(d, n, 1);
             return;
         }
     }
@@ -617,6 +652,10 @@ void dom_remove_attr(hdoc_t *d, dnode_t *n, const char *name) {
     if (!strcasecmp(name, "hidden")) { dom_set_hidden(d, n, 0); return; }
     if (!strcasecmp(name, "onclick")) { free(n->onclick); n->onclick = NULL; return; }
     if (!strcasecmp(name, "href") && n->tag == T_A) { n->a = -1; touch(d); return; }
+    if (!strcasecmp(name, "checked") && n->tag == T_INPUT && n->a >= 0 && n->a < d->nfields && HF_IS_CHECK(d->fields[n->a].type)) {
+        dom_set_checked(d, n, 0);
+        return;
+    }
     dattr_t **p = attr_slot(n, name);
     if (*p) {
         dattr_t *a = *p;
