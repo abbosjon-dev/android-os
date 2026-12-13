@@ -50,7 +50,7 @@ static void unlink_node(dnode_t *c) {
     c->parent = c->prev = c->next = NULL;
 }
 
-static int is_void(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT; }
+static int is_void(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT; }
 
 /* ---------- Resurslar (havola, rasm, maydon, forma) ---------- */
 static int add_link(hdoc_t *d, const char *url) {
@@ -77,11 +77,30 @@ static int add_img(hdoc_t *d, const char *url, int w, int h) {
 static int add_field(hdoc_t *d, const hfield_t *src) {
     GROW(d->fields, d->nfields, d->cfields);
     hfield_t *f = &d->fields[d->nfields];
+    memset(f, 0, sizeof(*f));
     f->form = src ? src->form : -1;
     f->type = src ? src->type : HF_TEXT;
     f->name = xstrdup(src ? src->name : NULL);
     f->value = strdup(src && src->value ? src->value : "");
     f->placeholder = xstrdup(src ? src->placeholder : NULL);
+    f->sel = -1;
+    if (src) {
+        f->tname = xstrdup(src->tname);
+        f->checked = src->checked;
+        f->rmin = src->rmin; f->rmax = src->rmax; f->rstep = src->rstep;
+        if (src->nopt > 0) {
+            f->opt_label = calloc((size_t)src->nopt, sizeof(char *));
+            f->opt_value = calloc((size_t)src->nopt, sizeof(char *));
+            if (f->opt_label && f->opt_value) {
+                for (int i = 0; i < src->nopt; i++) {
+                    f->opt_label[i] = strdup(src->opt_label[i]);
+                    f->opt_value[i] = strdup(src->opt_value[i]);
+                }
+                f->nopt = src->nopt;
+                f->sel = src->sel;
+            }
+        }
+    }
     if (d->dom) d->dom->res_changed = 1;
     return d->nfields++;
 }
@@ -152,12 +171,19 @@ static void build_from(dom_t *m, hdoc_t *dst, const hdoc_t *src, dnode_t *parent
         e->cls = pool_str(src, o->cls);
         e->onclick = pool_str(src, o->js);
         if (tg == T_IMG && o->c >= 0) { e->text = pool_str(src, o->c); e->c = -1; }
+        if (tg == T_LABEL) {
+            if (o->c > 0) { /* for="…" — oddiy atribut sifatida */
+                dattr_t *fa = calloc(1, sizeof(*fa));
+                if (fa) { fa->name = strdup("for"); fa->value = strdup(src->pool + o->c - 1); fa->next = e->attrs; e->attrs = fa; }
+            }
+            e->c = 0;
+        }
         if (foreign) {
             e->sty0 = o->sty >= 0 ? html_add_inline(dst, &src->inl[o->sty]) : -1;
             if (tg == T_A && o->a >= 0) e->a = add_link(dst, src->links[o->a]);
             else if (tg == T_IMG && o->a >= 0) {
                 e->a = add_img(dst, src->imgs[o->a].url, src->imgs[o->a].attr_w, src->imgs[o->a].attr_h);
-            } else if ((tg == T_INPUT || tg == T_TEXTAREA || tg == T_BUTTON) && o->a >= 0) {
+            } else if (IS_FIELD_TAG(tg) && o->a >= 0) {
                 hfield_t f = src->fields[o->a];
                 f.form = f.form >= 0 && form_map ? form_map[f.form] : -1;
                 e->a = add_field(dst, &f);
@@ -222,7 +248,7 @@ dnode_t *dom_find_res(hdoc_t *d, int kind, int idx) {
         dnode_t *n = m->by_op[i];
         if (!n || n->type != DN_ELEM || n->a != idx) continue;
         if (kind == DOM_RES_FORM && n->tag == T_FORM) return n;
-        if (kind == DOM_RES_FIELD && (n->tag == T_INPUT || n->tag == T_TEXTAREA || n->tag == T_BUTTON)) return n;
+        if (kind == DOM_RES_FIELD && IS_FIELD_TAG(n->tag)) return n;
     }
     return NULL;
 }
@@ -260,6 +286,11 @@ static void emit(hdoc_t *d, dnode_t *n, dnode_t **by_op, int cap) {
         int idx = d->nops;
         int cc = c->c;
         if (c->tag == T_IMG) cc = str_pool(d, c->text);
+        if (c->tag == T_LABEL) {
+            cc = 0;
+            for (const dattr_t *a = c->attrs; a; a = a->next)
+                if (!strcasecmp(a->name, "for") && a->value && a->value[0]) { cc = str_pool(d, a->value) + 1; break; }
+        }
         html_op(d, OP_OPEN, c->tag, c->a, c->flags, cc);
         if (d->nops == idx) return;
         hop_t *o = &d->ops[idx];
@@ -315,8 +346,9 @@ dnode_t *dom_create_element(hdoc_t *d, const char *tagname) {
     int tg = html_lookup_tag(low, n);
     if (tg == T_OTHER) tg = T_SPAN; /* noma'lum teglar — oddiy matn konteyneri */
     dnode_t *e = new_node(d->dom, DN_ELEM, tg);
-    if (tg == T_INPUT || tg == T_TEXTAREA || tg == T_BUTTON) {
-        hfield_t f = { .form = -1, .type = tg == T_TEXTAREA ? HF_TEXTAREA : tg == T_BUTTON ? HF_BUTTON : HF_TEXT };
+    if IS_FIELD_TAG(tg) {
+        hfield_t f = { .form = -1, .sel = -1,
+                       .type = tg == T_TEXTAREA ? HF_TEXTAREA : tg == T_BUTTON ? HF_BUTTON : tg == T_SELECT ? HF_SELECT : HF_TEXT };
         e->a = add_field(d, &f);
     }
     return e;
@@ -356,7 +388,7 @@ dnode_t *dom_clone(hdoc_t *d, dnode_t *n, int deep) {
     c->sty = n->sty0;
     c->sty_dirty = c->style != NULL;
     c->attrs = attr_copy(n->attrs);
-    if (n->type == DN_ELEM && (n->tag == T_INPUT || n->tag == T_TEXTAREA || n->tag == T_BUTTON) && n->a >= 0)
+    if (n->type == DN_ELEM && IS_FIELD_TAG(n->tag) && n->a >= 0)
         c->a = add_field(d, &d->fields[n->a]);
     if (deep)
         for (dnode_t *k = n->first; k; k = k->next) {
@@ -559,6 +591,62 @@ void dom_set_checked(hdoc_t *d, dnode_t *n, int on) {
     if (f->checked != on || on) { f->checked = on; touch(d); }
 }
 
+/* <select> variantlari JSON: [[matn, qiymat], ...] */
+static void json_str(char **b, size_t *len, size_t *cap, const char *s) {
+    for (const char *p = "\""; ; p = NULL) {
+        const char *src = p ? p : s;
+        for (; *src; src++) {
+            char tmp[8];
+            const char *add = tmp;
+            unsigned char ch = (unsigned char)*src;
+            if (p) { tmp[0] = '"'; tmp[1] = 0; }
+            else if (ch == '"' || ch == '\\') { tmp[0] = '\\'; tmp[1] = (char)ch; tmp[2] = 0; }
+            else if (ch < 32) snprintf(tmp, sizeof(tmp), "\\u%04x", ch);
+            else { tmp[0] = (char)ch; tmp[1] = 0; }
+            size_t al = strlen(add);
+            if (*len + al + 1 > *cap) { *cap = (*cap + al) * 2 + 64; *b = realloc(*b, *cap); if (!*b) return; }
+            memcpy(*b + *len, add, al);
+            *len += al;
+            (*b)[*len] = 0;
+            if (p) break;
+        }
+        if (!p) { /* yopuvchi qo'shtirnoq */
+            if (*len + 2 > *cap) { *cap = *cap * 2 + 64; *b = realloc(*b, *cap); if (!*b) return; }
+            (*b)[(*len)++] = '"';
+            (*b)[*len] = 0;
+            return;
+        }
+    }
+}
+
+static char *opts_json(const hfield_t *f) {
+    size_t len = 1, cap = 256;
+    char *b = malloc(cap);
+    if (!b) return NULL;
+    b[0] = '[';
+    b[1] = 0;
+    for (int i = 0; i < f->nopt && b; i++) {
+        const char *sep = i ? ",[" : "[";
+        for (const char *q = sep; *q && b; q++) { if (len + 2 > cap) { cap *= 2; b = realloc(b, cap); if (!b) break; } b[len++] = *q; b[len] = 0; }
+        if (!b) break;
+        json_str(&b, &len, &cap, f->opt_label[i]);
+        if (!b) break;
+        if (len + 2 > cap) { cap *= 2; b = realloc(b, cap); if (!b) break; }
+        b[len++] = ',';
+        b[len] = 0;
+        json_str(&b, &len, &cap, f->opt_value[i]);
+        if (!b) break;
+        if (len + 2 > cap) { cap *= 2; b = realloc(b, cap); if (!b) break; }
+        b[len++] = ']';
+        b[len] = 0;
+    }
+    if (!b) return NULL;
+    if (len + 2 > cap) { cap += 4; char *nb = realloc(b, cap); if (!nb) { free(b); return NULL; } b = nb; }
+    b[len++] = ']';
+    b[len] = 0;
+    return b;
+}
+
 char *dom_get_attr(hdoc_t *d, const dnode_t *n, const char *name) {
     if (n->type != DN_ELEM) return NULL;
     if (!strcasecmp(name, "id")) return xstrdup(n->id);
@@ -569,7 +657,7 @@ char *dom_get_attr(hdoc_t *d, const dnode_t *n, const char *name) {
     if (!strcasecmp(name, "href") && n->tag == T_A) return n->a >= 0 && n->a < d->nlinks ? strdup(d->links[n->a]) : NULL;
     if (!strcasecmp(name, "src") && n->tag == T_IMG) return n->a >= 0 && n->a < d->nimgs ? strdup(d->imgs[n->a].url) : NULL;
     if (!strcasecmp(name, "alt") && n->tag == T_IMG) return xstrdup(n->text);
-    if ((n->tag == T_INPUT || n->tag == T_TEXTAREA || n->tag == T_BUTTON) && n->a >= 0 && n->a < d->nfields) {
+    if (IS_FIELD_TAG(n->tag) && n->a >= 0 && n->a < d->nfields) {
         hfield_t *f = &d->fields[n->a];
         if (!strcasecmp(name, "name")) return xstrdup(f->name);
         if (!strcasecmp(name, "placeholder")) return xstrdup(f->placeholder);
@@ -578,11 +666,19 @@ char *dom_get_attr(hdoc_t *d, const dnode_t *n, const char *name) {
             if (f->tname) return xstrdup(f->tname);
             if (n->tag == T_BUTTON) return strdup(f->type == HF_BUTTON ? "button" : "submit");
             if (n->tag == T_INPUT) {
-                static const char *const tn[] = { "text", "password", "hidden", "submit", NULL, "button", "checkbox", "radio" };
-                return f->type != HF_TEXT && f->type >= 0 && f->type < 8 && tn[f->type] ? strdup(tn[f->type]) : NULL;
+                static const char *const tn[] = { "text", "password", "hidden", "submit", NULL, "button", "checkbox", "radio",
+                                                  NULL, "range" };
+                return f->type != HF_TEXT && f->type >= 0 && f->type < 10 && tn[f->type] ? strdup(tn[f->type]) : NULL;
             }
+            if (n->tag == T_SELECT) return strdup("select-one");
         }
         if (!strcasecmp(name, "checked") && HF_IS_CHECK(f->type)) return f->checked ? strdup("") : NULL;
+        if (f->type == HF_SELECT && !strcmp(name, "\x01si")) {
+            char b[16];
+            snprintf(b, sizeof(b), "%d", f->sel);
+            return strdup(b);
+        }
+        if (f->type == HF_SELECT && !strcmp(name, "\x01opts")) return opts_json(f);
     }
     dattr_t *a = *attr_slot((dnode_t *)n, name);
     return a ? strdup(a->value) : NULL;
@@ -606,7 +702,7 @@ void dom_set_attr(hdoc_t *d, dnode_t *n, const char *name, const char *v) {
     if (!strcasecmp(name, "href") && n->tag == T_A) { n->a = add_link(d, v); touch(d); return; }
     if (!strcasecmp(name, "src") && n->tag == T_IMG) { n->a = add_img(d, v, 0, 0); touch(d); return; }
     if (!strcasecmp(name, "alt") && n->tag == T_IMG) { free(n->text); n->text = strdup(v); touch(d); return; }
-    if ((n->tag == T_INPUT || n->tag == T_TEXTAREA || n->tag == T_BUTTON) && n->a >= 0 && n->a < d->nfields) {
+    if (IS_FIELD_TAG(n->tag) && n->a >= 0 && n->a < d->nfields) {
         hfield_t *f = &d->fields[n->a];
         if (!strcasecmp(name, "name")) { free(f->name); f->name = strdup(v); return; }
         if (!strcasecmp(name, "placeholder")) { free(f->placeholder); f->placeholder = strdup(v); d->dom->res_changed = 1; touch(d); return; }
@@ -627,6 +723,13 @@ void dom_set_attr(hdoc_t *d, dnode_t *n, const char *name, const char *v) {
         }
         if (!strcasecmp(name, "checked") && HF_IS_CHECK(f->type)) {
             dom_set_checked(d, n, 1);
+            return;
+        }
+        if (f->type == HF_SELECT && !strcmp(name, "\x01si")) {
+            int i = atoi(v);
+            html_select_set(f, i >= -1 && i < f->nopt ? i : -1);
+            d->dom->res_changed = 1;
+            touch(d);
             return;
         }
     }

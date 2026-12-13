@@ -317,7 +317,7 @@ static JSValue n_matches(JSContext *ctx, JSValueConst t, int argc, JSValueConst 
     return JS_NewBool(ctx, r);
 }
 static int is_field(const dnode_t *n) {
-    return n->type == DN_ELEM && n->a >= 0 && (n->tag == T_INPUT || n->tag == T_TEXTAREA || n->tag == T_BUTTON);
+    return n->type == DN_ELEM && n->a >= 0 && IS_FIELD_TAG(n->tag);
 }
 static JSValue n_value(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
     (void)t; NODE0();
@@ -332,8 +332,22 @@ static JSValue n_set_value(JSContext *ctx, JSValueConst t, int argc, JSValueCons
     char *v = arg_str(ctx, argc, argv, 1);
     if (!v) v = strdup("");
     hfield_t *f = &d->fields[n->a];
-    free(f->value);
-    f->value = strdup(v);
+    if (f->type == HF_SELECT) {
+        int k = -1;
+        for (int i = 0; i < f->nopt; i++)
+            if (!strcmp(f->opt_value[i], v)) { k = i; break; }
+        html_select_set(f, k);
+        free(v);
+        v = strdup(f->value);
+    } else if (f->type == HF_RANGE) {
+        char *nv = html_range_fmt(f, atof(v));
+        if (nv) { free(v); v = nv; }
+        free(f->value);
+        f->value = strdup(v);
+    } else {
+        free(f->value);
+        f->value = strdup(v);
+    }
     if (X(ctx)->host.field_set) X(ctx)->host.field_set(n->a, v);
     if (d->dom) d->dom->dirty = 1; /* tugma matni o'zgargan bo'lishi mumkin */
     free(v);
@@ -1269,6 +1283,10 @@ static const char prelude[] =
 "def(P,'disabled',function(){return D.getAttr(this,'disabled')!=null},function(v){v?D.setAttr(this,'disabled',''):D.rmAttr(this,'disabled')});\n"
 "def(P,'checked',function(){return D.getAttr(this,'checked')!=null},function(v){v?D.setAttr(this,'checked',''):D.rmAttr(this,'checked')});\n"
 "def(P,'value',function(){return D.value(this)},function(v){D.setValue(this,v==null?'':String(v))});\n"
+"def(P,'selectedIndex',function(){const v=D.getAttr(this,'\\x01si');return v==null?-1:+v},function(v){D.setAttr(this,'\\x01si',String(v|0))});\n"
+"def(P,'options',function(){const j=D.getAttr(this,'\\x01opts');if(j==null)return undefined;const si=this.selectedIndex;\n"
+"  const a=JSON.parse(j).map((o,i)=>({text:o[0],label:o[0],value:o[1],index:i,selected:i===si}));a.item=i=>a[i]??null;return a});\n"
+"def(P,'valueAsNumber',function(){const v=parseFloat(D.value(this));return isNaN(v)?NaN:v},function(v){D.setValue(this,String(v))});\n"
 "def(P,'defaultValue',function(){return D.getAttr(this,'value')||''},function(v){D.setAttr(this,'value',String(v))});\n"
 "class TokenList{constructor(n){this._n=n}\n"
 " _get(){return (D.getAttr(this._n,'class')||'').split(/\\s+/).filter(Boolean)}\n"

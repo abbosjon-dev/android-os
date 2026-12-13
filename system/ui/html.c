@@ -2,6 +2,7 @@
 #include "html.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,7 @@ const char *const tag_names[T_COUNT] = {
     "th", "caption", "img", "input", "textarea", "button", "form", "small", "sup", "sub", "center", "section",
     "article", "header", "footer", "nav", "main", "aside", "figure", "figcaption", "address", "details",
     "summary", "fieldset", "legend", "body", "html", "tbody", "thead", "tfoot", "mark", "label", "span",
+    "select",
 };
 
 static int is_block(int t) {
@@ -277,6 +279,67 @@ static int blank_text(const char *t, int n) {
 
 static int cur_form = -1;
 
+char *html_range_fmt(hfield_t *f, double v) {
+    if (v < f->rmin) v = f->rmin;
+    if (v > f->rmax) v = f->rmax;
+    if (f->rstep > 0) {
+        double k = floor((v - f->rmin) / f->rstep + 0.5);
+        v = f->rmin + k * f->rstep;
+        if (v > f->rmax) v -= f->rstep;
+    }
+    char b[48];
+    snprintf(b, sizeof(b), "%.10g", v);
+    return strdup(b);
+}
+
+void html_select_set(hfield_t *f, int i) {
+    if (i < -1 || i >= f->nopt) return;
+    f->sel = i;
+    free(f->value);
+    f->value = strdup(i >= 0 ? f->opt_value[i] : "");
+}
+
+/* <option> lar: matn (bo'shliqlar siqiladi), value (bo'lmasa — matn), selected; disabled — o'tkaziladi. */
+static void parse_options(hdoc_t *d, hfield_t *f, const char *p, const char *end) {
+    (void)d;
+    int want = -1;
+    while (p < end && f->nopt < 500) {
+        const char *o = find_ci(p, end, "<option");
+        if (!o) break;
+        const char *ge = memchr(o, '>', (size_t)(end - o));
+        if (!ge) break;
+        attr_t at[12];
+        int na = parse_attrs(o + 7, ge, at, 12);
+        const char *ts = ge + 1;
+        const char *te = find_ci(ts, end, "<");
+        if (!te) te = end;
+        p = te;
+        if (attr_find(at, na, "disabled")) continue;
+        int n = (int)(te - ts);
+        char *lab = malloc((size_t)n + 1);
+        memcpy(lab, ts, (size_t)n);
+        n = decode_entities(lab, n);
+        lab[n] = 0;
+        /* bo'shliqlarni siqish */
+        int w = 0, sp = 1;
+        for (int i = 0; i < n; i++) {
+            if (isspace((unsigned char)lab[i])) { if (!sp) lab[w++] = ' '; sp = 1; }
+            else { lab[w++] = lab[i]; sp = 0; }
+        }
+        while (w > 0 && lab[w - 1] == ' ') w--;
+        lab[w] = 0;
+        const attr_t *v = attr_find(at, na, "value");
+        char *val = v ? attr_dup(v) : strdup(lab);
+        f->opt_label = realloc(f->opt_label, sizeof(char *) * (size_t)(f->nopt + 1));
+        f->opt_value = realloc(f->opt_value, sizeof(char *) * (size_t)(f->nopt + 1));
+        f->opt_label[f->nopt] = lab;
+        f->opt_value[f->nopt] = val ? val : strdup("");
+        if (attr_find(at, na, "selected")) want = f->nopt;
+        f->nopt++;
+    }
+    html_select_set(f, want >= 0 ? want : f->nopt ? 0 : -1);
+}
+
 static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na) {
     if (closing) {
         if (tag == T_FORM) cur_form = -1;
@@ -322,14 +385,21 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
         a = cur_form;
         break;
     }
+    case T_LABEL: {
+        const attr_t *fo = attr_find(at, na, "for");
+        if (fo && fo->vl) c = pool_add(d, fo->val, fo->vl) + 1; /* 0 — "for" yo'q */
+        break;
+    }
     case T_INPUT:
     case T_TEXTAREA:
+    case T_SELECT:
     case T_BUTTON: {
         const attr_t *ty = attr_find(at, na, "type");
         char t[16] = "text";
         if (ty) snprintf(t, sizeof(t), "%.*s", ty->vl < 15 ? ty->vl : 15, ty->val);
         int type = HF_TEXT;
         if (tag == T_TEXTAREA) type = HF_TEXTAREA;
+        else if (tag == T_SELECT) type = HF_SELECT;
         else if (tag == T_BUTTON) type = !strcasecmp(t, "button") || !strcasecmp(t, "reset") ? HF_BUTTON : HF_SUBMIT;
         else if (!strcasecmp(t, "hidden")) type = HF_HIDDEN;
         else if (!strcasecmp(t, "password")) type = HF_PASSWORD;
@@ -337,11 +407,13 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
         else if (!strcasecmp(t, "button") || !strcasecmp(t, "reset")) type = HF_BUTTON;
         else if (!strcasecmp(t, "checkbox")) type = HF_CHECKBOX;
         else if (!strcasecmp(t, "radio")) type = HF_RADIO;
+        else if (!strcasecmp(t, "range")) type = HF_RANGE;
         else if (strcasecmp(t, "text") && strcasecmp(t, "search") && strcasecmp(t, "email") && strcasecmp(t, "url") &&
                  strcasecmp(t, "number") && strcasecmp(t, "tel"))
             return; /* file, range, color ... qo'llanmaydi */
         GROW(d->fields, d->nfields, d->cfields);
         hfield_t *f = &d->fields[d->nfields];
+        memset(f, 0, sizeof(*f));
         f->form = cur_form;
         f->type = type;
         f->name = attr_dup(attr_find(at, na, "name"));
@@ -349,6 +421,21 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
         f->placeholder = attr_dup(attr_find(at, na, "placeholder"));
         f->tname = tag == T_INPUT ? attr_dup(ty) : NULL;
         f->checked = HF_IS_CHECK(type) && attr_find(at, na, "checked") != NULL;
+        f->sel = -1;
+        if (type == HF_RANGE) {
+            const attr_t *mn = attr_find(at, na, "min"), *mx = attr_find(at, na, "max"), *sp = attr_find(at, na, "step");
+            char nb[40];
+            f->rmin = 0; f->rmax = 100; f->rstep = 1;
+            if (mn && mn->vl) { snprintf(nb, sizeof(nb), "%.*s", mn->vl < 39 ? mn->vl : 39, mn->val); f->rmin = atof(nb); }
+            if (mx && mx->vl) { snprintf(nb, sizeof(nb), "%.*s", mx->vl < 39 ? mx->vl : 39, mx->val); f->rmax = atof(nb); }
+            if (sp && sp->vl) { snprintf(nb, sizeof(nb), "%.*s", sp->vl < 39 ? sp->vl : 39, sp->val); f->rstep = atof(nb); }
+            if (!(f->rmax > f->rmin)) f->rmax = f->rmin + 100;
+            if (!(f->rstep > 0) || f->rstep > f->rmax - f->rmin) f->rstep = sp && sp->vl && !strncasecmp(sp->val, "any", 3) ? 0 : 1;
+            double v = f->value && f->value[0] ? atof(f->value) : (f->rmin + f->rmax) / 2;
+            free(f->value);
+            f->value = html_range_fmt(f, v);
+        }
+        if (!f->value && type == HF_SELECT) f->value = strdup("");
         if (!f->value) f->value = strdup(type == HF_SUBMIT && tag == T_INPUT ? "Yuborish" : HF_IS_CHECK(type) ? "on" : "");
         a = d->nfields++;
         if (type == HF_HIDDEN) return;
@@ -477,7 +564,7 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
             continue;
         }
         /* Ichidagi matni ko'rsatilmaydigan teglar (<noscript> — JavaScript yoqilgan bo'lsa) */
-        static const char *const skip[] = { "script", "style", "template", "svg", "math", "iframe", "select",
+        static const char *const skip[] = { "script", "style", "template", "svg", "math", "iframe",
                                             "object", "canvas", "audio", "noembed", "noscript" };
         int skipped = 0;
         if (!closing)
@@ -548,6 +635,15 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
             }
             if (tag == T_OTHER) continue;
         }
+        if (!closing && tag == T_SELECT) {
+            handle_tag(d, tag, 0, at, na);
+            const char *e = find_ci(p, end, "</select");
+            const char *se = e ? e : end;
+            if (d->nfields && d->ops[d->nops - 1].tag == T_SELECT) parse_options(d, &d->fields[d->nfields - 1], p, se);
+            if (e) { const char *ge = memchr(e, '>', (size_t)(end - e)); p = ge ? ge + 1 : end; }
+            else p = end;
+            continue;
+        }
         if (!closing && tag == T_TEXTAREA) {
             handle_tag(d, tag, 0, at, na);
             const char *e = find_ci(p, end, "</textarea");
@@ -598,6 +694,9 @@ void html_free(hdoc_t *d) {
         free(d->fields[i].value);
         free(d->fields[i].placeholder);
         free(d->fields[i].tname);
+        for (int k = 0; k < d->fields[i].nopt; k++) { free(d->fields[i].opt_label[k]); free(d->fields[i].opt_value[k]); }
+        free(d->fields[i].opt_label);
+        free(d->fields[i].opt_value);
     }
     free(d->links); free(d->imgs); free(d->forms); free(d->fields);
     free(d->pool); free(d->ops); free(d->box); free(d->tfs);
@@ -927,6 +1026,13 @@ static void place_field(lay_t *L, int fi) {
     if (HF_IS_CHECK(f->type)) { w = h = CSS(22); }
     else if (f->type == HF_TEXTAREA) { finish_line(L); w = avail; h = CSS(110); }
     else if (f->type == HF_SUBMIT || f->type == HF_BUTTON) w = text_width(FONT_MEDIUM, html_base_size(), f->value) + CSS(28);
+    else if (f->type == HF_SELECT) {
+        w = CSS(60);
+        for (int i = 0; i < f->nopt; i++) {
+            int tw = text_width(FONT_REGULAR, html_base_size(), f->opt_label[i]) + CSS(60);
+            if (tw > w) w = tw;
+        }
+    } else if (f->type == HF_RANGE) { w = avail < CSS(220) ? avail : CSS(220); h = CSS(28); }
     else w = avail < CSS(260) ? avail : CSS(260);
     if (w > avail) w = avail;
     if (L->x + w > L->width && L->x > L->lx) finish_line(L);
@@ -1203,7 +1309,7 @@ static void pop_to(lay_t *L, int tag);
 static void close_top(lay_t *L);
 
 /* ---------- Flexbox ---------- */
-static int is_void_tag(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT; }
+static int is_void_tag(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT; }
 
 
 /* ops[i, end) dagi mazmunning tabiiy (bir qatorli) va eng kichik (eng uzun so'z) kengligi. */
@@ -1239,7 +1345,7 @@ static void flex_measure(lay_t *L, int i, int end, int size0, const css_decl_t *
                 int w = im->attr_w > 0 ? CSS(im->attr_w) : im->nat_w > 0 ? CSS(im->nat_w) : 0;
                 cur += w;
                 if (w > minw) minw = w;
-            } else if (t == T_INPUT && o->a >= 0) {
+            } else if ((t == T_INPUT || t == T_SELECT) && o->a >= 0) {
                 hfield_t *f = &d->fields[o->a];
                 int w = f->type == HF_HIDDEN ? 0 : HF_IS_CHECK(f->type) ? CSS(22) :
                         (f->type == HF_SUBMIT || f->type == HF_BUTTON) ? text_width(FONT_MEDIUM, html_base_size(), f->value) + CSS(28)
@@ -1929,6 +2035,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
     }
     int in_flex = top(L)->flex && !top(L)->hidden;
     if (in_flex && (t == T_BR || t == T_HR)) return;
+    if (t == T_SELECT) t = T_INPUT; /* maketda — oddiy maydon */
     if (in_flex && (t == T_IMG || t == T_INPUT)) {
         if (leaf_hidden(L, o) || (t == T_INPUT && o->a < 0)) return;
         flex_anon_begin(L);
@@ -1973,6 +2080,28 @@ static void open_tag(lay_t *L, const hop_t *o) {
     case T_BUTTON:
         if (o->a >= 0) { s->button = 1; s->field = o->a; s->font = FONT_MEDIUM; }
         break;
+    case T_LABEL: {
+        /* <label>: matnini bosish maydonni bosish bilan teng (for="id" yoki ichidagi birinchi maydon) */
+        hdoc_t *d = L->d;
+        int k0 = (int)(o - d->ops), fi = -1;
+        if (o->c > 0) {
+            const char *want = d->pool + o->c - 1;
+            for (int k = 0; k < d->nops && fi < 0; k++) {
+                const hop_t *q = &d->ops[k];
+                if (q->kind == OP_OPEN && IS_FIELD_TAG(q->tag) && q->a >= 0 && q->id >= 0 && !strcmp(d->pool + q->id, want))
+                    fi = q->a;
+            }
+        } else {
+            int depth = 0;
+            for (int k = k0 + 1; k < d->nops && k < k0 + 400 && fi < 0; k++) {
+                const hop_t *q = &d->ops[k];
+                if (q->tag == T_LABEL) { if (q->kind == OP_OPEN) depth++; else if (q->kind == OP_CLOSE && depth-- == 0) break; }
+                if (q->kind == OP_OPEN && IS_FIELD_TAG(q->tag) && q->a >= 0) fi = q->a;
+            }
+        }
+        if (fi >= 0 && fi < d->nfields && d->fields[fi].type != HF_HIDDEN) s->field = fi;
+        break;
+    }
     }
     /* Muallif uslublari (CSS) — standart uslublar ustidan */
     const css_decl_t *cs = style_of(L, o, 0);

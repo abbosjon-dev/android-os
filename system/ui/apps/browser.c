@@ -148,7 +148,12 @@ static void url_encode(const char *s, char *out, int len) {
     out[o] = 0;
 }
 
+/* <select> tanlash oynasi va range surish */
+static int pick_field = -1, rng_field = -1;
+static scroll_t pick_sc;
+
 static void free_fields(void) {
+    pick_field = rng_field = -1;
     for (int i = 0; i < nflds; i++) { te_free(&flds[i].te); free(flds[i].buf); }
     free(flds);
     flds = NULL;
@@ -495,7 +500,13 @@ static void js_navigate(const char *url) {
     js_nav_on = 1; /* JavaScript tugagach bajariladi (js_after) */
 }
 static void js_alert(const char *msg) { notify_post(doc && doc->title[0] ? doc->title : "Sahifa", msg); }
-static const char *js_field_get(int f) { return f >= 0 && f < nflds ? flds[f].buf : NULL; }
+static const char *js_field_get(int f) {
+    if (doc && f >= 0 && f < doc->nfields) {
+        int t = doc->fields[f].type;
+        if (t == HF_SELECT || t == HF_RANGE || HF_IS_CHECK(t)) return doc->fields[f].value;
+    }
+    return f >= 0 && f < nflds ? flds[f].buf : NULL;
+}
 static void js_field_set(int f, const char *v) {
     if (f >= 0 && f < nflds) te_set(&flds[f].te, v);
 }
@@ -910,7 +921,9 @@ static void submit_form(int form, int submitter) {
         if (f->form != form || !f->name || !f->name[0]) continue;
         if ((f->type == HF_SUBMIT || f->type == HF_BUTTON) && i != submitter) continue;
         if (HF_IS_CHECK(f->type) && !f->checked) continue;
-        const char *v = f->type == HF_SUBMIT || f->type == HF_BUTTON || f->type == HF_HIDDEN || HF_IS_CHECK(f->type)
+        if (f->type == HF_SELECT && f->sel < 0) continue;
+        const char *v = f->type == HF_SUBMIT || f->type == HF_BUTTON || f->type == HF_HIDDEN || HF_IS_CHECK(f->type) ||
+                                    f->type == HF_SELECT || f->type == HF_RANGE
                             ? f->value : flds[i].buf;
         char en[1600], ev[2400];
         url_encode(f->name, en, sizeof(en));
@@ -1184,6 +1197,33 @@ static void draw_page(surface_t *s, rect_t pr) {
         case HB_FIELD: {
             rect_t fr = rect_make(x, y, b->w, b->h);
             hfield_t *f = &doc->fields[b->field];
+            if (f->type == HF_SELECT) {
+                gfx_fill_rrect(s, fr, DP(14), pick_field == b->field ? theme.accent : theme.divider);
+                gfx_fill_rrect(s, rect_inset(fr, DP(2)), DP(12), ui_pressed(fr) ? theme.surface2 : bg);
+                const char *lab = f->sel >= 0 && f->sel < f->nopt ? f->opt_label[f->sel] : "";
+                rect_t save = s->clip;
+                gfx_set_clip(s, rect_intersect(save, rect_make(fr.x, fr.y, fr.w - DP(44), fr.h)));
+                text_draw_in(s, FONT_REGULAR, html_base_size(), rect_make(fr.x + DP(16), fr.y, fr.w - DP(60), fr.h), ALIGN_LEFT,
+                             theme.text, lab);
+                s->clip = save;
+                float cx = fr.x + fr.w - DP(26), cy = fr.y + fr.h * 0.5f, k = fr.h * 0.12f;
+                gfx_line(s, cx - k, cy - k * 0.5f, cx, cy + k * 0.5f, DP(3), theme.text2);
+                gfx_line(s, cx, cy + k * 0.5f, cx + k, cy - k * 0.5f, DP(3), theme.text2);
+                break;
+            }
+            if (f->type == HF_RANGE) {
+                double v = atof(f->value), t = (v - f->rmin) / (f->rmax - f->rmin);
+                if (!(t >= 0)) t = 0;
+                if (t > 1) t = 1;
+                int r = fr.h / 2, th = fr.h / 5 > 2 ? fr.h / 5 : 2;
+                int x0 = fr.x + r, x1 = fr.x + fr.w - r, tx = x0 + (int)((x1 - x0) * t);
+                int ty = fr.y + (fr.h - th) / 2;
+                gfx_fill_rrect(s, rect_make(x0, ty, x1 - x0, th), th / 2, theme.divider);
+                gfx_fill_rrect(s, rect_make(x0, ty, tx - x0, th), th / 2, theme.accent);
+                gfx_fill_circle(s, tx, fr.y + fr.h / 2.0f, r * 0.95f, rng_field == b->field ? color_mix(theme.accent, RGB(0, 0, 0), 30) : theme.accent);
+                gfx_fill_circle(s, tx, fr.y + fr.h / 2.0f, r * 0.45f, RGB(255, 255, 255));
+                break;
+            }
             if (HF_IS_CHECK(f->type)) {
                 int on = f->checked, rad = f->type == HF_RADIO;
                 int rr = rad ? fr.w / 2 : fr.w / 5;
@@ -1344,6 +1384,104 @@ static void draw_menu(surface_t *s, rect_t c) {
     }
 }
 
+static hbox_t *box_at(rect_t pr, int x, int y);
+static rect_t field_rect(rect_t pr, int fi);
+static void js_field_event(int f, const char *type);
+
+/* ---------- <select> tanlash oynasi ---------- */
+#define PICK_ROW DP(96)
+static rect_t pick_rect(rect_t c, int n) {
+    int h = DP(130) + n * PICK_ROW, maxh = c.h * 7 / 10;
+    if (h > maxh) h = maxh;
+    return rect_make(c.x, c.y + c.h - h, c.w, h);
+}
+static rect_t pick_list(rect_t c, int n) { rect_t r = pick_rect(c, n); return rect_make(r.x, r.y + DP(100), r.w, r.h - DP(110)); }
+
+static void draw_picker(surface_t *s, rect_t c) {
+    if (pick_field < 0 || !doc || pick_field >= doc->nfields) return;
+    hfield_t *f = &doc->fields[pick_field];
+    gfx_fill_rect(s, c, RGBA(0, 0, 0, 110));
+    rect_t r = pick_rect(c, f->nopt);
+    gfx_fill_rrect(s, rect_make(r.x, r.y, r.w, r.h + DP(40)), DP(36), theme.bg);
+    gfx_fill_rrect(s, rect_make(r.x + r.w / 2 - DP(36), r.y + DP(14), DP(72), DP(8)), DP(4), theme.divider);
+    text_draw(s, FONT_SEMIBOLD, DP(30), r.x + DP(32), r.y + DP(40), theme.text, f->name && f->name[0] ? f->name : "Tanlang");
+    rect_t l = pick_list(c, f->nopt);
+    rect_t save = s->clip;
+    gfx_set_clip(s, rect_intersect(save, l));
+    for (int i = 0; i < f->nopt; i++) {
+        rect_t row = rect_make(l.x + DP(16), l.y + i * PICK_ROW - (int)pick_sc.offset, l.w - DP(32), PICK_ROW - DP(6));
+        if (row.y + row.h < l.y || row.y > l.y + l.h) continue;
+        int on = i == f->sel;
+        if (on) gfx_fill_rrect(s, row, DP(20), color_mix(theme.accent, theme.bg, 200));
+        else if (ui_pressed(row) && !pick_sc.moved) gfx_fill_rrect(s, row, DP(20), theme.surface2);
+        text_draw_in(s, on ? FONT_MEDIUM : FONT_REGULAR, DP(29), rect_make(row.x + DP(24), row.y, row.w - DP(90), row.h),
+                     ALIGN_LEFT, on ? theme.accent : theme.text, f->opt_label[i]);
+        if (on) {
+            float cx = row.x + row.w - DP(44), cy = row.y + row.h * 0.5f;
+            gfx_line(s, cx - DP(12), cy, cx - DP(3), cy + DP(9), DP(4), theme.accent);
+            gfx_line(s, cx - DP(3), cy + DP(9), cx + DP(14), cy - DP(10), DP(4), theme.accent);
+        }
+    }
+    s->clip = save;
+}
+
+static void select_choose(int fi, int i) {
+    if (!doc || fi < 0 || fi >= doc->nfields) return;
+    hfield_t *f = &doc->fields[fi];
+    if (i == f->sel) return;
+    html_select_set(f, i);
+    if (fi < nflds) te_set(&flds[fi].te, f->value);
+    if (doc->dom) doc->dom->dirty = 1;
+    int gen = doc_gen;
+    js_field_event(fi, "input");
+    if (gen != doc_gen || !doc) return;
+    js_field_event(fi, "change");
+}
+
+static void picker_event(const event_t *ev, rect_t c) {
+    if (!doc || pick_field >= doc->nfields) { pick_field = -1; return; }
+    hfield_t *f = &doc->fields[pick_field];
+    rect_t l = pick_list(c, f->nopt);
+    scroll_event(&pick_sc, ev, l);
+    if (ev->type != EV_POINTER_UP || pick_sc.moved) return;
+    if (!rect_contains(pick_rect(c, f->nopt), ev->x, ev->y)) { pick_field = -1; return; }
+    if (!rect_contains(l, ev->x, ev->y)) return;
+    int i = (ev->y - l.y + (int)pick_sc.offset) / PICK_ROW;
+    if (i < 0 || i >= f->nopt) return;
+    int fi = pick_field;
+    pick_field = -1;
+    select_choose(fi, i);
+}
+
+static void open_picker(int fi, rect_t c) {
+    if (!doc || fi < 0 || fi >= doc->nfields || doc->fields[fi].nopt <= 0) return;
+    pick_field = fi;
+    memset(&pick_sc, 0, sizeof(pick_sc));
+    hfield_t *f = &doc->fields[fi];
+    rect_t l = pick_list(c, f->nopt);
+    /* tanlangan variant ko'rinsin */
+    if (f->sel >= 0 && (f->sel + 1) * PICK_ROW > l.h) pick_sc.offset = (float)((f->sel + 1) * PICK_ROW - l.h);
+}
+
+/* range: x bo'yicha qiymat */
+static void range_set_x(rect_t pr, int fi, int x) {
+    if (!doc || fi < 0 || fi >= doc->nfields) return;
+    hfield_t *f = &doc->fields[fi];
+    rect_t fr = field_rect(pr, fi);
+    int r = fr.h / 2;
+    double t = fr.w - 2 * r > 0 ? (double)(x - fr.x - r) / (fr.w - 2 * r) : 0;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    char *nv = html_range_fmt(f, f->rmin + t * (f->rmax - f->rmin));
+    if (!nv) return;
+    if (strcmp(nv, f->value)) {
+        free(f->value);
+        f->value = nv;
+        if (fi < nflds) te_set(&flds[fi].te, f->value);
+        js_field_event(fi, "input");
+    } else free(nv);
+}
+
 static void draw(surface_t *s, rect_t c) {
     gfx_fill_rect(s, c, theme.bg);
     rect_t pr = page_rect(c);
@@ -1416,6 +1554,7 @@ static void draw(surface_t *s, rect_t c) {
         gfx_fill_rect(s, rect_make(x, bar.y + bar.h - DP(4), w, DP(4)), theme.accent);
     }
     draw_menu(s, c);
+    draw_picker(s, c);
 }
 
 /* ---------- Hodisalar ---------- */
@@ -1566,6 +1705,7 @@ static void event(const event_t *ev, rect_t c) {
         }
         return;
     }
+    if (pick_field >= 0) { picker_event(ev, c); return; }
     if (ui_tapped(ev, tabs_btn(c))) { set_focus(-1); tab_view = !tab_view; return; }
     if (tab_view) {
         if (ev->type != EV_POINTER_UP) return;
@@ -1621,6 +1761,27 @@ static void event(const event_t *ev, rect_t c) {
             notify_post("Brauzer", "Cookie va sayt xotirasi oʻchirildi");
         }
         return;
+    }
+    /* range: barmoq bilan surish (sahifa aylanmaydi) */
+    if (rng_field >= 0) {
+        if (ev->type == EV_POINTER_MOVE) { range_set_x(pr, rng_field, ev->x); return; }
+        if (ev->type == EV_POINTER_UP) {
+            int fi = rng_field;
+            range_set_x(pr, fi, ev->x);
+            rng_field = -1;
+            if (doc && fi < doc->nfields) js_field_event(fi, "change");
+            sc.moved = 0;
+            return;
+        }
+    }
+    if (ev->type == EV_POINTER_DOWN && doc) {
+        hbox_t *rb = box_at(pr, ev->x, ev->y);
+        if (rb && rb->kind == HB_FIELD && rb->field >= 0 && rb->field < doc->nfields && doc->fields[rb->field].type == HF_RANGE) {
+            set_focus(-1);
+            rng_field = rb->field;
+            range_set_x(pr, rng_field, ev->x);
+            return;
+        }
     }
     /* ichki aylantiriladigan blok (overflow: auto) barmoqni birinchi bo'lib oladi */
     if (ev->type == EV_POINTER_DOWN) {
@@ -1723,7 +1884,8 @@ static void event(const event_t *ev, rect_t c) {
         if (b->kind == HB_FIELD || (b->field >= 0 && b->kind == HB_TEXT)) {
             hfield_t *f = &doc->fields[b->field];
             if (f->type == HF_SUBMIT) { set_focus(-1); submit_form(f->form, b->field); }
-            else if (f->type == HF_BUTTON || HF_IS_CHECK(f->type)) { set_focus(-1); }
+            else if (f->type == HF_BUTTON || HF_IS_CHECK(f->type) || f->type == HF_RANGE) { set_focus(-1); }
+            else if (f->type == HF_SELECT) { set_focus(-1); open_picker(b->field, c); }
             else {
                 set_focus(b->field);
                 rect_t fr = field_rect(pr, b->field);
@@ -1743,6 +1905,7 @@ static void event(const event_t *ev, rect_t c) {
 
 static int tick(void) {
     int r = 0;
+    if (pick_field >= 0 && doc && pick_field < doc->nfields) r |= scroll_tick(&pick_sc, doc->fields[pick_field].nopt * PICK_ROW + DP(20));
     pthread_mutex_lock(&mu);
     int done = pg.done, busy = pg.busy, dirty = img_dirty;
     pthread_mutex_unlock(&mu);

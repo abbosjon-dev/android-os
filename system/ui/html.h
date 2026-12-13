@@ -57,7 +57,7 @@ typedef struct {
     int nat_w, nat_h;      /* haqiqiy o'lcham (yuklangandan keyin), 0 — noma'lum */
 } himg_t;
 
-enum { HF_TEXT, HF_PASSWORD, HF_HIDDEN, HF_SUBMIT, HF_TEXTAREA, HF_BUTTON, HF_CHECKBOX, HF_RADIO };
+enum { HF_TEXT, HF_PASSWORD, HF_HIDDEN, HF_SUBMIT, HF_TEXTAREA, HF_BUTTON, HF_CHECKBOX, HF_RADIO, HF_SELECT, HF_RANGE };
 #define HF_IS_CHECK(t) ((t) == HF_CHECKBOX || (t) == HF_RADIO)
 
 typedef struct {
@@ -67,7 +67,17 @@ typedef struct {
     char *placeholder;
     char *tname;           /* type atributi (asl yozuvi), NULL — berilmagan */
     int checked;           /* checkbox/radio: joriy holat */
+    /* <select>: variantlar (matn va qiymat), tanlangan indeks (-1 — yo'q) */
+    char **opt_label, **opt_value;
+    int nopt, sel;
+    /* range: oraliq va qadam */
+    double rmin, rmax, rstep;
 } hfield_t;
+
+/* range qiymatini oraliq va qadamga moslab satrga aylantiradi (malloc). */
+char *html_range_fmt(hfield_t *f, double v);
+/* <select>: i-variantni tanlash (value yangilanadi). */
+void html_select_set(hfield_t *f, int i);
 
 typedef struct {
     char *action;
