@@ -162,6 +162,20 @@ oldindan yuklanadi. Chizish o'zimizning namunalovchi bilan: faqat ko'rinadigan q
 (harakat paytida eng yaqin piksel, to'xtaganda bilinear), shuning uchun 8× kattalashtirish ham
 qo'shimcha xotira talab qilmaydi.
 
+**Kalendar** (`apps/calendar.c`) tadbirlarni `/data/app/calendar/events.txt` ga qatorma-qator
+yozadi (`id y m d h min butun_kun eslatma takror rang oxirgi_eslatma nom`; vaqtinchalik fayl +
+`rename`). Sana hisoblari kalendar kunlari soni orqali (`days_from_civil`), shuning uchun yil va
+oy chegaralari, kabisa yillar to'g'ri. Takrorlanish (`occurs_on`): hafta — kunlar farqi 7 ga
+karrali, oy — kun raqami, yil — oy va kun. `app_t.bg` daqiqasiga bir marta kecha/bugun/ertaga/
+indinga bo'ladigan takrorlanishlarni tekshiradi; eslatma vaqti o'tgan (1 soatdan oshmagan) va
+`fired` shu takrorlanishdan oldin bo'lsa — bildirishnoma, `fired` saqlanadi (qayta yuklashdan
+keyin ham takrorlanmaydi).
+
+**Bosh ekran sahifalari** (`main.c`): 0-sahifada soat va tizim kartasi ostidagi qatorlar,
+keyingilarida yuqoridan to'liq to'r. `icon_rect()` ilova tartib raqamidan sahifa va katakni
+hisoblaydi; `home_dx` — barmoq bilan surish siljishi, qo'yib yuborilganda sahifa almashadi va
+siljish silliq nolga qaytadi.
+
 ### Ruxsat so'rash
 
 `Internet` ruxsatini so'raydigan ilova birinchi marta ochilganda shell dialog ko'rsatadi
@@ -234,7 +248,15 @@ qoidalari DOM bilan bir xil); DOM'da (`querySelector`, `matches`) — tugunlarda
 `hop_t.xa` ga yoziladi va `dom_build` ularni `attrs` ga o'tkazadi (`getAttribute` asl qiymatni
 qaytaradi, `a.href` esa to'liq manzilni). `:focus` va `:checked` o'zgarganda, agar jadval holatdan
 foydalansa, uslub keshi tozalanadi (`html_restyle`). `:hover`, `:visited`, `:active` hech qachon mos
-kelmaydi (sensorli ekran, tarix maxfiyligi); `::before` kabi psevdo-elementlar qo'llanmaydi.
+kelmaydi (sensorli ekran, tarix maxfiyligi).
+
+**`::before`/`::after`**. Selektor oxiridagi psevdo-element qoidaning `pe` maydoniga yoziladi
+(jadval `CSS_NEED_PE` bayrog'ini oladi; `querySelector` bunday selektorni rad etadi). Joylashtirish
+element ochilganda (bo'sh bo'lmagan teg, `display` none emas) `css_compute_pe(…, 1)` ni, yopilishdan
+oldin `css_compute_pe(…, 2)` ni chaqiradi: `content` bo'lsa, soxta `span` ochilib (`force_cs` —
+hisoblangan uslub, `force_op` — egasining ops indeksi, bosish va JS egaga boradi) matn
+joylashtiriladi. `attr(x)` qiymati `\x01x\x01` ko'rinishida saqlanib, joylashtirishda atributdan
+olinadi.
 
 Varaqlar (`browser.c`): har varaqda o'z hujjati, tarixi va manzili; faqat faol varaq xotirada
 joylashtirilgan holda turadi, boshqalari "muzlatiladi" va qaytilganda tiklanadi.
@@ -323,8 +345,17 @@ ochilganda ko'rinmas `HB_TF` langari qo'shiladi; elementning o'z foni va ichidag
 indeksini (`tf`) oladi. Blok yopilganda langar to'rtburchagi aniqlanadi (`%` va
 `transform-origin` uchun). Brauzer har quti uchun kesuvchi va transform langarlari zanjiridan
 affin akslantirish `x' = ax·x + bx` (`box_xf`) yig'adi; chizishda quti o'lchami, shrift, radius
-masshtablanadi, bosish/maydonlar/JS metrikalari uchun teskari akslantirish (`xf_inv`). Burish
-(`rotate`, `skew`) hozircha e'tiborsiz qoldiriladi. Juda katta qiymatlar chegaralanadi.
+masshtablanadi, bosish/maydonlar/JS metrikalari uchun teskari akslantirish (`xf_inv`). Juda katta
+qiymatlar chegaralanadi.
+
+Burish (`rotate`, `skew`, burilishli `matrix()`) o'qlarga parallel `xf_t` ga sig'maydi. Shuning uchun
+eng tashqi burilgan langar R (`rot_root`) ning butun qism daraxti alohida chiziladi (`draw_rotated`):
+qutilar R ichidagi akslantirish bilan (`box_xf_stop`) ikki sirtga — qora va oq fonga — chiziladi;
+ikkisining farqidan har pikselning shaffofligi tiklanadi (`α = 255 − (oq − qora)`, rang esa qora
+fondagi qiymat — oldindan ko'paytirilgan). So'ng ekran piksellari teskari affin
+(`F = tashqi · T(o) · R(θ) · K(skx) · S · T(−o)`) bilan sirtga akslantirilib, bilinear namuna
+olinadi. R ichidagi ichki burilishlar burilmasdan chiziladi. Bosish uchun `box_inv` xuddi shu
+teskari akslantirishni qo'llaydi. `skewY(a)` taxminan `rotate(a)·skewX(−a)` sifatida beriladi.
 
 **Forma boshqaruvlari**. `hfield_t` matn maydonlari, tugmalar, `hidden`, checkbox va radio'ni
 saqlaydi (`checked`, asl `type`). Checkbox/radio bosilganda holat `click` hodisasidan oldin

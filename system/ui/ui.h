@@ -8,7 +8,7 @@
 #include "sandbox.h"
 
 #define OS_NAME     "Nur OS"
-#define OS_VERSION  "1.5"
+#define OS_VERSION  "1.6"
 
 /* ---- O'lcham: dizayn 720 piksel kenglik uchun chizilgan ---- */
 extern float ui_scale;
@@ -94,7 +94,7 @@ void ui_app_icon(surface_t *s, const app_t *a, rect_t r);
 void draw_logo(surface_t *s, float cx, float cy, float size);
 
 extern const app_t app_settings, app_clock, app_calculator, app_monitor, app_about, app_notes, app_weather, app_network,
-    app_store, app_browser, app_files, app_gallery;
+    app_store, app_browser, app_files, app_gallery, app_calendar;
 
 /* Tizimga buyruq. shell'da — init'ga signal; ilova jarayonida — shell'ga so'rov
  * (ui_system_hook orqali; shell ilovaning PERM_SYSTEM ruxsatini tekshiradi). */

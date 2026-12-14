@@ -48,8 +48,11 @@
 - [x] Brauzer: `grid-row`/`grid-template-areas`, `transform`, `Blob`/`FormData`/`TextEncoder`, checkbox/radio
 - [x] Brauzer: `<select>`, `<label>` bosish, `range`, CSS animatsiyalar (`@keyframes`, `transition`, `opacity`), fayllarni yuklab olish
 - [x] Brauzer: `<canvas>` 2D, sensorli hodisalar (`touch*`, `pointer*`), CSS psevdo-klasslar (`:nth-child`, `:not`, `:checked`, `:focus`…), atribut selektorlari, `+`/`~`
-- [ ] Brauzer: `transform: rotate()`, `::before`/`::after`, SVG
+- [x] Brauzer: `transform: rotate()`/`skew()`, `::before`/`::after`
+- [ ] Brauzer: SVG, `filter`, `box-shadow`
 - [x] Galereya ilovasi (to'r, surish, chimdib kattalashtirish)
+- [x] Kalendar ilovasi (oy ko'rinishi, takrorlanuvchi tadbirlar, fon eslatmalari)
+- [x] Bosh ekran sahifalari (12 tadan ko'p ilova)
 - [x] Fayllar ilovasi va umumiy xotira (`PERM_STORAGE`)
 - [x] Soat: budilnik va taymer (fon rejimida ishlaydi)
 - [x] Qulf ekrani: PIN kod, yoqish tugmasi, ekranni avtomatik o'chirish
