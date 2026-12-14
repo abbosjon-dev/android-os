@@ -48,7 +48,7 @@ enum {
     CP2_GRIDCOLS = 1 << 9, CP2_GRIDCOL = 1 << 10, CP2_MAXH = 1 << 11, CP2_TRANSFORM = 1 << 12,
     CP2_TORIGIN = 1 << 13, CP2_BOXSIZING = 1 << 14, CP2_GRIDROW = 1 << 15, CP2_AREAS = 1 << 16,
     CP2_GRIDAREA = 1 << 17, CP2_GRIDROWS = 1 << 18, CP2_AUTOROWS = 1 << 19, CP2_OPACITY = 1 << 20,
-    CP2_ANIM = 1 << 21, CP2_TRANS = 1 << 22,
+    CP2_ANIM = 1 << 21, CP2_TRANS = 1 << 22, CP2_CONTENT = 1 << 23,
 };
 /* Vaqt funksiyasi (animation/transition-timing-function) */
 enum { CSS_EASE_LINEAR, CSS_EASE_BEZIER, CSS_EASE_STEPS };
@@ -106,7 +106,7 @@ typedef struct {
     int8_t gc_start, gc_end;               /* grid-column chiziqlari (0 — auto, manfiy — oxiridan) */
     uint8_t gc_span;                       /* span N (0 — 1) */
     /* transform (set2): faqat siljitish va masshtab. p' = s*p + t; t — px va o'z o'lchamiga nisbatan foiz */
-    float tf[6];                           /* sx, sy, tx px, tx %, ty px, ty % (CSS px) */
+    float tf[8];                           /* sx, sy, tx px, tx %, ty px, ty % (CSS px), burilish, qiyshayish (radian) */
     float tor[4];                          /* transform-origin: x %, x px, y %, y px (standart 50% 50%) */
     uint8_t bsz;                           /* box-sizing: 1 — border-box */
     /* grid qatorlari (set2) */
@@ -132,13 +132,16 @@ typedef struct {
     uint8_t tr_prop[CSS_MAX_TRANS];        /* CSS_TP_* niqobi (0 — bizda chizilmaydigan xususiyat) */
     float tr_dur[CSS_MAX_TRANS], tr_delay[CSS_MAX_TRANS];
     css_ease_t tr_ease[CSS_MAX_TRANS];
+    /* content (set2, ::before/::after): UTF-8; attr(x) — "\x01x\x01" ko'rinishida. none — content_none */
+    char content[48];
+    uint8_t content_none;
 } css_decl_t;
 
 /* @keyframes bosqichi: off — 0..1; has: 1 — transform, 2 — opacity, 4 — o'z vaqt funksiyasi */
 typedef struct {
     float off;
     uint8_t has;
-    float tf[6];
+    float tf[8];
     float opacity;
     css_ease_t ease;
 } css_kf_t;
@@ -151,7 +154,7 @@ enum {
     CSS_ST_ROOT = 16, CSS_ST_LINK = 32, CSS_ST_FORM = 64, /* forma elementi (:enabled uchun) */
 };
 /* Selektorga kerak bo'ladigan qo'shimcha ma'lumotlar (css_need / css_sel_need) */
-enum { CSS_NEED_ATTR = 1, CSS_NEED_POS = 2, CSS_NEED_PREV = 4, CSS_NEED_STATE = 8 };
+enum { CSS_NEED_ATTR = 1, CSS_NEED_POS = 2, CSS_NEED_PREV = 4, CSS_NEED_STATE = 8, CSS_NEED_PE = 16 /* ::before/::after */ };
 
 /* Element (selektor tekshiruvi uchun): klass — bo'sh joy bilan ajratilgan ro'yxat. */
 typedef struct css_elem {
@@ -174,6 +177,8 @@ int css_rule_count(const css_sheet_t *s);
 void css_parse_decls(const char *text, int len, css_decl_t *out);
 /* chain[0..n-1] — ildizdan elementgacha (oxirgisi — elementning o'zi). inline — style="" (NULL bo'lishi mumkin). */
 void css_compute(const css_sheet_t *s, const css_elem_t *chain, int n, const css_decl_t *inline_, css_decl_t *out);
+/* Psevdo-element uslubi: pe — 1 (::before) yoki 2 (::after). */
+void css_compute_pe(const css_sheet_t *s, const css_elem_t *chain, int n, int pe, css_decl_t *out);
 /* Selektor ro'yxati (JavaScript uchun). NULL — qo'llanmaydigan selektor. */
 typedef struct css_sel css_sel_t;
 css_sel_t *css_sel_compile(const char *sel);

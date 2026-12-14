@@ -574,7 +574,7 @@ static void anchor_scroll(const hbox_t *a, int *sx, int *sy) {
  * Holat element bo'yicha saqlanadi (DOM tuguni yoki ops indeksi), shuning uchun qayta
  * joylashtirishda animatsiya boshidan boshlanmaydi, uslub o'zgarsa transition ishga tushadi. */
 typedef struct {
-    float v[7]; /* sx, sy, tx, txp, ty, typ, opacity */
+    float v[9]; /* sx, sy, tx, txp, ty, typ, rot, skx | opacity */
 } tfv_t;
 
 typedef struct {
@@ -610,10 +610,14 @@ static void an_queue(dnode_t *n, int type) {
 
 static void anim_reset(void) { nanst = 0; neff = 0; an_doc = NULL; nanq = 0; }
 
-static tfv_t tfv_of(const htf_t *t) { return (tfv_t){ { t->sx, t->sy, t->tx, t->txp, t->ty, t->typ, t->opacity } }; }
+#define TV_OP 8 /* tfv_t: shaffoflik indeksi; 0..7 — transform */
+static tfv_t tfv_of(const htf_t *t) { return (tfv_t){ { t->sx, t->sy, t->tx, t->txp, t->ty, t->typ, t->rot, t->skx, t->opacity } }; }
 static void tfv_put(htf_t *t, const tfv_t *v, int mask) {
-    if (mask & 1) { t->sx = v->v[0]; t->sy = v->v[1]; t->tx = v->v[2]; t->txp = v->v[3]; t->ty = v->v[4]; t->typ = v->v[5]; }
-    if (mask & 2) t->opacity = v->v[6];
+    if (mask & 1) {
+        t->sx = v->v[0]; t->sy = v->v[1]; t->tx = v->v[2]; t->txp = v->v[3]; t->ty = v->v[4]; t->typ = v->v[5];
+        t->rot = v->v[6]; t->skx = v->v[7];
+    }
+    if (mask & 2) t->opacity = v->v[TV_OP];
 }
 
 static anst_t *anst_get(uintptr_t key) {
@@ -647,12 +651,12 @@ static int kf_sample(const htf_t *t, const tfv_t *base, float p, tfv_t *out) {
         tfv_t a = *base, b = *base;
         float ao = 0, bo = 1;
         css_ease_t ez = t->a_ease;
-        if (L) { ao = L->off; a = (tfv_t){ { L->sx, L->sy, L->tx, L->txp, L->ty, L->typ, L->opacity } }; if (L->has & 4) ez = L->ease; }
-        if (R) { bo = R->off; b = (tfv_t){ { R->sx, R->sy, R->tx, R->txp, R->ty, R->typ, R->opacity } }; }
+        if (L) { ao = L->off; a = (tfv_t){ { L->sx, L->sy, L->tx, L->txp, L->ty, L->typ, L->rot, L->skx, L->opacity } }; if (L->has & 4) ez = L->ease; }
+        if (R) { bo = R->off; b = (tfv_t){ { R->sx, R->sy, R->tx, R->txp, R->ty, R->typ, R->rot, R->skx, R->opacity } }; }
         else if (L) { bo = 1; if (L->off >= 1) b = a; }
         float u = bo > ao ? (p - ao) / (bo - ao) : 1;
         u = css_ease_eval(&ez, u);
-        int i0 = prop == 1 ? 0 : 6, i1 = prop == 1 ? 6 : 7;
+        int i0 = prop == 1 ? 0 : TV_OP, i1 = prop == 1 ? TV_OP : TV_OP + 1;
         for (int i = i0; i < i1; i++) out->v[i] = a.v[i] + (b.v[i] - a.v[i]) * u;
         got |= prop;
     }
@@ -716,7 +720,7 @@ static int anim_update(void) {
             st->to = st->disp = cur;
         } else {
             for (int k = 0; k < 2; k++) {
-                int prop = 1 << k, i0 = k ? 6 : 0, i1 = k ? 7 : 6;
+                int prop = 1 << k, i0 = k ? TV_OP : 0, i1 = k ? TV_OP + 1 : TV_OP;
                 int changed = 0;
                 for (int q = i0; q < i1; q++)
                     if (fabsf(st->to.v[q] - cur.v[q]) > 1e-4f) changed = 1;
@@ -754,9 +758,26 @@ static int anim_update(void) {
 
 typedef struct { float ax, ay, bx, by, al; } xf_t;
 
+static const htf_t *tf_of(const hbox_t *T) {
+    if (T->off < 0 || T->off >= doc->ntf) return NULL;
+    return neff == doc->ntf && an_doc == doc ? &eff[T->off] : &doc->tfs[T->off];
+}
+
+static int tf_rotated(const htf_t *t) { return t && (fabsf(t->rot) > 1e-4f || fabsf(t->skx) > 1e-4f); }
+
+/* Qutini o'z ichiga olgan eng tashqi burilgan (rotate/skew) transform langari, -1 — yo'q. */
+static int rot_root(const hbox_t *b) {
+    int r = -1, t = b->tf;
+    for (int guard = 0; t >= 0 && t < doc->nbox && guard < 128; guard++) {
+        if (tf_rotated(tf_of(&doc->box[t]))) r = t;
+        t = doc->box[t].tf;
+    }
+    return r;
+}
+
 static void tf_apply(const hbox_t *T, xf_t *m) {
-    if (T->off < 0 || T->off >= doc->ntf) return;
-    const htf_t *t = neff == doc->ntf && an_doc == doc ? &eff[T->off] : &doc->tfs[T->off];
+    const htf_t *t = tf_of(T);
+    if (!t) return;
     m->al *= t->opacity;
     float ox = T->x + t->oxp * T->w + t->ox, oy = T->y + t->oyp * T->h + t->oy;
     float tx = t->tx + t->txp * T->w, ty = t->ty + t->typ * T->h;
@@ -766,13 +787,15 @@ static void tf_apply(const hbox_t *T, xf_t *m) {
     m->by = t->sy * m->by + oy * (1 - t->sy) + ty;
 }
 
-static void box_xf(const hbox_t *b, xf_t *m) {
+/* stop >= 0 — shu transform langarida to'xtaydi (uning o'zi va tashqarisi qo'llanmaydi). */
+static void box_xf_stop(const hbox_t *b, xf_t *m, int stop) {
     *m = (xf_t){ 1, 1, 0, 0, 1 };
     int c = b->clip, t = b->tf;
     for (int guard = 0; guard < 128; guard++) {
         if (c >= doc->nbox) c = -1;
         if (t >= doc->nbox) t = -1;
         if (c < 0 && t < 0) break;
+        if (stop >= 0 && t == stop && (c < 0 || doc->box[c].tf != t)) break;
         if (c >= 0 && (t < 0 || doc->box[c].tf == t)) {
             const hbox_t *a = &doc->box[c];
             int sx, sy;
@@ -790,6 +813,8 @@ static void box_xf(const hbox_t *b, xf_t *m) {
     }
 }
 
+static void box_xf(const hbox_t *b, xf_t *m) { box_xf_stop(b, m, -1); }
+
 /* Qutining ekrandagi to'rtburchagi. ox/oy — hujjat boshi, fy — fixed qutilar uchun y boshi. */
 static float xf_clamp(float v) { return v > 4e7f ? 4e7f : v < -4e7f ? -4e7f : v; }
 
@@ -806,6 +831,31 @@ static int xf_inv(const xf_t *m, float px, float py, float *qx, float *qy) {
     *qx = (px - m->bx) / m->ax;
     *qy = (py - m->by) / m->ay;
     return 1;
+}
+
+/* Ekran (hujjat) nuqtasini qutining joylashuv koordinatalariga — burilishlar bilan birga. */
+static int box_inv(const hbox_t *b, float px, float py, float *qx, float *qy) {
+    xf_t m;
+    int R = b->tf >= 0 ? rot_root(b) : -1;
+    if (R < 0) {
+        box_xf(b, &m);
+        return xf_inv(&m, px, py, qx, qy);
+    }
+    const hbox_t *A = &doc->box[R];
+    const htf_t *t = tf_of(A);
+    box_xf(A, &m);
+    float x, y;
+    if (!t || !xf_inv(&m, px, py, &x, &y)) return 0;
+    float c = cosf(t->rot), sn = sinf(t->rot), k = tanf(t->skx);
+    float a11 = c * t->sx, a12 = (c * k - sn) * t->sy, a21 = sn * t->sx, a22 = (sn * k + c) * t->sy;
+    float det = a11 * a22 - a12 * a21;
+    if (!(fabsf(det) > 1e-6f)) return 0;
+    float o_x = A->x + t->oxp * A->w + t->ox, o_y = A->y + t->oyp * A->h + t->oy;
+    float dx = x - o_x - (t->tx + t->txp * A->w), dy = y - o_y - (t->ty + t->typ * A->h);
+    x = o_x + (a22 * dx - a12 * dy) / det;
+    y = o_y + (-a21 * dx + a11 * dy) / det;
+    box_xf_stop(b, &m, R);
+    return xf_inv(&m, x, y, qx, qy);
 }
 
 /* overflow — qutining kesish to'rtburchagi ekran koordinatalarida (zanjir kesishmasi).
@@ -1047,9 +1097,7 @@ static dnode_t *js_target(rect_t pr, int x, int y) {
         if (best && b->z < best->z) break; /* yuqori qatlamda topildi */
         float qx = (float)px, qy = (float)py;
         if (b->clip >= 0 || b->tf >= 0) {
-            xf_t m;
-            box_xf(b, &m);
-            if (!xf_inv(&m, (float)px, (float)py, &qx, &qy)) continue;
+            if (!box_inv(b, (float)px, (float)py, &qx, &qy)) continue;
         }
         if (qx < b->x || qx >= b->x + b->w || qy < b->y || qy >= b->y + b->h) continue;
         if (!clip_hit(b, pr, x, y)) continue;
@@ -1369,6 +1417,238 @@ static void draw_rect_box(surface_t *s, const hbox_t *b, int x, int y) {
 
 static rect_t field_inner(rect_t fr) { return rect_make(fr.x + DP(14), fr.y + DP(4), fr.w - DP(28), fr.h - DP(8)); }
 
+/* Bitta qutini chizish. m — joylashuvdan ekranga akslantirish, ident — masshtab 1. */
+static void draw_one(surface_t *s, hbox_t *b, const xf_t *mp, int ident, int ox, int oy, int fy, rect_t pr, uint32_t bg) {
+    xf_t m = *mp;
+    if (m.al < 0.004f) return; /* opacity: 0 */
+    rect_t br = xf_rect(&m, b, ox, oy, fy); /* fixed — aylantirilmaydi */
+    if (!b->fixed && (br.y + br.h < pr.y || br.y > pr.y + pr.h)) return;
+    if (s->clip.w <= 0 || s->clip.h <= 0) return;
+    int x = br.x, y = br.y;
+    hbox_t scaled;
+    if (!ident) { /* transform: scale — o'lchamlar, shrift, chegara va radius */
+        if (br.w <= 0 || br.h <= 0) return;
+        scaled = *b;
+        float k = m.ax < m.ay ? m.ax : m.ay;
+        scaled.w = br.w;
+        scaled.h = br.h;
+        float fs = b->size * m.ay + 0.5f;
+        scaled.size = fs > 600 ? 600 : (int)fs; /* juda katta glif — xotira */
+        if (b->kind == HB_TEXT && scaled.size < 1) return;
+        float rr = b->radius * k + 0.5f;
+        scaled.radius = rr > 1e6f ? 1000000 : (int)rr;
+        for (int q = 0; q < 4; q++) {
+            float fv = b->bw[q] * (q & 1 ? m.ax : m.ay) + 0.5f;
+            int v = fv > 255 ? 255 : (int)fv;
+            scaled.bw[q] = (uint8_t)(b->bw[q] && v < 1 ? 1 : v > 255 ? 255 : v);
+        }
+        b = &scaled;
+    }
+    float al = m.al < 0.996f ? m.al : 1;
+    if (al < 1) {
+        if (b != &scaled) { scaled = *b; b = &scaled; }
+        scaled.color = mul_alpha(scaled.color, al);
+        scaled.bg = mul_alpha(scaled.bg, al);
+        scaled.bcolor = mul_alpha(scaled.bcolor, al);
+        if (b->kind == HB_FIELD && al < 0.4f) return; /* maydonlar shaffof chizilmaydi */
+    }
+    switch (b->kind) {
+    case HB_TEXT:
+        if (b->button) gfx_fill_rect(s, rect_make(x - DP(10), y - DP(4), b->w + DP(20), b->h + DP(8)), mul_alpha(theme.surface2, al));
+        else if (b->bg >> 24) gfx_fill_rect(s, rect_make(x - DP(3), y - DP(2), b->w + DP(6), b->h + DP(4)), b->bg);
+        text_draw_n(s, (font_weight_t)b->font, b->size, x, y, b->color, html_text(doc, b), b->len);
+        if (b->underline)
+            gfx_fill_rect(s, rect_make(x, y + (int)(b->size * 1.12f), b->w, DP(2) > 1 ? DP(2) : 1),
+                          WITH_ALPHA(b->color, (int)(110 * al)));
+        break;
+    case HB_RECT:
+        draw_rect_box(s, b, x, y);
+        break;
+    case HB_IMG:
+        draw_image(s, b, x, y, al);
+        break;
+    case HB_FIELD: {
+        rect_t fr = rect_make(x, y, b->w, b->h);
+        hfield_t *f = &doc->fields[b->field];
+        if (f->type == HF_SELECT) {
+            gfx_fill_rrect(s, fr, DP(14), pick_field == b->field ? theme.accent : theme.divider);
+            gfx_fill_rrect(s, rect_inset(fr, DP(2)), DP(12), ui_pressed(fr) ? theme.surface2 : bg);
+            const char *lab = f->sel >= 0 && f->sel < f->nopt ? f->opt_label[f->sel] : "";
+            rect_t save = s->clip;
+            gfx_set_clip(s, rect_intersect(save, rect_make(fr.x, fr.y, fr.w - DP(44), fr.h)));
+            text_draw_in(s, FONT_REGULAR, html_base_size(), rect_make(fr.x + DP(16), fr.y, fr.w - DP(60), fr.h), ALIGN_LEFT,
+                         theme.text, lab);
+            s->clip = save;
+            float cx = fr.x + fr.w - DP(26), cy = fr.y + fr.h * 0.5f, k = fr.h * 0.12f;
+            gfx_line(s, cx - k, cy - k * 0.5f, cx, cy + k * 0.5f, DP(3), theme.text2);
+            gfx_line(s, cx, cy + k * 0.5f, cx + k, cy - k * 0.5f, DP(3), theme.text2);
+            break;
+        }
+        if (f->type == HF_RANGE) {
+            double v = atof(f->value), t = (v - f->rmin) / (f->rmax - f->rmin);
+            if (!(t >= 0)) t = 0;
+            if (t > 1) t = 1;
+            int r = fr.h / 2, th = fr.h / 5 > 2 ? fr.h / 5 : 2;
+            int x0 = fr.x + r, x1 = fr.x + fr.w - r, tx = x0 + (int)((x1 - x0) * t);
+            int ty = fr.y + (fr.h - th) / 2;
+            gfx_fill_rrect(s, rect_make(x0, ty, x1 - x0, th), th / 2, theme.divider);
+            gfx_fill_rrect(s, rect_make(x0, ty, tx - x0, th), th / 2, theme.accent);
+            gfx_fill_circle(s, tx, fr.y + fr.h / 2.0f, r * 0.95f, rng_field == b->field ? color_mix(theme.accent, RGB(0, 0, 0), 30) : theme.accent);
+            gfx_fill_circle(s, tx, fr.y + fr.h / 2.0f, r * 0.45f, RGB(255, 255, 255));
+            break;
+        }
+        if (HF_IS_CHECK(f->type)) {
+            int on = f->checked, rad = f->type == HF_RADIO;
+            int rr = rad ? fr.w / 2 : fr.w / 5;
+            gfx_fill_rrect(s, fr, rr, on ? theme.accent : theme.divider);
+            if (!on) gfx_fill_rrect(s, rect_inset(fr, DP(2)), rr - DP(2) > 0 ? rr - DP(2) : 0, bg);
+            else if (rad) {
+                int d = fr.w * 2 / 5;
+                gfx_fill_rrect(s, rect_make(fr.x + (fr.w - d) / 2, fr.y + (fr.h - d) / 2, d, d), d / 2, RGB(255, 255, 255));
+            } else {
+                float u = fr.w / 22.0f, lw = 2.6f * u;
+                gfx_line(s, fr.x + 5.5f * u, fr.y + 11.5f * u, fr.x + 9.5f * u, fr.y + 15.5f * u, lw, RGB(255, 255, 255));
+                gfx_line(s, fr.x + 9.5f * u, fr.y + 15.5f * u, fr.x + 16.5f * u, fr.y + 7 * u, lw, RGB(255, 255, 255));
+            }
+        } else if (f->type == HF_SUBMIT || f->type == HF_BUTTON) {
+            uint32_t c = ui_pressed(fr) ? color_mix(theme.accent, RGB(0, 0, 0), 40) : theme.accent;
+            gfx_fill_rrect(s, fr, DP(14), c);
+            text_draw_in(s, FONT_MEDIUM, html_base_size(), fr, ALIGN_CENTER, RGB(255, 255, 255), f->value);
+        } else {
+            gfx_fill_rrect(s, fr, DP(14), focus == b->field ? theme.accent : theme.divider);
+            gfx_fill_rrect(s, rect_inset(fr, DP(2)), DP(12), bg);
+            rect_t save = s->clip;
+            te_draw(s, &flds[b->field].te, field_inner(fr));
+            s->clip = save;
+        }
+        break;
+    }
+    }
+}
+
+/* Burilgan (rotate/skew) qism daraxt: avval o'z koordinatalarida ikki fonga (qora va oq) chiziladi —
+ * ulardan har bir pikselning shaffofligi tiklanadi — so'ng teskari affin akslantirish va bilinear
+ * namuna bilan ekranga qo'yiladi. Ichki burilishlar (R ichida) burilmasdan chiziladi. */
+static void sample2(const surface_t *a, const surface_t *w, float u, float v, int *pr, int *pg, int *pb, int *pa) {
+    u -= 0.5f; v -= 0.5f;
+    int x0 = (int)floorf(u), y0 = (int)floorf(v);
+    int fx = (int)((u - x0) * 256), fy = (int)((v - y0) * 256);
+    int R = 0, G = 0, B = 0, A = 0;
+    for (int q = 0; q < 4; q++) {
+        int x = x0 + (q & 1), y = y0 + (q >> 1);
+        int wt = ((q & 1) ? fx : 256 - fx) * ((q >> 1) ? fy : 256 - fy);
+        if (!wt || x < 0 || y < 0 || x >= a->w || y >= a->h) continue;
+        uint32_t c0 = a->px[(size_t)y * a->stride + x], c1 = w->px[(size_t)y * w->stride + x];
+        int r0 = (c0 >> 16) & 255, g0 = (c0 >> 8) & 255, b0 = c0 & 255;
+        int al = 255 - (((int)((c1 >> 16) & 255) - r0) + ((int)((c1 >> 8) & 255) - g0) + ((int)(c1 & 255) - b0)) / 3;
+        if (al < 0) al = 0;
+        if (al > 255) al = 255;
+        R += r0 * wt; G += g0 * wt; B += b0 * wt; A += al * wt;
+    }
+    *pr = R >> 16; *pg = G >> 16; *pb = B >> 16; *pa = A >> 16;
+}
+
+static void draw_rotated(surface_t *s, int Ri, int from, rect_t pr, rect_t page_clip, int ox, int oy, int fy, uint32_t bg) {
+    const hbox_t *A = &doc->box[Ri];
+    const htf_t *t = tf_of(A);
+    if (!t) return;
+    xf_t mo;
+    box_xf(A, &mo);
+    float gal = mo.al * t->opacity;
+    if (gal < 0.004f) return;
+    /* qism daraxtning o'z (R ichidagi) chegaralari */
+    float x0 = A->x, y0 = A->y, x1 = A->x + A->w, y1 = A->y + A->h;
+    for (int j = from; j < doc->nbox; j++) {
+        const hbox_t *b = &doc->box[j];
+        if (b->kind == HB_CLIP || b->kind == HB_TF || b->tf < 0 || rot_root(b) != Ri) continue;
+        xf_t m;
+        box_xf_stop(b, &m, Ri);
+        float bx = m.ax * b->x + m.bx, by = m.ay * b->y + m.by;
+        float bx2 = bx + m.ax * b->w, by2 = by + m.ay * b->h;
+        float pad = DP(10);
+        if (bx - pad < x0) x0 = bx - pad;
+        if (by - pad < y0) y0 = by - pad;
+        if (bx2 + pad > x1) x1 = bx2 + pad;
+        if (by2 + pad > y1) y1 = by2 + pad;
+    }
+    if (!(x1 > x0 && y1 > y0)) return;
+    int X0 = (int)floorf(x0), Y0 = (int)floorf(y0);
+    float fw = ceilf(x1) - X0, fh = ceilf(y1) - Y0;
+    if (fw > 2048) fw = 2048;
+    if (fh > 2048) fh = 2048;
+    int W = (int)fw, H = (int)fh;
+    if (W < 1 || H < 1 || (long)W * H > 2400000L) return;
+    /* oldinga akslantirish: ekran = F·(u, v) + g, (u, v) — sirt pikseli */
+    float c = cosf(t->rot), sn = sinf(t->rot), k = tanf(t->skx);
+    float a11 = c * t->sx, a12 = (c * k - sn) * t->sy, a21 = sn * t->sx, a22 = (sn * k + c) * t->sy;
+    float o_x = A->x + t->oxp * A->w + t->ox, o_y = A->y + t->oyp * A->h + t->oy;
+    float t_x = t->tx + t->txp * A->w, t_y = t->ty + t->typ * A->h;
+    float F11 = mo.ax * a11, F12 = mo.ax * a12, F21 = mo.ay * a21, F22 = mo.ay * a22;
+    /* p = (X0 + u, Y0 + v); q = o + M(p - o) + t; ekran = (ox|fy) + mo.a*q + mo.b */
+    float px0 = X0 - o_x, py0 = Y0 - o_y;
+    float gx = (float)ox + mo.ax * (o_x + a11 * px0 + a12 * py0 + t_x) + mo.bx;
+    float gy = (float)(A->fixed ? fy : oy) + mo.ay * (o_y + a21 * px0 + a22 * py0 + t_y) + mo.by;
+    float det = F11 * F22 - F12 * F21;
+    if (!(fabsf(det) > 1e-6f) || !isfinite(det) || !isfinite(gx) || !isfinite(gy)) return;
+    float cx[4] = { 0, (float)W, 0, (float)W }, cy[4] = { 0, 0, (float)H, (float)H };
+    float sx0 = 1e30f, sy0 = 1e30f, sx1 = -1e30f, sy1 = -1e30f;
+    for (int q = 0; q < 4; q++) {
+        float X = F11 * cx[q] + F12 * cy[q] + gx, Y = F21 * cx[q] + F22 * cy[q] + gy;
+        if (X < sx0) sx0 = X;
+        if (X > sx1) sx1 = X;
+        if (Y < sy0) sy0 = Y;
+        if (Y > sy1) sy1 = Y;
+    }
+    rect_t clip = page_clip;
+    if (A->clip >= 0) clip = rect_intersect(clip, box_clip(A, pr, ox, oy, fy));
+    if (sx0 < -1e6f || sy0 < -1e6f || sx1 > 1e6f || sy1 > 1e6f) return;
+    rect_t dr = rect_intersect(clip, rect_make((int)floorf(sx0), (int)floorf(sy0), (int)ceilf(sx1 - sx0) + 2, (int)ceilf(sy1 - sy0) + 2));
+    dr = rect_intersect(dr, rect_make(0, 0, s->w, s->h));
+    if (dr.w <= 0 || dr.h <= 0) return;
+    surface_t *sa = surface_create(W, H), *sw = surface_create(W, H);
+    if (!sa || !sw) { if (sa) surface_free(sa); if (sw) surface_free(sw); return; }
+    gfx_clear(sa, RGB(0, 0, 0));
+    gfx_clear(sw, RGB(255, 255, 255));
+    rect_t lr = rect_make(0, 0, W, H);
+    for (int j = from; j < doc->nbox; j++) {
+        hbox_t *b = &doc->box[j];
+        if (b->kind == HB_CLIP || b->kind == HB_TF || b->tf < 0 || rot_root(b) != Ri) continue;
+        xf_t m;
+        box_xf_stop(b, &m, Ri);
+        int id = m.ax == 1 && m.ay == 1;
+        gfx_set_clip(sa, lr);
+        draw_one(sa, b, &m, id, -X0, -Y0, -Y0, lr, bg);
+        gfx_set_clip(sw, lr);
+        draw_one(sw, b, &m, id, -X0, -Y0, -Y0, lr, bg);
+    }
+    float i11 = F22 / det, i12 = -F12 / det, i21 = -F21 / det, i22 = F11 / det;
+    int G = (int)(gal * 256 + 0.5f);
+    if (G > 256) G = 256;
+    for (int y = dr.y; y < dr.y + dr.h; y++) {
+        uint32_t *row = s->px + (size_t)y * s->stride;
+        float qy = y + 0.5f - gy;
+        for (int x = dr.x; x < dr.x + dr.w; x++) {
+            float qx = x + 0.5f - gx;
+            float u = i11 * qx + i12 * qy, v = i21 * qx + i22 * qy;
+            if (u < -1 || v < -1 || u > W + 1 || v > H + 1) continue;
+            int r, g, b2, a;
+            sample2(sa, sw, u, v, &r, &g, &b2, &a);
+            if (!a) continue;
+            int ka = a * G >> 8, inv = 255 - ka;
+            uint32_t d = row[x];
+            int dr_ = (((d >> 16) & 255) * inv + 127) / 255 + (r * G >> 8);
+            int dg = (((d >> 8) & 255) * inv + 127) / 255 + (g * G >> 8);
+            int db = ((d & 255) * inv + 127) / 255 + (b2 * G >> 8);
+            if (dr_ > 255) dr_ = 255;
+            if (dg > 255) dg = 255;
+            if (db > 255) db = 255;
+            row[x] = 0xFF000000u | (uint32_t)dr_ << 16 | (uint32_t)dg << 8 | (uint32_t)db;
+        }
+    }
+    surface_free(sa);
+    surface_free(sw);
+}
+
 static void draw_page(surface_t *s, rect_t pr) {
     uint32_t bg = theme.dark ? RGB(22, 24, 30) : RGB(255, 255, 255);
     if (doc) ensure_layout(pr);
@@ -1383,9 +1663,25 @@ static void draw_page(surface_t *s, rect_t pr) {
     int cur_clip = -1, cur_tf = -1, ident = 1, fy = pr.y + margin();
     xf_t m = { 1, 1, 0, 0, 1 };
     (void)top_; (void)bot;
+    int any_rot = 0, rdone[64], nrdone = 0;
+    for (int i = 0; i < doc->ntf && !any_rot; i++)
+        any_rot = tf_rotated(neff == doc->ntf && an_doc == doc ? &eff[i] : &doc->tfs[i]);
     for (int i = 0; i < doc->nbox; i++) {
         hbox_t *b = &doc->box[i];
         if (b->kind == HB_CLIP || b->kind == HB_TF) continue;
+        if (any_rot && b->tf >= 0) {
+            int rr = rot_root(b);
+            if (rr >= 0) {
+                int seen = 0;
+                for (int q = 0; q < nrdone; q++) seen |= rdone[q] == rr;
+                if (!seen && nrdone < 64) {
+                    rdone[nrdone++] = rr;
+                    draw_rotated(s, rr, i, pr, page_clip, ox, oy, fy, bg);
+                    cur_clip = cur_tf = -2;
+                }
+                continue;
+            }
+        }
         if (b->clip != cur_clip || b->tf != cur_tf) {
             cur_clip = b->clip;
             cur_tf = b->tf;
@@ -1394,110 +1690,7 @@ static void draw_page(surface_t *s, rect_t pr) {
             if (cur_clip >= 0 || cur_tf >= 0) box_xf(b, &m);
             ident = m.ax == 1 && m.ay == 1;
         }
-        if (m.al < 0.004f) continue; /* opacity: 0 */
-        rect_t br = xf_rect(&m, b, ox, oy, fy); /* fixed — aylantirilmaydi */
-        if (!b->fixed && (br.y + br.h < pr.y || br.y > pr.y + pr.h)) continue;
-        if (s->clip.w <= 0 || s->clip.h <= 0) continue;
-        int x = br.x, y = br.y;
-        hbox_t scaled;
-        if (!ident) { /* transform: scale — o'lchamlar, shrift, chegara va radius */
-            if (br.w <= 0 || br.h <= 0) continue;
-            scaled = *b;
-            float k = m.ax < m.ay ? m.ax : m.ay;
-            scaled.w = br.w;
-            scaled.h = br.h;
-            float fs = b->size * m.ay + 0.5f;
-            scaled.size = fs > 600 ? 600 : (int)fs; /* juda katta glif — xotira */
-            if (b->kind == HB_TEXT && scaled.size < 1) continue;
-            float rr = b->radius * k + 0.5f;
-            scaled.radius = rr > 1e6f ? 1000000 : (int)rr;
-            for (int q = 0; q < 4; q++) {
-                float fv = b->bw[q] * (q & 1 ? m.ax : m.ay) + 0.5f;
-                int v = fv > 255 ? 255 : (int)fv;
-                scaled.bw[q] = (uint8_t)(b->bw[q] && v < 1 ? 1 : v > 255 ? 255 : v);
-            }
-            b = &scaled;
-        }
-        float al = m.al < 0.996f ? m.al : 1;
-        if (al < 1) {
-            if (b != &scaled) { scaled = *b; b = &scaled; }
-            scaled.color = mul_alpha(scaled.color, al);
-            scaled.bg = mul_alpha(scaled.bg, al);
-            scaled.bcolor = mul_alpha(scaled.bcolor, al);
-            if (b->kind == HB_FIELD && al < 0.4f) continue; /* maydonlar shaffof chizilmaydi */
-        }
-        switch (b->kind) {
-        case HB_TEXT:
-            if (b->button) gfx_fill_rect(s, rect_make(x - DP(10), y - DP(4), b->w + DP(20), b->h + DP(8)), mul_alpha(theme.surface2, al));
-            else if (b->bg >> 24) gfx_fill_rect(s, rect_make(x - DP(3), y - DP(2), b->w + DP(6), b->h + DP(4)), b->bg);
-            text_draw_n(s, (font_weight_t)b->font, b->size, x, y, b->color, html_text(doc, b), b->len);
-            if (b->underline)
-                gfx_fill_rect(s, rect_make(x, y + (int)(b->size * 1.12f), b->w, DP(2) > 1 ? DP(2) : 1),
-                              WITH_ALPHA(b->color, (int)(110 * al)));
-            break;
-        case HB_RECT:
-            draw_rect_box(s, b, x, y);
-            break;
-        case HB_IMG:
-            draw_image(s, b, x, y, al);
-            break;
-        case HB_FIELD: {
-            rect_t fr = rect_make(x, y, b->w, b->h);
-            hfield_t *f = &doc->fields[b->field];
-            if (f->type == HF_SELECT) {
-                gfx_fill_rrect(s, fr, DP(14), pick_field == b->field ? theme.accent : theme.divider);
-                gfx_fill_rrect(s, rect_inset(fr, DP(2)), DP(12), ui_pressed(fr) ? theme.surface2 : bg);
-                const char *lab = f->sel >= 0 && f->sel < f->nopt ? f->opt_label[f->sel] : "";
-                rect_t save = s->clip;
-                gfx_set_clip(s, rect_intersect(save, rect_make(fr.x, fr.y, fr.w - DP(44), fr.h)));
-                text_draw_in(s, FONT_REGULAR, html_base_size(), rect_make(fr.x + DP(16), fr.y, fr.w - DP(60), fr.h), ALIGN_LEFT,
-                             theme.text, lab);
-                s->clip = save;
-                float cx = fr.x + fr.w - DP(26), cy = fr.y + fr.h * 0.5f, k = fr.h * 0.12f;
-                gfx_line(s, cx - k, cy - k * 0.5f, cx, cy + k * 0.5f, DP(3), theme.text2);
-                gfx_line(s, cx, cy + k * 0.5f, cx + k, cy - k * 0.5f, DP(3), theme.text2);
-                break;
-            }
-            if (f->type == HF_RANGE) {
-                double v = atof(f->value), t = (v - f->rmin) / (f->rmax - f->rmin);
-                if (!(t >= 0)) t = 0;
-                if (t > 1) t = 1;
-                int r = fr.h / 2, th = fr.h / 5 > 2 ? fr.h / 5 : 2;
-                int x0 = fr.x + r, x1 = fr.x + fr.w - r, tx = x0 + (int)((x1 - x0) * t);
-                int ty = fr.y + (fr.h - th) / 2;
-                gfx_fill_rrect(s, rect_make(x0, ty, x1 - x0, th), th / 2, theme.divider);
-                gfx_fill_rrect(s, rect_make(x0, ty, tx - x0, th), th / 2, theme.accent);
-                gfx_fill_circle(s, tx, fr.y + fr.h / 2.0f, r * 0.95f, rng_field == b->field ? color_mix(theme.accent, RGB(0, 0, 0), 30) : theme.accent);
-                gfx_fill_circle(s, tx, fr.y + fr.h / 2.0f, r * 0.45f, RGB(255, 255, 255));
-                break;
-            }
-            if (HF_IS_CHECK(f->type)) {
-                int on = f->checked, rad = f->type == HF_RADIO;
-                int rr = rad ? fr.w / 2 : fr.w / 5;
-                gfx_fill_rrect(s, fr, rr, on ? theme.accent : theme.divider);
-                if (!on) gfx_fill_rrect(s, rect_inset(fr, DP(2)), rr - DP(2) > 0 ? rr - DP(2) : 0, bg);
-                else if (rad) {
-                    int d = fr.w * 2 / 5;
-                    gfx_fill_rrect(s, rect_make(fr.x + (fr.w - d) / 2, fr.y + (fr.h - d) / 2, d, d), d / 2, RGB(255, 255, 255));
-                } else {
-                    float u = fr.w / 22.0f, lw = 2.6f * u;
-                    gfx_line(s, fr.x + 5.5f * u, fr.y + 11.5f * u, fr.x + 9.5f * u, fr.y + 15.5f * u, lw, RGB(255, 255, 255));
-                    gfx_line(s, fr.x + 9.5f * u, fr.y + 15.5f * u, fr.x + 16.5f * u, fr.y + 7 * u, lw, RGB(255, 255, 255));
-                }
-            } else if (f->type == HF_SUBMIT || f->type == HF_BUTTON) {
-                uint32_t c = ui_pressed(fr) ? color_mix(theme.accent, RGB(0, 0, 0), 40) : theme.accent;
-                gfx_fill_rrect(s, fr, DP(14), c);
-                text_draw_in(s, FONT_MEDIUM, html_base_size(), fr, ALIGN_CENTER, RGB(255, 255, 255), f->value);
-            } else {
-                gfx_fill_rrect(s, fr, DP(14), focus == b->field ? theme.accent : theme.divider);
-                gfx_fill_rrect(s, rect_inset(fr, DP(2)), DP(12), bg);
-                rect_t save = s->clip;
-                te_draw(s, &flds[b->field].te, field_inner(fr));
-                s->clip = save;
-            }
-            break;
-        }
-        }
+        draw_one(s, b, &m, ident, ox, oy, fy, pr, bg);
     }
     gfx_set_clip(s, pr);
     /* aylantirish ko'rsatkichi */
@@ -1815,9 +2008,7 @@ static hbox_t *box_at(rect_t pr, int x, int y) {
         int py = b->fixed ? y - (pr.y + margin()) : py0;
         float fx = (float)px, fy = (float)py;
         if (b->clip >= 0 || b->tf >= 0) {
-            xf_t m;
-            box_xf(b, &m);
-            if (!xf_inv(&m, (float)px, (float)py, &fx, &fy)) continue;
+            if (!box_inv(b, (float)px, (float)py, &fx, &fy)) continue;
         }
         int qx = (int)floorf(fx), qy = (int)floorf(fy);
         if (qx >= b->x - slop && qx < b->x + b->w + slop && qy >= b->y - slop && qy < b->y + b->h + slop &&

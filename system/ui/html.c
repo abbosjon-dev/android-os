@@ -808,6 +808,7 @@ typedef struct {
     int maxh;               /* max-height (faqat overflow bilan), 0 — yo'q */
     uint8_t offu[4];
     int16_t off[4];
+    int pe_ok;              /* ::after yopilishda tekshiriladi */
 } st_t;
 
 /* Flexbox rejasi: konteyner ochilganda bevosita bolalar oldindan o'lchanadi va har biriga
@@ -845,6 +846,8 @@ typedef struct {
     int lx;                 /* joriy qator boshlanadigan x (indent) */
     flex_t flex[FLEX_DEPTH];
     int nflex;
+    const css_decl_t *force_cs; /* ::before/::after: soxta elementning uslubi */
+    int force_op, pe_depth;
 } lay_t;
 
 static st_t *top(lay_t *L) { return &L->st[L->sp]; }
@@ -1126,6 +1129,7 @@ static void push(lay_t *L, int tag) {
     s->tfb = -1;
     s->exact = 0;
     s->maxh = 0;
+    s->pe_ok = 0;
 }
 
 /* ---------- CSS position ---------- */
@@ -1469,6 +1473,7 @@ void html_restyle(hdoc_t *d) {
 /* Element uchun hisoblangan uslub (kesh bilan). chain — st[1..sp] (+ o, agar extra). */
 static const css_decl_t *style_of(lay_t *L, const hop_t *o, int extra) {
     hdoc_t *d = L->d;
+    if (L->force_cs) return L->force_cs;
     if (!css_active(d)) return NULL;
     int idx = (int)(o - d->ops);
     int need = css_need(d->css);
@@ -1498,6 +1503,69 @@ static const css_decl_t *style_of(lay_t *L, const hop_t *o, int extra) {
         d->ostyle_ok[idx] = 1;
     }
     return d->ostyle[idx].set || d->ostyle[idx].set2 ? &d->ostyle[idx] : NULL;
+}
+
+static void open_tag(lay_t *L, const hop_t *o);
+static void layout_text(lay_t *L, const char *t, int n);
+static void close_top(lay_t *L);
+
+/* ::before (pe=1) yoki ::after (pe=2): oi — element (stek tepasida) */
+static void gen_pe(lay_t *L, int oi, int pe) {
+    hdoc_t *d = L->d;
+    if (!d->css || L->pe_depth > 0 || oi < 0 || oi >= d->nops) return;
+    int need = css_need(d->css);
+    css_elem_t chain[258];
+    int n = 0;
+    for (int i = 1; i <= L->sp; i++) {
+        st_t *t = &L->st[i];
+        if (t->anon) continue;
+        if (t->op >= 0 && t->op < d->nops && d->ops[t->op].kind == OP_OPEN && d->ops[t->op].tag == t->tag &&
+            (i == 1 || L->st[i - 1].op != t->op))
+            lay_elem(d, t->op, &chain[n++], need);
+        else
+            chain[n++] = (css_elem_t){ .tag = tag_names[t->tag], .id = t->id >= 0 ? d->pool + t->id : NULL,
+                                       .cls = t->cls >= 0 ? d->pool + t->cls : NULL };
+    }
+    if (!n) return;
+    static css_decl_t cs;
+    css_compute_pe(d->css, chain, n, pe, &cs);
+    if (!(cs.set2 & CP2_CONTENT) || cs.content_none) return;
+    if ((cs.set & CP_DISPLAY) && cs.display == CSS_DISP_NONE) return;
+    /* attr() qiymatlarini qo'yish */
+    char buf[512];
+    int bl = 0;
+    const char *xa = d->ops[oi].xa >= 0 ? d->pool + d->ops[oi].xa : NULL;
+    for (const char *p = cs.content; *p && bl < (int)sizeof(buf) - 1;) {
+        if (*p == '\x01') {
+            const char *q = strchr(p + 1, '\x01');
+            if (!q) break;
+            char nm[40];
+            int l = (int)(q - p - 1);
+            if (l > 39) l = 39;
+            memcpy(nm, p + 1, (size_t)l);
+            nm[l] = 0;
+            const char *v = NULL;
+            if (!strcmp(nm, "id")) v = d->ops[oi].id >= 0 ? d->pool + d->ops[oi].id : NULL;
+            else if (!strcmp(nm, "class")) v = d->ops[oi].cls >= 0 ? d->pool + d->ops[oi].cls : NULL;
+            else v = xa_get(xa, nm);
+            for (; v && *v && *v != '\x1e' && bl < (int)sizeof(buf) - 1; v++) buf[bl++] = *v;
+            p = q + 1;
+        } else buf[bl++] = *p++;
+    }
+    buf[bl] = 0;
+    css_decl_t pcs = cs;
+    hop_t f = { OP_OPEN, T_SPAN, -1, 0, 0, -1, -1, -1, -1, -1 };
+    int sp0 = L->sp;
+    L->force_cs = &pcs;
+    L->force_op = oi;
+    L->pe_depth++;
+    open_tag(L, &f);
+    L->force_cs = NULL;
+    if (L->sp > sp0) {
+        if (bl && !top(L)->hidden) layout_text(L, buf, bl);
+        while (L->sp > sp0) close_top(L);
+    }
+    L->pe_depth--;
 }
 
 static int leaf_hidden(lay_t *L, const hop_t *o) {
@@ -2254,7 +2322,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
     st_t *s = top(L);
     s->id = o->id;
     s->cls = o->cls;
-    s->op = (int)(o - L->d->ops);
+    s->op = L->force_cs ? L->force_op : (int)(o - L->d->ops);
     if (o->b & F_HIDDEN) s->hidden = 1;
     if (o->b & F_CENTER) s->center = 1;
     switch (t) {
@@ -2398,11 +2466,12 @@ static void open_tag(lay_t *L, const hop_t *o) {
         }
         if (cs && (cs->set & CP_BG) && !s->hidden) s->ibg = adapt_bg(cs->bg);
     }
-    if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_FLEX && !s->hidden && s->block) flex_plan(L, s, o, cs);
+    if (L->force_cs) {} /* psevdo-element: bolalari yo'q */
+    else if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_FLEX && !s->hidden && s->block) flex_plan(L, s, o, cs);
     else if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_GRID && !s->hidden && s->block) grid_plan(L, s, o, cs);
     s->cy0 = L->y;
     int has_tf = cs && (cs->set2 & CP2_TRANSFORM) &&
-                 (cs->tf[0] != 1 || cs->tf[1] != 1 || cs->tf[2] || cs->tf[3] || cs->tf[4] || cs->tf[5]);
+                 (cs->tf[0] != 1 || cs->tf[1] != 1 || cs->tf[2] || cs->tf[3] || cs->tf[4] || cs->tf[5] || cs->tf[6] || cs->tf[7]);
     int has_op = cs && (cs->set2 & CP2_OPACITY) && cs->opacity < 1;
     const css_kf_t *ckf = NULL;
     int nckf = cs && (cs->set2 & CP2_ANIM) && cs->anim_name && cs->anim_dur > 0 && cs->anim_iter != 0 ?
@@ -2442,6 +2511,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
                 t->sx = cs->tf[0]; t->sy = cs->tf[1];
                 t->tx = cs->tf[2] * k; t->txp = cs->tf[3] / 100;
                 t->ty = cs->tf[4] * k; t->typ = cs->tf[5] / 100;
+                t->rot = cs->tf[6]; t->skx = cs->tf[7];
             }
             t->opacity = (cs->set2 & CP2_OPACITY) ? cs->opacity : 1;
             t->op = s->op;
@@ -2462,6 +2532,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
                         h->sx = c->tf[0]; h->sy = c->tf[1];
                         h->tx = c->tf[2] * k; h->txp = c->tf[3] / 100;
                         h->ty = c->tf[4] * k; h->typ = c->tf[5] / 100;
+                        h->rot = c->tf[6]; h->skx = c->tf[7];
                     }
                     t->a_name = cs->anim_name;
                     t->a_dur = cs->anim_dur;
@@ -2499,9 +2570,17 @@ static void open_tag(lay_t *L, const hop_t *o) {
         if ((cs->overflow & 2) && (cs->set2 & CP2_HEIGHT)) s->exact = 1; /* mazmun ko'p bo'lsa ham balandlik aniq */
         if ((cs->overflow & 2) && (cs->set2 & CP2_MAXH)) s->maxh = CSS(cs->maxh);
     }
+    if (!L->force_cs && !s->hidden && !s->flex && L->d->css && (css_need(L->d->css) & CSS_NEED_PE) && !is_void_tag(o->tag)) {
+        s->pe_ok = 1;
+        gen_pe(L, s->op, 1);
+    }
 }
 
 static void close_top(lay_t *L) {
+    if (top(L)->pe_ok) {
+        top(L)->pe_ok = 0;
+        if (!top(L)->hidden) gen_pe(L, top(L)->op, 2);
+    }
     st_t *s = top(L);
     int t = s->tag;
     if (s->flex) flex_close(L, s);

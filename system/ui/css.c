@@ -35,6 +35,7 @@ typedef struct {
     int n;
     int spec, order, decl;
     int need;  /* CSS_NEED_* */
+    int pe;    /* 0 — element, 1 — ::before, 2 — ::after */
 } rule_t;
 
 #define NBUCKET 2048
@@ -607,8 +608,8 @@ static int tf_angle(const char *v, int n, float *out) {
 
 /* transform: none | translate()… scale()… matrix(a,0,0,d,e,f). Burilish/qiyshaytirish chizib
  * bo'lmaydi: 0 (yoki 180°/90° ning karralisi emas) bo'lsa e'tiborsiz qoldiriladi. */
-static int parse_transform(const char *v, int n, float tf[6]) {
-    float s[2] = { 1, 1 }, t[4] = { 0, 0, 0, 0 };
+static int parse_transform(const char *v, int n, float tf[8]) {
+    float s[2] = { 1, 1 }, t[4] = { 0, 0, 0, 0 }, rot = 0, skx = 0;
     if (word_eq(v, n, "none")) goto done;
     int i = 0, nfn = 0;
     while (i < n) {
@@ -663,16 +664,51 @@ static int parse_transform(const char *v, int n, float tf[6]) {
             if (na != 6) return 0;
             for (int k = 0; k < 6; k++)
                 if (!tf_num(a[k], al[k], &m[k])) return 0;
-            if (fabsf(m[1]) > 1e-4f || fabsf(m[2]) > 1e-4f) continue; /* burilish — e'tiborsiz */
             t[0] += s[0] * m[4];
             t[2] += s[1] * m[5];
+            if (fabsf(m[1]) > 1e-4f || fabsf(m[2]) > 1e-4f) {
+                /* M = R(rot) * Skew(skx) * S: a=sx cos, b=sx sin, c=sy(cos tan k - sin), d=sy(sin tan k + cos) */
+                float sx = sqrtf(m[0] * m[0] + m[1] * m[1]);
+                if (sx < 1e-6f) continue;
+                float r = atan2f(m[1], m[0]);
+                float det = m[0] * m[3] - m[1] * m[2];
+                float sy = det / sx;
+                float sk = atanf((m[0] * m[2] + m[1] * m[3]) / (sx * sx));
+                rot += r;
+                skx += sk;
+                s[0] *= sx;
+                s[1] *= sy;
+                continue;
+            }
             s[0] *= m[0];
             s[1] *= m[3];
             continue;
-        } else if (!strncmp(name, "rotate", 6) || !strncmp(name, "skew", 4)) {
+        } else if (!strncmp(name, "rotate", 6)) {
             float ang;
-            for (int k = 0; k < na; k++)
-                if (!tf_angle(a[k], al[k], &ang) && !tf_num(a[k], al[k], &ang)) return 0;
+            if (!strcmp(name, "rotate3d")) {
+                if (na != 4 || !tf_angle(a[3], al[3], &ang)) return 0;
+                float z;
+                if (!tf_num(a[2], al[2], &z)) return 0;
+                if (fabsf(z) > 1e-6f) rot += z > 0 ? ang : -ang;
+                continue;
+            }
+            if (strcmp(name, "rotate") && strcmp(name, "rotatez")) continue; /* rotateX/Y — 3D, chizilmaydi */
+            if (na != 1 || !tf_angle(a[0], al[0], &ang)) return 0;
+            rot += ang;
+            continue;
+        } else if (!strncmp(name, "skew", 4)) {
+            float ax = 0, ay = 0;
+            if (!strcmp(name, "skew")) {
+                if (na < 1 || !tf_angle(a[0], al[0], &ax)) return 0;
+                if (na >= 2 && !tf_angle(a[1], al[1], &ay)) return 0;
+            } else if (!strcmp(name, "skewx")) {
+                if (na != 1 || !tf_angle(a[0], al[0], &ax)) return 0;
+            } else if (!strcmp(name, "skewy")) {
+                if (na != 1 || !tf_angle(a[0], al[0], &ay)) return 0;
+            } else return 0;
+            /* skewY(a) ≈ burilish a + skewX(-a) masshtab bilan; oddiy holat uchun yetarli */
+            if (ay != 0) { rot += ay; skx -= ay; }
+            skx += ax;
             continue;
         } else if (!strcmp(name, "perspective")) {
             continue;
@@ -690,7 +726,11 @@ done:
         if (t[k] > 30000) t[k] = 30000;
         if (t[k] < -30000) t[k] = -30000;
     }
+    if (skx > 1.4f) skx = 1.4f;
+    if (skx < -1.4f) skx = -1.4f;
+    if (!(rot == rot) || fabsf(rot) > 1e4f) rot = 0;
     tf[0] = s[0]; tf[1] = s[1]; tf[2] = t[0]; tf[3] = t[1]; tf[4] = t[2]; tf[5] = t[3];
+    tf[6] = rot; tf[7] = skx;
     return 1;
 }
 
@@ -1033,6 +1073,82 @@ static int anim_decl(const char *prop, const char *v, int vl, css_decl_t *d, uin
     return 0;
 }
 
+static void put_utf8(char *b, int *n, int cap, unsigned cp) {
+    char t[4];
+    int l;
+    if (cp < 0x80) { t[0] = (char)cp; l = 1; }
+    else if (cp < 0x800) { t[0] = (char)(0xC0 | (cp >> 6)); t[1] = (char)(0x80 | (cp & 63)); l = 2; }
+    else if (cp < 0x10000) { t[0] = (char)(0xE0 | (cp >> 12)); t[1] = (char)(0x80 | ((cp >> 6) & 63)); t[2] = (char)(0x80 | (cp & 63)); l = 3; }
+    else if (cp < 0x110000) {
+        t[0] = (char)(0xF0 | (cp >> 18)); t[1] = (char)(0x80 | ((cp >> 12) & 63));
+        t[2] = (char)(0x80 | ((cp >> 6) & 63)); t[3] = (char)(0x80 | (cp & 63)); l = 4;
+    } else return;
+    if (*n + l >= cap) return;
+    memcpy(b + *n, t, (size_t)l);
+    *n += l;
+}
+
+/* content: "satr" (\XXXX qochishlari bilan), attr(x), open-quote, close-quote, none, normal. 1 — qabul */
+static int parse_content(const char *v, int vl, css_decl_t *d) {
+    char b[48];
+    int n = 0, cap = (int)sizeof(b);
+    const char *p = v, *e = v + vl;
+    memset(d->content, 0, sizeof(d->content));
+    d->content_none = 0;
+    if (word_eq(v, vl, "none") || word_eq(v, vl, "normal")) { d->content_none = 1; return 1; }
+    while (p < e) {
+        p = skip_ws(p, e);
+        if (p >= e) break;
+        if (*p == '"' || *p == '\'') {
+            char q = *p++;
+            while (p < e && *p != q) {
+                if (*p == '\\' && p + 1 < e) {
+                    p++;
+                    if (isxdigit((unsigned char)*p)) {
+                        unsigned cp = 0;
+                        int k = 0;
+                        while (p < e && k < 6 && isxdigit((unsigned char)*p)) {
+                            cp = cp * 16 + (unsigned)(isdigit((unsigned char)*p) ? *p - '0' : (tolower((unsigned char)*p) - 'a' + 10));
+                            p++; k++;
+                        }
+                        if (p < e && *p == ' ') p++;
+                        if (cp == 0xA) cp = ' ';
+                        put_utf8(b, &n, cap, cp ? cp : 0xFFFD);
+                        continue;
+                    }
+                    if (*p == '\n') { p++; continue; }
+                }
+                if ((unsigned char)*p >= 0x20 && n + 1 < cap) b[n++] = *p;
+                p++;
+            }
+            if (p < e) p++;
+        } else if (e - p > 5 && !strncasecmp(p, "attr(", 5)) {
+            const char *s = skip_ws(p + 5, e), *t = s;
+            while (t < e && is_ident(*t)) t++;
+            if (t > s && n + (t - s) + 2 < cap) {
+                b[n++] = '\x01';
+                for (const char *k = s; k < t; k++) b[n++] = (char)tolower((unsigned char)*k);
+                b[n++] = '\x01';
+            }
+            while (t < e && *t != ')') t++;
+            p = t < e ? t + 1 : e;
+        } else if (e - p >= 10 && !strncasecmp(p, "open-quote", 10)) { put_utf8(b, &n, cap, 0x201C); p += 10; }
+        else if (e - p >= 11 && !strncasecmp(p, "close-quote", 11)) { put_utf8(b, &n, cap, 0x201D); p += 11; }
+        else {
+            /* counter(), url() va boshqalar — o'tkazib yuboriladi */
+            int par = 0;
+            while (p < e && (par || !isspace((unsigned char)*p))) {
+                if (*p == '(') par++;
+                else if (*p == ')' && par) par--;
+                p++;
+            }
+        }
+    }
+    b[n] = 0;
+    memcpy(d->content, b, (size_t)n + 1);
+    return 1;
+}
+
 static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_decl_t *d) {
     char prop[32];
     if (pl <= 0 || pl > 31) return;
@@ -1043,6 +1159,8 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
         (!strncmp(prop + 8, "animation", 9) || !strncmp(prop + 8, "transition", 10) || !strncmp(prop + 8, "transform", 9)))
         memmove(prop, prop + 8, strlen(prop + 8) + 1);
     if ((prop[0] == 'a' || prop[0] == 't' || prop[0] == 'o') && anim_decl(prop, v, vl, d, &bit2)) {
+    } else if (!strcmp(prop, "content")) {
+        if (parse_content(v, vl, d)) bit2 = CP2_CONTENT;
     } else if (!strcmp(prop, "position")) {
         static const char *pk[] = { "static", "relative", "absolute", "fixed", "sticky" };
         for (int i = 0; i < 5; i++)
@@ -1759,6 +1877,20 @@ static int parse_selector(const char *p, const char *e, rule_t *r) {
     memset(r, 0, sizeof(*r));
     int child = 0, pending = 0;
     p = skip_ws(p, e);
+    while (e > p && isspace((unsigned char)e[-1])) e--;
+    /* oxiridagi psevdo-element */
+    static const struct { const char *s; int pe; } pes[] = {
+        { "::before", 1 }, { "::after", 2 }, { ":before", 1 }, { ":after", 2 } };
+    for (size_t i = 0; i < sizeof(pes) / sizeof(pes[0]); i++) {
+        int l = (int)strlen(pes[i].s);
+        if (e - p >= l && !strncasecmp(e - l, pes[i].s, (size_t)l) && (e - l == p || e[-l - 1] != ':')) {
+            r->pe = pes[i].pe;
+            r->need |= CSS_NEED_PE;
+            e -= l;
+            if (e == p || isspace((unsigned char)e[-1]) || e[-1] == '>' || e[-1] == '+' || e[-1] == '~') return 0;
+            break;
+        }
+    }
     while (p < e) {
         if (r->n >= MAX_COMP) return 0;
         comp_t *c = &r->c[r->n];
@@ -1948,7 +2080,7 @@ css_sel_t *css_sel_compile(const char *sel) {
         if (!nr) { css_sel_free(s); return NULL; }
         s->r = nr;
         rule_t *r = &s->r[s->n];
-        int ok = parse_selector(p, q, r);
+        int ok = parse_selector(p, q, r) && !r->pe;
         s->n++;
         if (!ok) { css_sel_free(s); return NULL; }
         p = q < e ? q + 1 : q;
@@ -2215,6 +2347,7 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
             if (a & CT_EASE) { o->tr_ne = d->tr_ne; memcpy(o->tr_ease, d->tr_ease, sizeof(o->tr_ease)); }
             o->tr_set |= a;
         }
+        if (m2 & CP2_CONTENT) { memcpy(o->content, d->content, sizeof(o->content)); o->content_none = d->content_none; }
         if (m2 & CP2_AREAS) { o->narea = d->narea; o->arows = d->arows; o->acols = d->acols; memcpy(o->area, d->area, sizeof(o->area)); }
         o->set2 |= m2;
     }
@@ -2260,8 +2393,19 @@ static int hit_cmp(const void *a, const void *b) {
     return x->order - y->order;
 }
 
+static int want_pe;
+
+void css_compute_pe(const css_sheet_t *s, const css_elem_t *chain, int n, int pe, css_decl_t *out) {
+    want_pe = pe;
+    css_compute(s, chain, n, NULL, out);
+    want_pe = 0;
+}
+
 void css_compute(const css_sheet_t *s, const css_elem_t *chain, int n, const css_decl_t *inl, css_decl_t *out) {
     memset(out, 0, sizeof(*out));
+    int pe = want_pe;
+    want_pe = 0;
+    if (pe) inl = NULL;
     hit_t hits[256];
     int nh = 0;
     if (s && n > 0 && s->nrules > 0) {
@@ -2284,6 +2428,7 @@ void css_compute(const css_sheet_t *s, const css_elem_t *chain, int n, const css
             if (dup) continue;
             for (int i = s->bhead[keys[k]]; i >= 0 && nh < 256; i = s->bnext[i]) {
                 const rule_t *r = &s->rules[i];
+                if (r->pe != pe || ((s->need & CSS_NEED_PE) == 0 && pe)) continue;
                 if (match_at(r, r->n - 1, chain, n - 1)) hits[nh++] = (hit_t){ r->spec, r->order, r->decl };
             }
         }

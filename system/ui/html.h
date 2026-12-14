@@ -48,6 +48,7 @@ typedef struct {
 typedef struct {
     float sx, sy;
     float tx, txp, ty, typ;   /* siljitish: px va chegara qutisi o'lchamiga nisbatan ulush (0..1) */
+    float rot, skx;           /* burilish va qiyshayish (radian): p' = o + R(rot)·K(skx)·S·(p - o) + t */
     float oxp, ox, oyp, oy;   /* transform-origin: ulush + px */
     float opacity;            /* 0..1 (guruh shaffofligi — avlodlarga ko'paytiriladi) */
     int op;                   /* elementning ops indeksi (animatsiya holati kaliti) */
@@ -67,7 +68,7 @@ typedef struct {
 typedef struct {
     float off;
     uint8_t has;              /* 1 — transform, 2 — opacity, 4 — o'z vaqt funksiyasi */
-    float sx, sy, tx, txp, ty, typ, opacity;
+    float sx, sy, tx, txp, ty, typ, rot, skx, opacity;
     css_ease_t ease;
 } hkf_t;
 
