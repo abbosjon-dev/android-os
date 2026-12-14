@@ -92,9 +92,71 @@ static grid_t home_grid(void) {
     return g;
 }
 
+/* Bosh ekran sahifalari: 0-sahifada soat va tizim kartasi ostida, keyingilarida yuqoridan.
+ * Yonga surib almashtiriladi; pastda sahifa nuqtalari. */
+static int home_page, home_down, home_drag;
+static float home_dx; /* surish / animatsiya siljishi, px */
+
+static int page_rows(const grid_t *g, int page, int *y0) {
+    int y = page == 0 ? g->y0 : status_h() + DP(72);
+    int rows = (H - gesture_h() - DP(52) - y) / g->cell_h;
+    if (rows < 1) rows = 1;
+    if (y0) *y0 = y;
+    return rows;
+}
+
+static int home_pages(void) {
+    grid_t g = home_grid();
+    int left = NAPPS, p = 0;
+    while (left > 0 && p < 64) left -= g.cols * page_rows(&g, p++, NULL);
+    return p < 1 ? 1 : p;
+}
+
 static rect_t icon_rect(const grid_t *g, int i) {
+    int page = 0, y0 = g->y0;
+    for (; page < 64; page++) {
+        int cap = g->cols * page_rows(g, page, &y0);
+        if (i < cap) break;
+        i -= cap;
+    }
     int col = i % g->cols, row = i / g->cols;
-    return rect_make(g->x0 + col * g->cell_w + (g->cell_w - g->icon) / 2, g->y0 + row * g->cell_h, g->icon, g->icon);
+    int xo = (page - home_page) * W + (int)home_dx;
+    return rect_make(xo + g->x0 + col * g->cell_w + (g->cell_w - g->icon) / 2, y0 + row * g->cell_h, g->icon, g->icon);
+}
+
+static int home_tick(void) {
+    if (home_drag || home_dx == 0) return 0;
+    home_dx *= 0.72f;
+    if (fabsf(home_dx) < 1.0f || !ui_animations()) home_dx = 0;
+    return 1;
+}
+
+/* 1 — hodisa sahifa surishga ishlatildi. */
+static int home_swipe(const event_t *ev) {
+    int pages = home_pages();
+    if (pages > 1 && home_page >= pages) home_page = pages - 1;
+    if (ev->type == EV_POINTER_DOWN) { home_down = 1; home_drag = 0; return 0; }
+    if (ev->type == EV_POINTER_MOVE && home_down) {
+        int dx = ev->x - ptr.start_x, dy = ev->y - ptr.start_y;
+        if (!home_drag && pages > 1 && abs(dx) > DP(24) && abs(dx) > abs(dy)) home_drag = 1;
+        if (!home_drag) return 0;
+        float d = (float)dx;
+        if ((home_page == 0 && d > 0) || (home_page == pages - 1 && d < 0)) d *= 0.3f;
+        home_dx = d;
+        return 1;
+    }
+    if (ev->type == EV_POINTER_UP && home_down) {
+        home_down = 0;
+        if (!home_drag) return 0;
+        home_drag = 0;
+        int np = home_page;
+        if (home_dx < -W / 6 && np < pages - 1) np++;
+        else if (home_dx > W / 6 && np > 0) np--;
+        home_dx += (float)((np - home_page) * W);
+        home_page = np;
+        return 1;
+    }
+    return 0;
 }
 
 static void draw_home(surface_t *s) {
@@ -106,13 +168,14 @@ static void draw_home(surface_t *s) {
     struct tm tm;
     localtime_r(&t, &tm);
     char buf[64];
+    int x0 = (int)home_dx - home_page * W; /* 0-sahifa siljishi */
     snprintf(buf, sizeof(buf), "%02d:%02d", tm.tm_hour, tm.tm_min);
-    text_draw_in(s, FONT_LIGHT, DP(168), rect_make(0, DP(110), W, DP(200)), ALIGN_CENTER, white, buf);
+    text_draw_in(s, FONT_LIGHT, DP(168), rect_make(x0, DP(110), W, DP(200)), ALIGN_CENTER, white, buf);
     snprintf(buf, sizeof(buf), "%s, %d-%s", uz_weekdays[tm.tm_wday], tm.tm_mday, uz_months[tm.tm_mon]);
-    text_draw_in(s, FONT_MEDIUM, DP(30), rect_make(0, DP(300), W, DP(44)), ALIGN_CENTER, WITH_ALPHA(white, 220), buf);
+    text_draw_in(s, FONT_MEDIUM, DP(30), rect_make(x0, DP(300), W, DP(44)), ALIGN_CENTER, WITH_ALPHA(white, 220), buf);
 
     /* Tizim kartasi */
-    rect_t card = rect_make(DP(32), DP(410), W - DP(64), DP(180));
+    rect_t card = rect_make(x0 + DP(32), DP(410), W - DP(64), DP(180));
     gfx_fill_rrect(s, card, DP(36), RGBA(255, 255, 255, 34));
     static float cpu;
     static time_t last;
@@ -136,12 +199,21 @@ static void draw_home(surface_t *s) {
     grid_t g = home_grid();
     for (int i = 0; i < NAPPS; i++) {
         rect_t r = icon_rect(&g, i);
-        if (r.y + g.cell_h > H - gesture_h()) break; /* TODO: ikkinchi sahifa */
-        int pressed = !current && ui_pressed(r);
+        if (r.x + r.w + DP(40) < 0 || r.x - DP(40) > W) continue;
+        int pressed = !current && !home_drag && ui_pressed(r);
         if (pressed) r = rect_inset(r, DP(6));
         ui_app_icon(s, apps[i], r);
         rect_t label = rect_make(r.x - DP(30), icon_rect(&g, i).y + g.icon + DP(10), r.w + DP(60), DP(40));
         text_draw_in(s, FONT_MEDIUM, DP(23), label, ALIGN_CENTER, white, apps[i]->title);
+    }
+    int pages = home_pages();
+    if (pages > 1) {
+        float gap = DP(28), cx0 = W * 0.5f - (pages - 1) * gap / 2, cy = H - gesture_h() - DP(26);
+        float pos = home_page - home_dx / W; /* nuqta silliq siljiydi */
+        for (int p = 0; p < pages; p++) gfx_fill_circle(s, cx0 + p * gap, cy, DP(7), RGBA(255, 255, 255, 90));
+        if (pos < 0) pos = 0;
+        if (pos > pages - 1) pos = (float)(pages - 1);
+        gfx_fill_circle(s, cx0 + pos * gap, cy, DP(7), white);
     }
 
     ui_status_bar(s, status_h(), white);
@@ -923,6 +995,7 @@ static int render(void) {
     busy |= lock_draw(frame, wallpaper, status_h());
     busy |= draw_banner(frame);
     busy |= panel_moving() || animating();
+    if (!current) busy |= home_tick();
     return busy;
 }
 
@@ -1102,6 +1175,8 @@ static void handle(const event_t *ev) {
 
     if (!current) {
         if (animating()) return;
+        if (ev->type <= EV_POINTER_UP && home_swipe(ev)) return;
+        if (home_dx != 0) return;
         grid_t g = home_grid();
         for (int i = 0; i < NAPPS; i++)
             if (ui_tapped(ev, icon_rect(&g, i))) open_app(apps[i]);
@@ -1238,6 +1313,7 @@ static int run_snapshot(int argc, char **argv, const char *fonts) {
             while (now_s() < until) {
                 /* o'zgarish bo'lsa kadr chiziladi (animatsiyalar haqiqiy vaqtda ketadi) */
                 if (current && current->tick && current->tick()) render();
+                else if (!current && home_dx != 0) render();
                 background_step();
                 usleep(50000);
             }

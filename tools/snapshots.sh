@@ -33,7 +33,8 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
   4d616b746162 02:00:00:00:04:00 -83 2 2412 0 0 > "$NUR_WIFI_DIR/wifi_scan"
 
 shot home
-for app in clock calculator notes weather network monitor settings about store browser; do shot "$app" --open "$app"; done
+for app in clock calculator notes weather network monitor settings about store browser calendar; do shot "$app" --open "$app"; done
+shot home-page2 --swipe 600,900,100,900 --wait 1
 # Kalkulyator: 12 × 3 = ni bosish (720x1440 koordinatalarida)
 shot calculator-12x3 --open calculator --tap 101,1056 --tap 268,1056 --tap 602,736 --tap 435,1056 --tap 602,1222
 # Eslatma: + tugmasi, matn yozish (klaviatura ochiq)
