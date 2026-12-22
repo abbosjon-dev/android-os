@@ -406,6 +406,27 @@ so'rov tanasi ham `ArrayBuffer` bo'lishi mumkin. UTF-8 kodlash/dekodlash C'da (`
 (`multipart/form-data` chegarasi bilan), `Response` (baytlar asosida), `TextEncoder`/`TextDecoder`
 prelude'da JS bilan yozilgan.
 
+**SVG** (`svg.c`). O'zimizning kichik XML tahlilchisi (20 000 tugungacha, `CDATA`, izohlar,
+`&...;` belgilar) daraxt quradi, keyin `canvas.c` 2D dvigateli bilan chiziladi: `path` (barcha
+buyruqlar, yoylar `A` — markaz parametrlariga o'giriladi), `rect` (`rx/ry`), `circle`, `ellipse`,
+`line`, `polyline`, `polygon`, `text`/`tspan`, `g`, `use` → `symbol` (aylanma havolalar
+tekshiriladi), ichma-ich `svg`. Uslublar meros bo'ladi: `fill`, `stroke`, chiziq qalinligi/uchlari,
+`opacity`, `fill-rule`, `currentColor`, `display`/`visibility`, shrift. Atributlar, `style=""` va
+oddiy `<style>` qoidalari (teg/`.class`/`#id`). `transform` (`matrix`, `translate`, `scale`,
+`rotate(a,cx,cy)`, `skewX/Y`), `viewBox` + `preserveAspectRatio`, chiziqli/radial gradientlar
+(`href` meros, `objectBoundingBox`, `gradientTransform`). SVG uch yo'l bilan keladi: `<img src=x.svg>`
+(`image_decode` ichida aniqlanadi), sahifa ichidagi `<svg>` (HTML tahlilchisi uni butunligicha
+`data:image/svg+xml;raw,` rasmga aylantiradi) va `data:` manzillar (`;base64`, `%XX`). Ichki SVG
+`currentColor` ni joylashtirishdan keyin ota element rangidan oladi; rang o'zgarsa (tungi rejim,
+`:hover`) qayta chiziladi. Vektor ekran zichligida (`html_css_scale`) chiziladi, shuning uchun aniq.
+
+**Gradient fonlar va soyalar**. `background`/`background-image` da `linear-gradient()` (burchak,
+`to right bottom` kabi yo'nalishlar) va `radial-gradient()` (markazdan eng uzoq burchakkacha), 8 tagacha
+rang nuqtasi (`%` pozitsiyalar, `transparent` bilan to'g'ri aralashish). Gradient tanlanmagan
+joylarda (matn kontrasti) o'rtacha rang ishlatiladi. `box-shadow` — birinchi tashqi soya (`x y blur
+spread rang`), `border-radius` ni kuzatadi. Ikkalasi ham `hdoc_t.decos` da saqlanadi (`HB_RECT.deco`),
+chizishda `gfx_gradient_rrect` va `gfx_shadow` bilan.
+
 **Web Storage** (`webstore.c`). Har manba (`https://host:port`) uchun alohida ombor, 1 MB.
 `localStorage` brauzer papkasida `storage/<xesh>.ls` fayllarida (atomar yozuv, fayl boshida manba
 nomi — xesh to'qnashuvini tekshirish uchun), `sessionStorage` varaq identifikatori (`sid`) bilan

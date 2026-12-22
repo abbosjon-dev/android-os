@@ -48,7 +48,7 @@ enum {
     CP2_GRIDCOLS = 1 << 9, CP2_GRIDCOL = 1 << 10, CP2_MAXH = 1 << 11, CP2_TRANSFORM = 1 << 12,
     CP2_TORIGIN = 1 << 13, CP2_BOXSIZING = 1 << 14, CP2_GRIDROW = 1 << 15, CP2_AREAS = 1 << 16,
     CP2_GRIDAREA = 1 << 17, CP2_GRIDROWS = 1 << 18, CP2_AUTOROWS = 1 << 19, CP2_OPACITY = 1 << 20,
-    CP2_ANIM = 1 << 21, CP2_TRANS = 1 << 22, CP2_CONTENT = 1 << 23,
+    CP2_ANIM = 1 << 21, CP2_TRANS = 1 << 22, CP2_CONTENT = 1 << 23, CP2_GRAD = 1 << 24, CP2_SHADOW = 1 << 25,
 };
 /* Vaqt funksiyasi (animation/transition-timing-function) */
 enum { CSS_EASE_LINEAR, CSS_EASE_BEZIER, CSS_EASE_STEPS };
@@ -68,6 +68,22 @@ enum { CSS_TP_TRANSFORM = 1, CSS_TP_OPACITY = 2 };
 #define CSS_MAX_TRANS 4
 #define CSS_Z_AUTO (-32768)
 enum { CSS_POS_STATIC, CSS_POS_RELATIVE, CSS_POS_ABSOLUTE, CSS_POS_FIXED, CSS_POS_STICKY };
+
+/* background-image: linear-gradient / radial-gradient (repeating- ham — takrorlanmaydi) */
+#define CSS_GRAD_STOPS 8
+typedef struct {
+    uint8_t kind;                  /* 0 — yo'q, 1 — chiziqli, 2 — radial */
+    uint8_t n;                     /* to'xtash nuqtalari */
+    int16_t angle;                 /* chiziqli: daraja (0 — yuqoriga, 180 — pastga) */
+    uint32_t col[CSS_GRAD_STOPS];
+    float off[CSS_GRAD_STOPS];     /* 0..1 (ko'rsatilmasa — teng taqsimlanadi) */
+} css_grad_t;
+
+/* box-shadow (birinchi tashqi soya) */
+typedef struct {
+    int16_t x, y, blur, spread;    /* CSS px */
+    uint32_t color;                /* alfa 0 — yo'q */
+} css_shadow_t;
 
 typedef struct {
     uint32_t set;        /* CP_* — qaysi xususiyatlar berilgan */
@@ -135,6 +151,8 @@ typedef struct {
     /* content (set2, ::before/::after): UTF-8; attr(x) — "\x01x\x01" ko'rinishida. none — content_none */
     char content[48];
     uint8_t content_none;
+    css_grad_t grad;                       /* set2 CP2_GRAD */
+    css_shadow_t shadow;                   /* set2 CP2_SHADOW */
 } css_decl_t;
 
 /* @keyframes bosqichi: off — 0..1; has: 1 — transform, 2 — opacity, 4 — o'z vaqt funksiyasi */

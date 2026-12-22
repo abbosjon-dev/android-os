@@ -22,6 +22,7 @@
 #include "../webstore.h"
 #include "../html.h"
 #include "../image.h"
+#include "../svg.h"
 #include "../net.h"
 #include "../notify.h"
 #include "../prefs.h"
@@ -96,6 +97,7 @@ typedef struct {
     uint32_t *disp;     /* ko'rsatish o'lchamida */
     int dw, dh;
     unsigned cgen;      /* canvas: disp qaysi holatdan olingan */
+    uint32_t color;     /* ichki SVG: qaysi currentColor bilan chizilgan */
 } img_t;
 static img_t *imgs;
 static int nimgs, img_dirty, img_gen, img_thread_on;
@@ -177,20 +179,71 @@ static void free_images(void) {
 }
 
 /* ---------- Rasm yuklovchi oqim ---------- */
+/* data: manzil mazmuni (malloc). ;base64 — base64, ;raw — o'zgarishsiz (ichki SVG), aks holda %XX. */
+static unsigned char *data_url(const char *u, size_t *len) {
+    const char *c = strchr(u, ',');
+    if (!c) return NULL;
+    int hl = (int)(c - u);
+    int b64 = memmem(u, (size_t)hl, ";base64", 7) != NULL, raw = memmem(u, (size_t)hl, ";raw", 4) != NULL;
+    const char *s = c + 1;
+    size_t n = strlen(s);
+    if (n > (8u << 20)) return NULL;
+    unsigned char *out = malloc(n + 1);
+    if (!out) return NULL;
+    size_t o = 0;
+    if (raw) { memcpy(out, s, n); o = n; }
+    else if (b64) {
+        unsigned acc = 0;
+        int bits = 0;
+        for (size_t i = 0; i < n; i++) {
+            int ch = (unsigned char)s[i], v;
+            if (ch >= 'A' && ch <= 'Z') v = ch - 'A';
+            else if (ch >= 'a' && ch <= 'z') v = ch - 'a' + 26;
+            else if (ch >= '0' && ch <= '9') v = ch - '0' + 52;
+            else if (ch == '+' || ch == '-') v = 62;
+            else if (ch == '/' || ch == '_') v = 63;
+            else if (ch == '%' && i + 2 < n && s[i + 1] == '3' && (s[i + 2] == 'D' || s[i + 2] == 'd')) break;
+            else if (ch == '=') break;
+            else continue;
+            acc = (acc << 6) | (unsigned)v;
+            bits += 6;
+            if (bits >= 8) { bits -= 8; out[o++] = (unsigned char)(acc >> bits); }
+        }
+    } else {
+        for (size_t i = 0; i < n; i++) {
+            if (s[i] == '%' && i + 2 < n && isxdigit((unsigned char)s[i + 1]) && isxdigit((unsigned char)s[i + 2])) {
+                char hx[3] = { s[i + 1], s[i + 2], 0 };
+                out[o++] = (unsigned char)strtol(hx, NULL, 16);
+                i += 2;
+            } else out[o++] = (unsigned char)s[i];
+        }
+    }
+    out[o] = 0;
+    *len = o;
+    if (!o) { free(out); return NULL; }
+    return out;
+}
+
 static void *img_worker(void *arg) {
     (void)arg;
     for (;;) {
         pthread_mutex_lock(&mu);
         int idx = -1, gen = img_gen;
-        char url[2048] = "";
+        char *url = NULL;
+        uint32_t color = 0;
         for (int i = 0; i < nimgs && i < MAX_IMGS && doc; i++)
             if (imgs[i].state == 0 && i < doc->nimgs) {
+                if (doc->imgs[i].svg_inline && !doc->imgs[i].color) continue; /* rang joylashtirishdan keyin */
+                url = strdup(doc->imgs[i].url ? doc->imgs[i].url : "");
+                if (!url) break;
                 idx = i;
                 imgs[i].state = 1;
-                snprintf(url, sizeof(url), "%s", doc->imgs[i].url);
+                color = doc->imgs[i].color;
+                imgs[i].color = color;
                 break;
             }
         int maxw = img_maxw;
+        float css_k = html_css_scale();
         if (idx < 0) { img_thread_on = 0; pthread_mutex_unlock(&mu); return NULL; }
         pthread_mutex_unlock(&mu);
 
@@ -203,8 +256,15 @@ static void *img_worker(void *arg) {
         {
             http_req_t irq = { .accept = "image/*,*/*;q=0.5", .cookies = 1 };
             st = http_request(url, &irq, &data, &len, 3u << 20, 15000, err, sizeof(err), NULL);
+        } else if (!strncasecmp(url, "data:", 5)) {
+            data = data_url(url, &len);
+            st = data ? 200 : -1;
         }
-        if (st == 200 && data) px = image_decode(data, len, maxw, 2000000, &w, &h, &ow, &oh);
+        free(url);
+        if (st == 200 && data) {
+            if (svg_is(data, len)) px = svg_render((const char *)data, len, css_k, maxw, 2000000, color ? color : 0xFF000000u, &w, &h, &ow, &oh);
+            else px = image_decode(data, len, maxw, 2000000, &w, &h, &ow, &oh);
+        }
         free(data);
 
         pthread_mutex_lock(&mu);
@@ -1330,7 +1390,22 @@ static void ensure_layout(rect_t pr) {
     html_view_h = pr.h - 2 * margin();
     html_view_margin = margin();
     html_layout(doc, w);
+    /* ichki SVG: rang (currentColor) endi ma'lum yoki o'zgargan — qayta chiziladi */
+    int restart = 0;
+    for (int i = 0; i < nimgs && i < doc->nimgs; i++) {
+        himg_t *di = &doc->imgs[i];
+        if (!di->svg_inline || !di->color) continue;
+        if (imgs[i].state == 0) restart = 1;
+        else if (imgs[i].state >= 2 && imgs[i].color != di->color) {
+            free(imgs[i].px);
+            free(imgs[i].disp);
+            imgs[i].px = imgs[i].disp = NULL;
+            imgs[i].state = 0;
+            restart = 1;
+        }
+    }
     pthread_mutex_unlock(&mu);
+    if (restart) start_images();
     lay_w = w;
     lay_dark = theme.dark;
 }
@@ -1388,7 +1463,34 @@ static void draw_image(surface_t *s, hbox_t *b, int x, int y, float al) {
 }
 
 /* CSS blok qutisi: fon, chegara (har tomoni alohida), yumaloq burchaklar. */
-static void draw_rect_box(surface_t *s, const hbox_t *b, int x, int y) {
+/* CSS gradientini 256 rangli jadvalga (oddiy alfa, rang oraliqlari chiziqli). */
+static void grad_lut(const css_grad_t *g, uint32_t lut[256]) {
+    if (g->n < 1 || g->n > CSS_GRAD_STOPS) { memset(lut, 0, 256 * sizeof(uint32_t)); return; }
+    for (int i = 0; i < 256; i++) {
+        float t = i / 255.0f;
+        int k = 0;
+        while (k + 1 < g->n && g->off[k + 1] < t) k++;
+        uint32_t a = g->col[k], b = g->col[k + 1 < g->n ? k + 1 : k];
+        float span = (k + 1 < g->n ? g->off[k + 1] : 1) - g->off[k];
+        float u = t <= g->off[0] ? 0 : span > 1e-5f ? (t - g->off[k]) / span : 1;
+        if (u < 0) u = 0;
+        if (u > 1) u = 1;
+        if (t >= g->off[g->n - 1]) { a = b = g->col[g->n - 1]; u = 0; }
+        /* shaffof rang bilan aralashishda kulrang chiqmasin — rang qo'shnidan olinadi */
+        uint32_t ca = a >> 24, cb = b >> 24;
+        uint32_t ra = (a >> 16) & 255, ga = (a >> 8) & 255, ba = a & 255, rb = (b >> 16) & 255, gb = (b >> 8) & 255, bb2 = b & 255;
+        if (!ca) { ra = rb; ga = gb; ba = bb2; }
+        if (!cb) { rb = ra; gb = ga; bb2 = ba; }
+        float w0 = (1 - u) * ca, w1 = u * cb, wt = w0 + w1;
+        uint32_t A = (uint32_t)(ca + (cb - (float)ca) * u + 0.5f);
+        uint32_t R = wt > 0 ? (uint32_t)((ra * w0 + rb * w1) / wt + 0.5f) : ra;
+        uint32_t G = wt > 0 ? (uint32_t)((ga * w0 + gb * w1) / wt + 0.5f) : ga;
+        uint32_t B = wt > 0 ? (uint32_t)((ba * w0 + bb2 * w1) / wt + 0.5f) : ba;
+        lut[i] = A << 24 | R << 16 | G << 8 | B;
+    }
+}
+
+static void draw_rect_box(surface_t *s, const hbox_t *b, int x, int y, float al) {
     if (b->w <= 0 || b->h <= 0) return;
     rect_t r = rect_make(x, y, b->w, b->h);
     int rad = b->radius;
@@ -1396,6 +1498,38 @@ static void draw_rect_box(surface_t *s, const hbox_t *b, int x, int y) {
     if (rad * 2 > b->h) rad = b->h / 2;
     int t = b->bw[0], ri = b->bw[1], bo = b->bw[2], l = b->bw[3];
     int uniform = t && t == ri && t == bo && t == l;
+    const hdeco_t *dc = b->deco > 0 && b->deco <= doc->ndeco ? &doc->decos[b->deco - 1] : NULL;
+    if (dc && (dc->scolor >> 24)) { /* box-shadow */
+        rect_t sr = rect_make(x + dc->sx - dc->spread, y + dc->sy - dc->spread, b->w + 2 * dc->spread, b->h + 2 * dc->spread);
+        if (sr.w > 0 && sr.h > 0)
+            gfx_shadow(s, sr, rad + dc->spread > 0 ? rad + dc->spread : 0, dc->blur > 0 ? dc->blur : 1, mul_alpha(dc->scolor, al));
+    }
+    if (dc && dc->grad.kind) { /* gradient fon: chegara ichida */
+        uint32_t lut[256];
+        grad_lut(&dc->grad, lut);
+        rect_t in = r;
+        int ir = rad;
+        if (uniform && rad > 0) {
+            gfx_fill_rrect(s, r, rad, b->bcolor);
+            in = rect_inset(r, t);
+            ir = rad - t > 0 ? rad - t : 0;
+        }
+        if (dc->grad.kind == 1) {
+            float a = dc->grad.angle * (float)M_PI / 180, sx = sinf(a), sy = -cosf(a);
+            float len = fabsf(in.w * sx) + fabsf(in.h * sy);
+            float cx = in.x + in.w * 0.5f, cy = in.y + in.h * 0.5f;
+            gfx_gradient_rrect(s, in, ir, lut, 0, cx - sx * len / 2, cy - sy * len / 2, cx + sx * len / 2, cy + sy * len / 2, al);
+        } else {
+            float R = sqrtf((float)in.w * in.w + (float)in.h * in.h) * 0.5f; /* farthest-corner */
+            gfx_gradient_rrect(s, in, ir, lut, 1, in.x + in.w * 0.5f, in.y + in.h * 0.5f, R, 0, al);
+        }
+        if (uniform && rad > 0) return;
+        if (t) gfx_fill_rect(s, rect_make(x, y, b->w, t), b->bcolor);
+        if (bo) gfx_fill_rect(s, rect_make(x, y + b->h - bo, b->w, bo), b->bcolor);
+        if (l) gfx_fill_rect(s, rect_make(x, y, l, b->h), b->bcolor);
+        if (ri) gfx_fill_rect(s, rect_make(x + b->w - ri, y, ri, b->h), b->bcolor);
+        return;
+    }
     if (rad > 0 && uniform) {
         if (b->color >> 24) { /* tashqi rang, ichida fon */
             gfx_fill_rrect(s, r, rad, b->bcolor);
@@ -1462,7 +1596,7 @@ static void draw_one(surface_t *s, hbox_t *b, const xf_t *mp, int ident, int ox,
                           WITH_ALPHA(b->color, (int)(110 * al)));
         break;
     case HB_RECT:
-        draw_rect_box(s, b, x, y);
+        draw_rect_box(s, b, x, y, al);
         break;
     case HB_IMG:
         draw_image(s, b, x, y, al);

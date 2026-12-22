@@ -48,5 +48,7 @@ void gfx_blit_alpha(surface_t *s, int x, int y, int w, int h, const uint32_t *px
 void gfx_mask(surface_t *s, int x, int y, int w, int h, const uint8_t *mask, int mstride, uint32_t c);
 /* Soya: yumshoq chegarali to'rtburchak. */
 void gfx_shadow(surface_t *s, rect_t r, int radius, int blur, uint32_t c);
+void gfx_gradient_rrect(surface_t *s, rect_t r, int radius, const uint32_t lut[256], int radial, float ax, float ay,
+                        float bx, float by, float alpha);
 
 #endif

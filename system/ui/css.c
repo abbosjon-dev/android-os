@@ -272,9 +272,194 @@ static int length_px(const char *v, int n, float *out) {
 static int16_t clamp_margin(float px) { return (int16_t)(px < 0 ? 0 : px > 120 ? 120 : px); }
 static uint8_t clamp_bw(float px) { return (uint8_t)(px < 0 ? 0 : px > 20 ? 20 : px + 0.5f); }
 
-/* ---------- grid ---------- */
 static int word_eq(const char *v, int n, const char *w);
 static int split_tokens(const char *v, int n, const char **tok, int *tl, int max);
+static int has_word(const char *v, int n, const char *w);
+
+/* ---------- gradient va soya ---------- */
+/* yuqori darajadagi vergullar bo'yicha bo'lish (qavslar ichidagisi hisobga olinmaydi) */
+static int split_commas(const char *v, int n, const char **tok, int *tl, int max) {
+    int k = 0, depth = 0;
+    const char *s = v;
+    for (int i = 0; i <= n && k < max; i++) {
+        if (i < n && v[i] == '(') depth++;
+        else if (i < n && v[i] == ')') depth--;
+        if (i == n || (v[i] == ',' && depth == 0)) {
+            const char *a = s, *b = v + i;
+            while (a < b && isspace((unsigned char)*a)) a++;
+            while (b > a && isspace((unsigned char)b[-1])) b--;
+            tok[k] = a;
+            tl[k++] = (int)(b - a);
+            s = v + i + 1;
+        }
+    }
+    return k;
+}
+
+static int parse_angle(const char *v, int n, float *deg) {
+    char buf[32];
+    if (n <= 0 || n > 31) return 0;
+    memcpy(buf, v, (size_t)n);
+    buf[n] = 0;
+    char *e;
+    float x = strtof(buf, &e);
+    if (e == buf || !isfinite(x)) return 0;
+    if (!strcasecmp(e, "deg")) *deg = x;
+    else if (!strcasecmp(e, "turn")) *deg = x * 360;
+    else if (!strcasecmp(e, "rad")) *deg = x * 57.29578f;
+    else if (!strcasecmp(e, "grad")) *deg = x * 0.9f;
+    else if (!*e && x == 0) *deg = 0;
+    else return 0;
+    return 1;
+}
+
+/* "to right bottom" va h.k. */
+static int parse_to_dir(const char *v, int n, float *deg) {
+    if (n < 3 || strncasecmp(v, "to", 2) || !isspace((unsigned char)v[2])) return 0;
+    int t = has_word(v, n, "top"), b = has_word(v, n, "bottom"), l = has_word(v, n, "left"), r = has_word(v, n, "right");
+    float a = 180;
+    if (t && r) a = 45; else if (b && r) a = 135; else if (b && l) a = 225; else if (t && l) a = 315;
+    else if (t) a = 0; else if (r) a = 90; else if (l) a = 270; else if (b) a = 180;
+    *deg = a;
+    return 1;
+}
+
+/* rang [foiz] — rang qismi va ixtiyoriy pozitsiya */
+static int parse_stop(const char *v, int n, uint32_t *c, float *off) {
+    *off = -1;
+    /* oxirgi so'z foiz bo'lishi mumkin (rgb(...) ichidagi bo'shliqlarga e'tibor) */
+    int depth = 0, sp = -1;
+    for (int i = 0; i < n; i++) {
+        if (v[i] == '(') depth++;
+        else if (v[i] == ')') depth--;
+        else if (depth == 0 && isspace((unsigned char)v[i])) sp = i;
+    }
+    int cn = n;
+    if (sp > 0) {
+        const char *q = v + sp + 1;
+        int ql = n - sp - 1;
+        char buf[24];
+        if (ql > 0 && ql < 24) {
+            memcpy(buf, q, (size_t)ql);
+            buf[ql] = 0;
+            char *e;
+            float x = strtof(buf, &e);
+            if (e != buf && *e == '%') { *off = x / 100; cn = sp; }
+            else if (e != buf && (!strcasecmp(e, "px") || !*e)) cn = sp; /* px pozitsiyalar — taxminan e'tiborsiz */
+        }
+        /* "red 10% 30%" kabi ikki pozitsiya — birinchisi */
+        int sp2 = -1;
+        for (int i = 0; i < cn; i++) if (isspace((unsigned char)v[i])) sp2 = i;
+        if (sp2 > 0 && cn != n) {
+            char buf2[24];
+            int l2 = cn - sp2 - 1;
+            if (l2 > 0 && l2 < 24) {
+                memcpy(buf2, v + sp2 + 1, (size_t)l2);
+                buf2[l2] = 0;
+                char *e;
+                float x = strtof(buf2, &e);
+                if (e != buf2 && *e == '%') { *off = x / 100; cn = sp2; }
+            }
+        }
+    }
+    while (cn > 0 && isspace((unsigned char)v[cn - 1])) cn--;
+    if (cn > 0 && word_eq(v, cn, "transparent")) { *c = 0; return 1; }
+    return css_color(v, cn, c);
+}
+
+/* v ichida *-gradient(...) bo'lsa — tahlil qiladi */
+static int parse_gradient1(const char *v, int n, css_grad_t *g);
+static int parse_gradient(const char *v, int n, css_grad_t *out) {
+    css_grad_t g;
+    if (!parse_gradient1(v, n, &g)) return 0;
+    *out = g;
+    return 1;
+}
+static int parse_gradient1(const char *v, int n, css_grad_t *g) {
+    const char *f = NULL;
+    int kind = 0;
+    for (int i = 0; i + 15 <= n; i++) {
+        if (!strncasecmp(v + i, "linear-gradient(", 16)) { f = v + i + 16; kind = 1; break; }
+        if (!strncasecmp(v + i, "radial-gradient(", 16)) { f = v + i + 16; kind = 2; break; }
+    }
+    if (!f) return 0;
+    int depth = 1;
+    const char *e = f;
+    while (e < v + n && depth) { if (*e == '(') depth++; else if (*e == ')') depth--; if (depth) e++; }
+    const char *tok[16];
+    int tl[16], k = split_commas(f, (int)(e - f), tok, tl, 16);
+    memset(g, 0, sizeof(*g));
+    g->kind = (uint8_t)kind;
+    g->angle = 180;
+    int i0 = 0;
+    float a;
+    if (k > 0 && kind == 1) {
+        if (parse_angle(tok[0], tl[0], &a) || parse_to_dir(tok[0], tl[0], &a)) { g->angle = (int16_t)fmodf(fmodf(a, 360) + 360, 360); i0 = 1; }
+    } else if (k > 0 && kind == 2) {
+        uint32_t c;
+        float o;
+        if (!parse_stop(tok[0], tl[0], &c, &o)) i0 = 1; /* shakl/o'lcham/joy — e'tiborsiz */
+    }
+    for (int i = i0; i < k && g->n < CSS_GRAD_STOPS; i++) {
+        uint32_t c;
+        float o;
+        if (!parse_stop(tok[i], tl[i], &c, &o)) continue;
+        g->col[g->n] = c;
+        g->off[g->n++] = o;
+    }
+    if (g->n < 2) { if (g->n == 1) { g->col[1] = g->col[0]; g->off[0] = 0; g->off[1] = 1; g->n = 2; } else return 0; }
+    /* ko'rsatilmagan pozitsiyalar: birinchi 0, oxirgi 1, oradagilar teng */
+    if (g->off[0] < 0) g->off[0] = 0;
+    if (g->off[g->n - 1] < 0) g->off[g->n - 1] = 1;
+    for (int i = 1; i < g->n; i++) {
+        if (g->off[i] >= 0) { if (g->off[i] < g->off[i - 1]) g->off[i] = g->off[i - 1]; continue; }
+        int j = i;
+        while (g->off[j] < 0) j++;
+        for (int q = i; q < j; q++) g->off[q] = g->off[i - 1] + (g->off[j] - g->off[i - 1]) * (q - i + 1) / (j - i + 1);
+    }
+    for (int i = 0; i < g->n; i++) g->off[i] = g->off[i] < 0 ? 0 : g->off[i] > 1 ? 1 : g->off[i];
+    return 1;
+}
+
+static uint32_t grad_mid(const css_grad_t *g) {
+    unsigned r = 0, gg = 0, b = 0, a = 0;
+    for (int i = 0; i < g->n; i++) {
+        r += (g->col[i] >> 16) & 255; gg += (g->col[i] >> 8) & 255; b += g->col[i] & 255; a += g->col[i] >> 24;
+    }
+    r /= g->n; gg /= g->n; b /= g->n; a /= g->n;
+    return (a << 24) | (r << 16) | (gg << 8) | b;
+}
+
+static int parse_shadow(const char *v, int n, css_shadow_t *sh) {
+    memset(sh, 0, sizeof(*sh));
+    if (word_eq(v, n, "none")) return 1;
+    const char *tok[8];
+    int tl[8], k = split_commas(v, n, tok, tl, 8);
+    for (int s = 0; s < k; s++) {
+        const char *w[8];
+        int wl[8], m = split_tokens(tok[s], tl[s], w, wl, 8);
+        float len[4];
+        int nl = 0, inset = 0;
+        uint32_t c = 0xA0000000u;
+        for (int i = 0; i < m; i++) {
+            float px;
+            if (word_eq(w[i], wl[i], "inset")) inset = 1;
+            else if (nl < 4 && length_px(w[i], wl[i], &px)) len[nl++] = px;
+            else css_color(w[i], wl[i], &c);
+        }
+        if (inset || nl < 2) continue;
+        for (int i = 0; i < nl; i++) len[i] = len[i] < -500 ? -500 : len[i] > 500 ? 500 : len[i];
+        sh->x = (int16_t)len[0];
+        sh->y = (int16_t)len[1];
+        sh->blur = (int16_t)(nl > 2 && len[2] > 0 ? len[2] : 0);
+        sh->spread = (int16_t)(nl > 3 ? len[3] : 0);
+        sh->color = c;
+        return 1;
+    }
+    return 1;
+}
+
+/* ---------- grid ---------- */
 
 /* Bitta ustun: 100px | 20% | 1fr | auto | minmax(a, b) | min-content | fit-content(...) */
 static int parse_track(const char *v, int n, uint8_t *unit, int16_t *val, int16_t *mn) {
@@ -1323,8 +1508,18 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
     } else if (!strcmp(prop, "color")) {
         uint32_t c;
         if (css_color(v, vl, &c)) { d->color = c; bit = CP_COLOR; }
+    } else if (!strcmp(prop, "background-image")) {
+        if (parse_gradient(v, vl, &d->grad)) { bit2 = CP2_GRAD; if (!(d->set & CP_BG)) { d->bg = grad_mid(&d->grad); bit = CP_BG; } }
+        else if (word_eq(v, vl, "none")) { memset(&d->grad, 0, sizeof(d->grad)); bit2 = CP2_GRAD; }
+    } else if (!strcmp(prop, "box-shadow") || !strcmp(prop, "-webkit-box-shadow")) {
+        if (parse_shadow(v, vl, &d->shadow)) bit2 = CP2_SHADOW;
+    } else if (!strcmp(prop, "background") && parse_gradient(v, vl, &d->grad)) {
+        bit2 = CP2_GRAD;
+        d->bg = grad_mid(&d->grad);
+        bit = CP_BG;
     } else if (!strcmp(prop, "background-color") || !strcmp(prop, "background")) {
         uint32_t c;
+        if (prop[10] == 0) { memset(&d->grad, 0, sizeof(d->grad)); bit2 = CP2_GRAD; } /* background: rang — gradient o'chadi */
         if (word_eq(v, vl, "none")) { d->bg = 0; bit = CP_BG; }
         else {
             const char *tok[12];
@@ -2348,6 +2543,8 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
             o->tr_set |= a;
         }
         if (m2 & CP2_CONTENT) { memcpy(o->content, d->content, sizeof(o->content)); o->content_none = d->content_none; }
+        if (m2 & CP2_GRAD) o->grad = d->grad;
+        if (m2 & CP2_SHADOW) o->shadow = d->shadow;
         if (m2 & CP2_AREAS) { o->narea = d->narea; o->arows = d->arows; o->acols = d->acols; memcpy(o->area, d->area, sizeof(o->area)); }
         o->set2 |= m2;
     }

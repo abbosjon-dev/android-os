@@ -49,7 +49,8 @@
 - [x] Brauzer: `<select>`, `<label>` bosish, `range`, CSS animatsiyalar (`@keyframes`, `transition`, `opacity`), fayllarni yuklab olish
 - [x] Brauzer: `<canvas>` 2D, sensorli hodisalar (`touch*`, `pointer*`), CSS psevdo-klasslar (`:nth-child`, `:not`, `:checked`, `:focus`…), atribut selektorlari, `+`/`~`
 - [x] Brauzer: `transform: rotate()`/`skew()`, `::before`/`::after`
-- [ ] Brauzer: SVG, `filter`, `box-shadow`
+- [x] Brauzer: SVG (ichki, `<img>`, `data:`), gradient fonlar, `box-shadow`
+- [ ] Brauzer: CSS `filter`, `text-shadow`, `@font-face`
 - [x] Galereya ilovasi (to'r, surish, chimdib kattalashtirish)
 - [x] Kalendar ilovasi (oy ko'rinishi, takrorlanuvchi tadbirlar, fon eslatmalari)
 - [x] Bosh ekran sahifalari (12 tadan ko'p ilova)

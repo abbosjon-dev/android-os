@@ -1,5 +1,6 @@
 /* Nur OS — rasm dekoderi (stb_image asosida). */
 #include "image.h"
+#include "svg.h"
 
 #include <stdlib.h>
 
@@ -71,6 +72,12 @@ uint32_t *image_decode(const unsigned char *data, size_t len, int max_w, int max
                        int *orig_h) {
     int iw, ih, comp;
     if (len > 0x7fffffff) return NULL;
+    if (svg_is(data, len)) { /* vektor: tabiiy o'lchamdan 2 baravar zichroq */
+        int ow = 0, oh = 0;
+        uint32_t *px = svg_render((const char *)data, len, 2.0f, max_w, max_px, 0xFF000000u, w, h, &ow, &oh);
+        if (px) { if (orig_w) *orig_w = ow; if (orig_h) *orig_h = oh; }
+        return px;
+    }
     if (!stbi_info_from_memory(data, (int)len, &iw, &ih, &comp)) return NULL;
     if ((long long)iw * ih > 40000000LL) return NULL; /* juda katta */
     unsigned char *rgba = stbi_load_from_memory(data, (int)len, &iw, &ih, &comp, 4);

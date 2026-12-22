@@ -341,6 +341,9 @@ static void parse_options(hdoc_t *d, hfield_t *f, const char *p, const char *end
     html_select_set(f, want >= 0 ? want : f->nopt ? 0 : -1);
 }
 
+static const char *inline_svg; /* handle_tag(T_IMG) uchun: <svg> manbasi */
+static int inline_svg_len;
+
 static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na) {
     if (closing) {
         if (tag == T_FORM) cur_form = -1;
@@ -361,15 +364,39 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
         const attr_t *src = attr_find(at, na, "src");
         const attr_t *ds = attr_find(at, na, "data-src");
         if (ds && ds->vl) src = ds;
-        if (!src || !src->vl) return;
-        add_link(d, src->val, src->vl); /* vaqtincha: url */
-        char *u = d->links[--d->nlinks];
+        char *u = NULL;
+        if (inline_svg) { /* <svg>…</svg> — manba to'g'ridan-to'g'ri */
+            static const char pre[] = "data:image/svg+xml;raw,";
+            u = malloc(sizeof(pre) + (size_t)inline_svg_len);
+            if (!u) return;
+            memcpy(u, pre, sizeof(pre) - 1);
+            memcpy(u + sizeof(pre) - 1, inline_svg, (size_t)inline_svg_len);
+            u[sizeof(pre) - 1 + inline_svg_len] = 0;
+        } else {
+            if (!src || !src->vl) return;
+            if (src->vl > 5 && !strncasecmp(src->val, "data:", 5)) { /* data: manzil — o'zgarishsiz */
+                u = malloc((size_t)src->vl + 1);
+                if (!u) return;
+                memcpy(u, src->val, (size_t)src->vl);
+                int n = decode_entities(u, src->vl);
+                u[n] = 0;
+            } else {
+                add_link(d, src->val, src->vl); /* vaqtincha: url */
+                u = d->links[--d->nlinks];
+            }
+        }
         GROW(d->imgs, d->nimgs, d->cimgs);
         himg_t *im = &d->imgs[d->nimgs];
         memset(im, 0, sizeof(*im));
         im->url = u;
+        im->svg_inline = inline_svg != NULL;
         im->attr_w = attr_int(attr_find(at, na, "width"));
         im->attr_h = attr_int(attr_find(at, na, "height"));
+        if (inline_svg) { /* foizli o'lchamlar e'tiborga olinmaydi */
+            const attr_t *aw = attr_find(at, na, "width"), *ah = attr_find(at, na, "height");
+            if (aw && memchr(aw->val, '%', (size_t)aw->vl)) im->attr_w = 0;
+            if (ah && memchr(ah->val, '%', (size_t)ah->vl)) im->attr_h = 0;
+        }
         a = d->nimgs++;
         const attr_t *alt = attr_find(at, na, "alt");
         c = alt && alt->vl ? pool_add(d, alt->val, alt->vl) : -1;
@@ -612,7 +639,28 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
             continue;
         }
         /* Ichidagi matni ko'rsatilmaydigan teglar (<noscript> — JavaScript yoqilgan bo'lsa) */
-        static const char *const skip[] = { "script", "style", "template", "svg", "math", "iframe",
+        if (!closing && !strcasecmp(name, "svg")) { /* ichki SVG — rasm sifatida */
+            int depth = 1;
+            const char *s = p;
+            while (depth > 0 && s < end) {
+                const char *o = find_ci(s, end, "<svg"), *cl = find_ci(s, end, "</svg");
+                if (!cl) { s = end; break; }
+                if (o && o < cl) { depth++; s = o + 4; }
+                else { depth--; s = cl + 5; }
+            }
+            const char *ge = s < end ? memchr(s, '>', (size_t)(end - s)) : NULL;
+            const char *se = ge ? ge + 1 : end;
+            if (tag_end[-1] == '/') se = p; /* <svg/> */
+            inline_svg = lt;
+            inline_svg_len = (int)(se - lt);
+            attr_t sat[24];
+            int sna = parse_attrs(ne, tag_end, sat, 24);
+            handle_tag(d, T_IMG, 0, sat, sna);
+            inline_svg = NULL;
+            p = se;
+            continue;
+        }
+        static const char *const skip[] = { "script", "style", "template", "math", "iframe",
                                             "object", "audio", "noembed", "noscript" };
         int skipped = 0;
         if (!closing)
@@ -755,7 +803,7 @@ void html_free(hdoc_t *d) {
         free(d->fields[i].opt_value);
     }
     free(d->links); free(d->imgs); free(d->forms); free(d->fields);
-    free(d->pool); free(d->ops); free(d->box); free(d->tfs); free(d->kfs);
+    free(d->pool); free(d->ops); free(d->box); free(d->tfs); free(d->kfs); free(d->decos);
     for (int i = 0; i < d->ncss_urls; i++) free(d->css_urls[i]);
     css_free(d->css);
     free(d->inl); free(d->ostyle); free(d->ostyle_ok); free(d->sib);
@@ -1067,6 +1115,7 @@ static void place_img(lay_t *L, int idx, int alt_off) {
     hbox_t *b = add_box(L, HB_IMG);
     if (!b) return;
     b->img = idx;
+    im->color = s->color;
     b->link = s->link;
     b->x = L->x;
     b->w = w;
@@ -2232,10 +2281,24 @@ static void apply_box(lay_t *L, st_t *s, const css_decl_t *cs, int t) {
         pad[0] = pad[2] = CSS(6);
         pad[1] = pad[3] = CSS(8);
     }
-    if ((bg || has_border) && !root) {
+    int has_grad = (cs->set2 & CP2_GRAD) && cs->grad.kind, has_shadow = (cs->set2 & CP2_SHADOW) && (cs->shadow.color >> 24);
+    if ((bg || has_border || has_grad || has_shadow) && !root) {
         hbox_t *b = add_box(L, HB_RECT);
         if (b) {
             b->x = L->lx; b->y = L->y; b->w = L->width - L->lx; b->h = 0; b->color = bg;
+            if (has_grad || has_shadow) {
+                hdoc_t *dd = L->d;
+                GROW(dd->decos, dd->ndeco, dd->cdeco);
+                hdeco_t *dc = &dd->decos[dd->ndeco];
+                memset(dc, 0, sizeof(*dc));
+                if (has_grad) dc->grad = cs->grad;
+                if (has_shadow) {
+                    dc->sx = CSS(cs->shadow.x); dc->sy = CSS(cs->shadow.y);
+                    dc->blur = CSS(cs->shadow.blur); dc->spread = CSS(cs->shadow.spread);
+                    dc->scolor = cs->shadow.color;
+                }
+                b->deco = ++dd->ndeco;
+            }
             uint32_t bc = (cs->bcolor >> 24) ? cs->bcolor | 0xFF000000u : s->color;
             if (theme.dark && luma(bc) > 150) bc = color_mix(bc, theme.divider, 200); /* och chiziqlar xira */
             b->bcolor = bc;
@@ -2699,6 +2762,7 @@ void html_layout(hdoc_t *d, int width) {
     s->clip = s->clipb = -1;
     s->tf = s->tfb = -1;
     d->ntf = 0;
+    d->ndeco = 0;
     d->nkf = 0;
     L.line_h = line_height(s->size);
     for (int i = 0; i < d->nops; i++) {

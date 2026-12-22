@@ -181,6 +181,36 @@ void gfx_shadow(surface_t *s, rect_t r, int radius, int blur, uint32_t c) {
     }
 }
 
+/* Gradient bilan to'ldirilgan yumaloq to'rtburchak. lut — 256 rang (oddiy alfa).
+ * Chiziqli: t = ((p - a)·(b - a)) / |b - a|²; radial: t = |p - a| / bx (ay — markaz y). */
+void gfx_gradient_rrect(surface_t *s, rect_t r, int radius, const uint32_t lut[256], int radial, float ax, float ay,
+                        float bx, float by, float alpha) {
+    int x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
+    if (!clip_rect(s, &x0, &y0, &x1, &y1)) return;
+    float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, hw = r.w * 0.5f, hh = r.h * 0.5f;
+    float rad = (float)imin(radius, imin(r.w, r.h) / 2);
+    float dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    if (!radial && !(l2 > 1e-6f)) l2 = 1e-6f;
+    if (radial && !(bx > 1e-3f)) bx = 1e-3f;
+    for (int y = y0; y < y1; y++) {
+        uint32_t *p = s->px + (size_t)y * s->stride;
+        float py = y + 0.5f;
+        int in_band = rad > 0 && (py < r.y + rad || py > r.y + r.h - rad);
+        for (int x = x0; x < x1; x++) {
+            float px = x + 0.5f, t;
+            if (radial) t = sqrtf((px - ax) * (px - ax) + (py - ay) * (py - ay)) / bx;
+            else t = ((px - ax) * dx + (py - ay) * dy) / l2;
+            int i = (int)(t * 255 + 0.5f);
+            i = i < 0 ? 0 : i > 255 ? 255 : i;
+            uint32_t c = lut[i];
+            float cov = alpha;
+            if (in_band) cov *= fclamp(0.5f - rrect_sdf(px, py, cx, cy, hw, hh, rad), 0.f, 1.f);
+            uint32_t a = (uint32_t)((c >> 24) * cov + 0.5f);
+            if (a) blend(&p[x], c, a);
+        }
+    }
+}
+
 void gfx_fill_circle(surface_t *s, float cx, float cy, float radius, uint32_t c) {
     int x0 = (int)floorf(cx - radius - 1), y0 = (int)floorf(cy - radius - 1);
     int x1 = (int)ceilf(cx + radius + 1), y1 = (int)ceilf(cy + radius + 1);

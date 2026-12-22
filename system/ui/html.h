@@ -42,7 +42,15 @@ typedef struct {
                         * HB_TF chizilmaydi: x,y,w,h — elementning chegara qutisi, off — doc->tfs indeksi;
                         * uning clip/tf maydonlari — tashqi kontekst. Bir element ham transform, ham overflow
                         * bo'lsa HB_CLIP ning tf'i shu HB_TF bo'ladi (kesish transform ichida). */
+    int deco;          /* HB_RECT: doc->decos indeksi + 1 (gradient fon, soya), 0 — yo'q */
 } hbox_t;
+
+/* blok bezagi: gradient fon (kind 0 — yo'q) va soya (CSS px emas — joylashuv pikselida) */
+typedef struct {
+    css_grad_t grad;
+    int sx, sy, blur, spread;
+    uint32_t scolor;   /* alfa 0 — soya yo'q */
+} hdeco_t;
 
 /* transform parametrlari (joylashuv pikselida): p' = o + s*(p - o) + t, o — markaz (origin) */
 typedef struct {
@@ -78,6 +86,8 @@ typedef struct {
     int nat_w, nat_h;      /* haqiqiy o'lcham (yuklangandan keyin), 0 — noma'lum */
     int canvas;            /* 1 — <canvas> (url bo'sh, piksellar cv da) */
     struct canvas *cv;     /* JS getContext() da yaratiladi */
+    uint32_t color;        /* currentColor (joylashtirishda yoziladi; SVG uchun) */
+    int svg_inline;        /* 1 — sahifa ichidagi <svg> (url = data:image/svg+xml;raw,…) */
 } himg_t;
 
 enum { HF_TEXT, HF_PASSWORD, HF_HIDDEN, HF_SUBMIT, HF_TEXTAREA, HF_BUTTON, HF_CHECKBOX, HF_RADIO, HF_SELECT, HF_RANGE };
@@ -164,6 +174,8 @@ typedef struct hdoc_s {
     int nbox, cbox;
     htf_t *tfs;              /* transform parametrlari (HB_TF.off) */
     int ntf, ctf;
+    hdeco_t *decos;          /* blok bezaklari (HB_RECT.deco - 1) */
+    int ndeco, cdeco;
     hkf_t *kfs;              /* animatsiya bosqichlari (htf_t.kf0) */
     int nkf, ckf;
     int height;
