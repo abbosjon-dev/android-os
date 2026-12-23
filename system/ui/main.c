@@ -31,6 +31,8 @@
 #include "../pkg/pkgfmt.h"
 #include "apps.h"
 #include "display.h"
+#include "audio.h"
+#include "runtime.h"
 #include "ipc.h"
 #include "keyboard.h"
 #include "net.h"
@@ -231,6 +233,7 @@ typedef struct {
     int has_frame;
     int wants_kbd, sent_kbd, sent_dark, sent_anim;
     int done_pending;          /* FRAME_DONE yuborilmagan (ilova fonda) */
+    audio_ring_t *aring;       /* ovoz halqasi (fd 5, mikserga ulangan) */
 } remote_t;
 
 static remote_t remotes[32];
@@ -293,12 +296,22 @@ static int remote_start(const app_t *a, remote_t *r) {
     if (mfd < 0 || ftruncate(mfd, (off_t)size) < 0) { close(sv[0]); close(sv[1]); if (mfd >= 0) close(mfd); return -1; }
     void *mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
     if (mem == MAP_FAILED) { close(sv[0]); close(sv[1]); close(mfd); return -1; }
+    /* Ovoz halqasi: alohida memfd (ilova faqat shu xotiraga yozadi) */
+    int afd = memfd_create("audio", MFD_CLOEXEC);
+    audio_ring_t *aring = NULL;
+    if (afd >= 0 && ftruncate(afd, (off_t)AUDIO_RING_SIZE) == 0) {
+        void *am = mmap(NULL, AUDIO_RING_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, afd, 0);
+        if (am != MAP_FAILED) aring = am;
+    }
+    if (aring) { aring->rate = 44100; aring->volume = 1000; }
     pid_t pid = fork();
     if (pid == 0) {
-        /* fd 3 — soket, fd 4 — umumiy xotira (avval yuqori raqamlarga ko'chiramiz) */
+        /* fd 3 — soket, fd 4 — umumiy xotira, fd 5 — ovoz (avval yuqori raqamlarga ko'chiramiz) */
         int s2 = fcntl(sv[1], F_DUPFD, 10), m2 = fcntl(mfd, F_DUPFD, 10);
+        int a2 = (aring && afd >= 0) ? fcntl(afd, F_DUPFD, 10) : -1;
         dup2(s2, IPC_SOCK_FD);
         dup2(m2, IPC_SHM_FD);
+        if (a2 >= 0) dup2(a2, IPC_AUDIO_FD);
         /* Cheklovlar: alohida uid, shaxsiy papka, ruxsatlar, seccomp (sandbox.c) */
         if (sandbox_enter(a->id, app_uid(a), effective_perms(a)) < 0) _exit(126);
         if (a->exec) { /* paketdagi resurslar: <exec papkasi>/res (res.h) */
@@ -313,7 +326,15 @@ static int remote_start(const app_t *a, remote_t *r) {
     }
     close(sv[1]);
     close(mfd);
-    if (pid < 0) { close(sv[0]); munmap(mem, size); return -1; }
+    if (afd >= 0) close(afd);
+    if (pid < 0) {
+        close(sv[0]);
+        munmap(mem, size);
+        if (aring) munmap(aring, AUDIO_RING_SIZE);
+        return -1;
+    }
+    r->aring = aring;
+    if (aring) mixer_add(aring);
     r->pid = pid;
     r->sock = sv[0];
     r->shm = mem;
@@ -326,7 +347,58 @@ static int remote_start(const app_t *a, remote_t *r) {
     return 0;
 }
 
+/* ---------- Media sessiya ("hozir yangramoqda") ---------- */
+static struct {
+    const app_t *app;   /* NULL — shell ichidagi ilova (NUR_INPROC / rasm rejimi) */
+    int state, permille;
+    char title[64], artist[96];
+} media;
+
+static void media_sync_lock(void) {
+    lock_media.active = media.state != MEDIA_NONE;
+    lock_media.playing = media.state == MEDIA_PLAYING;
+    lock_media.permille = media.permille;
+    snprintf(lock_media.title, sizeof(lock_media.title), "%s", media.title);
+    snprintf(lock_media.artist, sizeof(lock_media.artist), "%s", media.artist);
+}
+
+static void media_set(const app_t *a, const char *title, const char *artist, int state, int permille) {
+    media.app = a;
+    media.state = state == MEDIA_PLAYING || state == MEDIA_PAUSED ? state : MEDIA_NONE;
+    media.permille = permille < 0 ? 0 : permille > 1000 ? 1000 : permille;
+    snprintf(media.title, sizeof(media.title), "%s", title);
+    snprintf(media.artist, sizeof(media.artist), "%s", artist);
+    media_sync_lock();
+}
+
+static void inproc_media_hook(const char *title, const char *artist, int state, int permille) {
+    media_set(NULL, title, artist, state, permille);
+}
+
+static void remote_send(remote_t *r, ipc_msg_t *m);
+static remote_t *remote_of(const app_t *a);
+
+static void media_command(int cmd) {
+    if (media.state == MEDIA_NONE) return;
+    if (media.app) {
+        remote_t *r = remote_of(media.app);
+        if (r && r->pid > 0) {
+            ipc_msg_t m = { .type = MSG_MEDIA_CMD, .a = cmd };
+            remote_send(r, &m);
+        }
+        return;
+    }
+    for (int i = 0; i < nur_app_count; i++)
+        if (nur_apps[i]->media) nur_apps[i]->media(cmd);
+}
+
 static void remote_stop(remote_t *r) {
+    if (media.app && media.app == r->app) media_set(NULL, "", "", MEDIA_NONE, 0);
+    if (r->aring) {
+        mixer_remove(r->aring); /* mikser endi tegmaydi — xotirani bo'shatish xavfsiz */
+        munmap(r->aring, AUDIO_RING_SIZE);
+        r->aring = NULL;
+    }
     if (r->sock > 0) close(r->sock);
     if (r->shm) munmap(r->shm, (size_t)W * H * 4);
     r->app = NULL;
@@ -517,6 +589,15 @@ static int remote_read(const app_t *a, remote_t *r) {
             break;
         case MSG_ALERT:
             if (a->bg && !a->exec) alert_from(a);
+            changed = 1;
+            break;
+        case MSG_MEDIA:
+            m.text[sizeof(m.text) - 1] = 0;
+            m.text2[sizeof(m.text2) - 1] = 0;
+            /* boshqa ilova o'ynayotgan bo'lsa, faqat u to'xtagach yangisi egallaydi */
+            if (media.state == MEDIA_PLAYING && media.app && media.app != a && m.a != MEDIA_PLAYING) break;
+            if (m.a == MEDIA_NONE && media.app != a) break;
+            media_set(a, m.text, m.text2, m.a, m.b);
             changed = 1;
             break;
         case MSG_INSTALL:
@@ -837,12 +918,13 @@ static void go_home(void) {
 static float panel_pos, panel_target;
 static int panel_drag;
 
-static int panel_h(void) { return DP(820); }
+static int panel_media(void) { return media.state != MEDIA_NONE; }
+static int panel_h(void) { return DP(820) + (panel_media() ? DP(210) : 0); }
 static int panel_y(void) { return (int)((panel_pos - 1.0f) * panel_h()); }
 static int panel_visible(void) { return panel_pos > 0.001f || panel_drag; }
 static int panel_moving(void) { return !panel_drag && fabsf(panel_pos - panel_target) > 0.001f; }
 
-typedef struct { rect_t card, dark, anim, clear; } panel_layout_t;
+typedef struct { rect_t card, dark, anim, clear, media; int ny; } panel_layout_t;
 
 static panel_layout_t panel_layout(void) {
     panel_layout_t l;
@@ -851,7 +933,10 @@ static panel_layout_t panel_layout(void) {
     int tw = (W - DP(64) - DP(20)) / 2;
     l.dark = rect_make(DP(32), y0 + DP(220), tw, DP(120));
     l.anim = rect_make(DP(32) + tw + DP(20), y0 + DP(220), tw, DP(120));
-    l.clear = rect_make(W - DP(32) - DP(170), y0 + DP(380), DP(170), DP(56));
+    int my = panel_media() ? DP(210) : 0;
+    l.media = rect_make(DP(32), y0 + DP(370), W - DP(64), DP(180));
+    l.clear = rect_make(W - DP(32) - DP(170), y0 + DP(380) + my, DP(170), DP(56));
+    l.ny = y0 + my; /* bildirishnomalar bo'limi siljiydi */
     return l;
 }
 
@@ -883,15 +968,18 @@ static void draw_panel(surface_t *s) {
     panel_tile(s, l.dark, "Tungi rejim", theme.dark ? "Yoqilgan" : "Oʻchiq", theme.dark);
     panel_tile(s, l.anim, "Animatsiyalar", ui_animations() ? "Yoqilgan" : "Oʻchiq", ui_animations());
 
-    text_draw(s, FONT_SEMIBOLD, DP(22), DP(36), l.card.y + DP(392), theme.text2, "BILDIRISHNOMALAR");
+    if (panel_media())
+        ui_media_card(s, l.media, media.title, media.artist[0] ? media.artist : "Nomaʼlum ijrochi", media.state == MEDIA_PLAYING,
+                      media.permille, theme.bg, theme.text, theme.text2);
+    text_draw(s, FONT_SEMIBOLD, DP(22), DP(36), l.ny + DP(392), theme.text2, "BILDIRISHNOMALAR");
     int n = notify_count();
     if (n > 0) text_draw_in(s, FONT_MEDIUM, DP(24), l.clear, ALIGN_RIGHT, theme.accent, "Tozalash");
     if (n == 0)
-        text_draw_in(s, FONT_REGULAR, DP(26), rect_make(0, l.card.y + DP(500), W, DP(60)), ALIGN_CENTER, theme.text2,
+        text_draw_in(s, FONT_REGULAR, DP(26), rect_make(0, l.ny + DP(500), W, DP(60)), ALIGN_CENTER, theme.text2,
                      "Yangi bildirishnoma yoʻq");
     for (int i = 0; i < n && i < 3; i++) {
         const notification_t *nt = notify_get(i);
-        rect_t r = rect_make(DP(32), l.card.y + DP(450) + i * DP(104), W - DP(64), DP(92));
+        rect_t r = rect_make(DP(32), l.ny + DP(450) + i * DP(104), W - DP(64), DP(92));
         gfx_fill_rrect(s, r, DP(24), theme.bg);
         text_draw(s, FONT_SEMIBOLD, DP(23), r.x + DP(24), r.y + DP(12), theme.text, nt->app);
         text_draw(s, FONT_REGULAR, DP(23), r.x + DP(24), r.y + DP(48), theme.text2, nt->text);
@@ -926,6 +1014,8 @@ static int panel_handle(const event_t *ev) {
                 if (ui_tapped(ev, l.dark)) theme_toggle();
                 else if (ui_tapped(ev, l.anim)) ui_set_animations(!ui_animations());
                 else if (notify_count() > 0 && ui_tapped(ev, l.clear)) notify_clear();
+                else if (panel_media() && ui_media_card_hit(l.media, ev->x, ev->y)) media_command(ui_media_card_hit(l.media, ev->x, ev->y));
+                else if (panel_media() && media.app && rect_contains(l.media, ev->x, ev->y)) { panel_target = 0; open_app(media.app); }
                 else if (!rect_contains(l.card, ev->x, ev->y)) panel_target = 0;
             } else {
                 panel_target = panel_pos > (panel_target == 1 ? 0.75f : 0.3f) ? 1.0f : 0.0f;
@@ -1043,6 +1133,28 @@ static void inproc_alert(void) {
 
 /* Fon ishi bor ichki ilovalar: jarayon rejimida fonda ishga tushiriladi (yiqilsa 30 s dan keyin qayta),
  * shell ichida esa bg() ni o'zimiz chaqiramiz. */
+/* Ovoz: shell ichidagi ilovalarni to'ldirish (NUR_INPROC, rasm rejimi), balandlik.
+ * Qaytaradi: hozir ovoz chiqyaptimi (holat qatoridagi belgi uchun). */
+static audio_ring_t *local_ring;
+static int audio_step(void) {
+    mixer_set_master(prefs_get_int(PREF_VOLUME, VOLUME_DEFAULT));
+    if (!use_remote) {
+        if (!local_ring) {
+            local_ring = calloc(1, AUDIO_RING_SIZE);
+            if (!local_ring) return 0;
+            audio_attach(local_ring);
+            mixer_add(local_ring);
+        }
+        for (int i = 0; i < nur_app_count; i++) nur_audio_pump(nur_apps[i]);
+    }
+    if (!use_remote) ui_status_audio = mixer_active(); /* rasm rejimi: holat qatori */
+    return mixer_active();
+}
+
+static void notify_sound(void) {
+    if (prefs_get_int(PREF_SOUNDS, 1)) mixer_chime(0);
+}
+
 static int background_step(void) {
     static double last_run, last_try[64];
     double t = now_s();
@@ -1235,6 +1347,8 @@ static void setup(int w, int h, const char *fonts) {
     sandbox_media_init();
     prefs_load();
     theme_set(prefs_get_int("dark_mode", 0));
+    mixer_start();
+    notify_sound_fn = notify_sound;
     if (font_init(fonts) < 0) fprintf(stderr, "shell: shriftlar yuklanmadi — matn ko'rinmaydi\n");
     frame = surface_create(W, H);
     layer = surface_create(W, H);
@@ -1243,6 +1357,8 @@ static void setup(int w, int h, const char *fonts) {
     apps_refresh();
     lock_init(W, H);
     lock_changed_hook = lock_changed;
+    lock_media_cmd = media_command;
+    ui_media_hook = inproc_media_hook;
     ui_lock_hook = lock_setup;
     ui_alert_hook = inproc_alert;
     if (prefs_get_int(PREF_LOCK_PIN, 0) != lock_has_pin()) prefs_set_int(PREF_LOCK_PIN, lock_has_pin());
@@ -1315,6 +1431,7 @@ static int run_snapshot(int argc, char **argv, const char *fonts) {
                 if (current && current->tick && current->tick()) render();
                 else if (!current && home_dx != 0) render();
                 background_step();
+                audio_step();
                 usleep(50000);
             }
         } else if (!strcmp(argv[i], "--hold") && i + 1 < argc) {
@@ -1405,6 +1522,8 @@ int main(int argc, char **argv) {
         }
         if (background_step()) dirty = 1;
         if (idle_check()) dirty = 1;
+        int audio_busy = audio_step();
+        if (audio_busy != ui_status_audio) { ui_status_audio = audio_busy; dirty = 1; }
         if (screen_off) {
             if (dirty) { gfx_clear(frame, RGB(0, 0, 0)); display_present(d, frame); }
             dirty = 0;
@@ -1421,6 +1540,7 @@ int main(int argc, char **argv) {
         if (busy) timeout = 12;
         else if (current && !remote_of(current) && current->tick) timeout = 33;
         else if (use_remote) timeout = 250; /* yiqilgan ilovalarni tekshirish uchun */
+        if (!use_remote && audio_busy && timeout > 80) timeout = 80;
 
         struct pollfd pfd[INPUT_MAX_DEVICES + 32];
         int fds[INPUT_MAX_DEVICES];

@@ -58,6 +58,9 @@
 - [x] Fayllar ilovasi va umumiy xotira (`PERM_STORAGE`)
 - [x] Soat: budilnik va taymer (fon rejimida ishlaydi)
 - [x] Qulf ekrani: PIN kod, yoqish tugmasi, ekranni avtomatik o'chirish
+- [x] Ovoz: virtio-sound, o'zimizning ALSA klienti va mikser, media boshqaruvi (panel, qulf ekrani)
+- [x] Musiqa ilovasi (MP3, OGG, WAV; teglar va muqova, fonda ijro)
+- [ ] Ovoz: mikrofon (yozib olish), brauzerda `<audio>`, Bluetooth
 
 ## 4-bosqich: haqiqiy telefon
 - [x] arm64 yig'ish (`qemu-system-aarch64` bilan sinov: UI, tarmoq, HTTPS, sandbox, Do'kon)

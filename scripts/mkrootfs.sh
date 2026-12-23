@@ -23,6 +23,9 @@ install -m 0755 "$OUT/target/wifid" "$FS/system/bin/wifid"
 install -m 0755 "$OUT/target/pkg" "$FS/system/bin/pkg"
 install -m 0644 "$ROOT"/assets/fonts/*.otf "$FS/system/fonts/"
 install -m 0644 "$ROOT/assets/fonts/OFL.txt" "$FS/system/fonts/"
+# Namunaviy musiqa (Musiqa ilovasi /system/media ni ham ko'radi)
+mkdir -p "$FS/system/media"
+install -m 0644 "$ROOT"/assets/media/* "$FS/system/media/"
 
 # HTTPS uchun ildiz sertifikatlar (Mozilla CA to'plami, kompyuterning ca-certificates paketidan).
 CACERTS="${CACERTS:-/etc/ssl/certs/ca-certificates.crt}"
@@ -61,7 +64,7 @@ printf '127.0.0.1 localhost\n10.0.2.2 repo.nur.test\n' > "$FS/etc/hosts"
 
 cat > "$FS/system/etc/os-release" <<EOF
 NAME="Nur OS"
-VERSION="1.8"
+VERSION="1.9"
 ID=nur
 EOF
 

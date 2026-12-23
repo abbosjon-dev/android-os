@@ -1,0 +1,2 @@
+Tong.mp3, Shamol.ogg, Yulduzlar.wav — Nur OS loyihasi uchun dasturiy sintez qilingan namunaviy
+kuylar (Python, sinus generatorlari). Mualliflik huquqidan voz kechilgan (CC0).

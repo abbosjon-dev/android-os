@@ -7,6 +7,9 @@ Android framework ham, Google xizmatlari ham yo'q.
 > "Nur OS" — vaqtinchalik nom. Uni `system/ui/ui.h` (`OS_NAME`) va `system/init/init.c` ichida almashtirish mumkin.
 
 <p>
+<img src="docs/images/music.png" width="200">
+<img src="docs/images/music-list.png" width="200">
+<img src="docs/images/lock-music.png" width="200">
 <img src="docs/images/browser-fonts.png" width="200">
 <img src="docs/images/browser-filter.png" width="200">
 <img src="docs/images/browser-svg.png" width="200">
@@ -69,15 +72,16 @@ Android framework ham, Google xizmatlari ham yo'q.
 
 *(Rasmlar QEMU emulyatorida (x86_64 va arm64), Android Common Kernel 6.12 ustida ishlayotgan tizimdan olingan.)*
 
-## Hozir nima bor (v1.8)
+## Hozir nima bor (v1.9)
 
 | Qism | Tavsif |
 |---|---|
-| **Kernel** | Android Common Kernel `android16-6.12`, QEMU uchun sozlangan (virtio-gpu, virtio-input, binder). **x86_64 va arm64** |
+| **Kernel** | Android Common Kernel `android16-6.12`, QEMU uchun sozlangan (virtio-gpu, virtio-input, virtio-sound, binder). **x86_64 va arm64** |
 | **init** | O'zimizning PID 1: fayl tizimlarini ulaydi, xizmatlarni ishga tushiradi va yiqilsa qayta ishga tushiradi, qayta yuklash va o'chirishni bajaradi |
 | **shell** | O'zimizning grafik qobiq va kompozitor: 2D renderer (anti-aliasing, gradient, soya), Inter shrifti, sensorli ekran, animatsiyalar |
 | **Ekran (DRM/KMS)** | To'g'ridan-to'g'ri DRM/KMS: dumb buffer, page flip, vsync. DRM bo'lmasa `/dev/fb0` ga qaytadi |
 | **Alohida jarayonlar** | Har bir ilova o'z jarayonida (`apphost`) ishlaydi. Ilova qulasa, faqat o'zi yopiladi: qobiq ishlashda davom etadi va "… kutilmaganda toʻxtadi" degan bildirishnoma chiqaradi |
+| **Ovoz** | O'zimizning ALSA klienti (libasound'siz, to'g'ridan-to'g'ri `ioctl`), qobiqdagi **mikser**: ilovalar ovozni umumiy xotiradagi halqa bufer orqali beradi (qulf ham, tizim chaqiruvi ham yo'q), qobiq ularni qayta namunalab (8–192 kHz → 48 kHz) aralashtiradi. Umumiy balandlik va bildirishnoma ovozi (Sozlamalar → Ovoz), ovoz chiqayotganda holat qatorida nota belgisi. **"Hozir yangramoqda"** kartochkasi tezkor panelda va qulf ekranida (PIN so'ramasdan pauza/keyingi/oldingi) |
 | **Tarmoq** | `netd`: o'zimizning DHCP klienti (IP, shlyuz, DNS). O'zimizning DNS resolver (`/etc/hosts` bilan) va HTTP/1.1 klienti (GET/POST) |
 | **Wi-Fi** | `wifid`: o'zimizning nl80211 klienti (libnl'siz), tarmoqlarni qidirish, **WPA2-PSK** va **WPA3-SAE** (SAE "Dragonfly" va 4 bosqichli kalit almashinuvi o'zimizniki, PMF majburiy, mbedTLS kriptografiyasi), ochiq tarmoqlar, DHCP, saqlangan tarmoqlarga avtomatik ulanish, **yashirin tarmoqlar** (nomi bilan qo'shish, yo'naltirilgan qidiruv), noto'g'ri parolni aniqlash. Sozlamalar → Wi-Fi |
 | **Brauzer** | O'zimizning HTML dvigateli: matn, sarlavhalar, ro'yxatlar, havolalar, rasmlar (PNG/JPEG/GIF), formalar (qidiruv, GET/POST), tarix, HTTPS qulfi. **CSS**: `<style>`, tashqi `<link>` jadvallar, `style=""`; selektorlar (teg, `.class`, `#id`, avlod/bola), spetsifiklik, `!important`, `@media`; rang, fon, shrift, tekislash, `display`, chekinishlar, **`padding`, `border` (har tomon alohida), `border-radius`, `max-width`, `margin: auto`**. **Varaqlar** (8 tagacha, har biri o'z tarixi bilan), havolani uzoq bosib "Yangi varaqda ochish" / "Havolani nusxalash". **Ikki barmoq bilan kattalashtirish** (pinch zoom). **Flexbox** (`display:flex`, yo'nalish, `flex-wrap`, `justify-content`, `align-items`, `gap`, `flex-grow`/`flex-basis`). **JavaScript** (QuickJS): DOM (`getElementById`, `querySelector`, `createElement`, `innerHTML`, `classList`, `style`, `dataset`…), `addEventListener`/`onclick`, `click`/`submit`/`input` hodisalari, `setTimeout`/`setInterval`, tashqi `<script src>`; har sahifa alohida muhitda, xotira (64 MB) va vaqt chegarasi bilan. **`fetch`** va **`XMLHttpRequest`** (GET/POST/PUT…, JSON, `URL`, `URLSearchParams`, `Headers`), **CORS** tekshiruvi, HTTPS sahifadan HTTP so'rov bloklanadi. **Cookie'lar** (`Set-Cookie`, `document.cookie`, `HttpOnly`, `Secure`, muddat; diskda saqlanadi, bosh sahifadan tozalash). **CSS `position`** (`relative`, `absolute`, `fixed`, `top/right/bottom/left`, `inset`) va **`z-index`**, `height`/`min-height`. **CSS grid** (`grid-template-columns`: px, %, `fr`, `auto`, `minmax()`, `repeat()`, `repeat(auto-fill, …)`; `grid-column: span N` / `1 / -1`; `gap`). **`overflow: hidden`** (ichma-ich kesish) va **`overflow: auto/scroll`** — blok ichida barmoq bilan aylantirish (inersiya bilan, chetga yetganda sahifa aylanadi), `max-height`. **`localStorage`** (diskda, har sayt uchun 1 MB) va **`sessionStorage`** (varaq uchun). JS: `scrollTop`/`scrollLeft`, `scrollHeight`, `clientHeight`, `offsetTop`…, `getBoundingClientRect()`, `scrollIntoView()`, `window.scrollTo`/`scrollY`. **WebSocket** (`ws://` va `wss://`, matn va binar xabarlar, bo'laklangan xabarlar, ping/pong, subprotokollar, cookie va `Origin`; HTTPS sahifadan `ws://` bloklanadi). **CSS `transform`** (`translate`, `scale`, `matrix`, `transform-origin`; bosish va maydonlar ham o'zgartirilgan joyda ishlaydi), blok `width` va `box-sizing`. **Grid**: `grid-row`, `grid-area`, `grid-template-areas`, `grid-template-rows`/`grid-auto-rows`, avtomatik joylashtirish (bo'sh kataklarni to'ldiradi). **Checkbox va radio** (guruhlar, `checked`, `change` hodisasi, forma yuborish). **`Blob`/`File`**, **`FormData`** (formadan yoki qo'lda; `multipart/form-data` bilan yuboriladi), **`TextEncoder`/`TextDecoder`**, `atob`/`btoa`; `fetch`/XHR binar javoblar (`arrayBuffer()`, `blob()`, `responseType`), WebSocket `binaryType = 'blob'`. **`<select>`** (pastdan chiquvchi tanlash oynasi, `selectedIndex`, `options`), **`<input type=range>`** (`min`/`max`/`step`, barmoq bilan surish, `input`/`change`), **`<label>`** bosish (`for` yoki ichidagi maydon). **CSS animatsiyalar**: `opacity` (guruh shaffofligi, avlodlarga ko'paytiriladi), **`@keyframes`** va `animation` (davomiylik, kechikish, takror, `alternate`, `fill-mode`, `paused`, `ease`/`cubic-bezier()`/`steps()`), **`transition`** (`transform` va `opacity`; JS sinf yoki uslubni o'zgartirsa silliq o'tadi), `animationstart`/`animationend`/`transitionend` hodisalari. **Yuklab olish**: HTML bo'lmagan fayllar `Yuklanmalar` papkasiga saqlanadi (`Content-Disposition` nomi bilan). **`<canvas>` 2D**: yo'llar, `arc`/`bezierCurveTo`/`ellipse`/`roundRect`, anti-aliasing bilan to'ldirish (`nonzero`/`evenodd`) va chiziq (`lineJoin`, `lineCap`), chiziqli va radial gradientlar, `translate`/`rotate`/`scale`/`setTransform`, `clip`, `globalAlpha`, `globalCompositeOperation`, `fillText` (burilgan matn ham), `measureText`, `drawImage`, `getImageData`/`putImageData`, `Path2D`, `isPointInPath`; ekran zichligida chiziladi. **Sensorli hodisalar**: `touchstart`/`touchmove`/`touchend`, `pointer*`, `mouse*` (koordinatalar bilan), `preventDefault()` aylantirishni to'xtatadi. **CSS psevdo-klasslar**: `:first-child`, `:last-child`, `:nth-child(2n+1)`, `:nth-of-type`, `:only-child`, `:not()`, `:is()`, `:where()`, `:checked`, `:disabled`, `:enabled`, `:focus`, `:empty`, `:root`; **atribut selektorlari** (`[type=checkbox]`, `^=`, `$=`, `*=`, `~=`, `\|=`, `i`), **`+` va `~`** kombinatorlari — CSS'da ham, `querySelector`/`matches`/`closest` da ham. **`::before`/`::after`** psevdo-elementlari (`content`: matn, `\XXXX` belgilar, `attr()`, `open-quote`/`close-quote`). **`transform: rotate()`/`skew()`** (`rotate3d` z o'qi bo'yicha, `matrix()` burilish bilan): burilgan element alohida qatlamga chizilib, shaffofligi saqlangan holda silliq (bilinear) burib qo'yiladi; `@keyframes` va `transition` burilishni ham animatsiya qiladi, bosish burilgan joyda ishlaydi. **SVG**: sahifa ichidagi `<svg>`, `<img src="x.svg">` va `data:` manzillar (`base64`, `%XX`); yo'llar (yoylar bilan), shakllar, matn, `use`/`symbol`, `transform`, `viewBox`, chiziqli va radial gradientlar, `<style>` qoidalari, `currentColor` (ikonkalar matn rangini oladi); ekran zichligida aniq chiziladi. **Gradient fonlar** (`linear-gradient()` burchak/yo'nalish bilan, `radial-gradient()`, `transparent`) va **`box-shadow`** (xira soya, `spread`, yumaloq burchaklar bilan). **Veb-shriftlar**: `@font-face` (TTF, OTF, WOFF; og'irlik va kursiv bo'yicha tanlash), `font-family`; belgisi yo'q harflar Inter'dan olinadi; ishonchsiz shrift fayllari yuklashdan oldin to'liq tekshiriladi. **`text-shadow`** (xira yoki qattiq). **CSS `filter`**: `blur`, `grayscale`, `sepia`, `saturate`, `hue-rotate`, `invert`, `brightness`, `contrast`, `opacity`, `drop-shadow` (bir nechtasini ketma-ket, `transform` bilan birga). Rasmlar CSS `width`/`height` ni hisobga oladi |
@@ -97,6 +101,7 @@ Android framework ham, Google xizmatlari ham yo'q.
 | **Fayllar** | Umumiy xotira `/data/media` (`Yuklanmalar`, `Hujjatlar`, `Rasmlar`): ko'rish, saralash (nom/sana/hajm), papka va matn fayli yaratish, nomini o'zgartirish, nusxa olish/ko'chirish, o'chirish, matnni tahrirlash, rasmlarni ko'rish, xotira hajmi. Faqat **`Xotira`** ruxsati (`PERM_STORAGE`) bor ilovalar kira oladi (umumiy guruh `media`, setgid papkalar) |
 | **Galereya** | Umumiy xotiradagi barcha rasmlar (eng yangisi birinchi) uch ustunli to'rda, kichik nusxalar fonda tayyorlanadi. To'liq ekranli ko'ruvchi: chapga/o'ngga surish, **ikki marta teginish yoki chimdish bilan kattalashtirish** (8× gacha), surib ko'rish, ma'lumot (o'lcham, hajm, sana, joyi) va o'chirish |
 | **Soat** | Soat, **budilnik** (12 tagacha, hafta kunlari, takrorlash), sekundomer (aylanalar, eng tez/sekin), **taymer** (tayyor vaqtlar, progress halqasi). Ilova yopiq bo'lsa ham qobiq uni fonda ishga tushirib turadi: vaqt kelganda ekran yonadi va jiringlash oynasi ochiladi ("5 daqiqadan keyin" bilan) |
+| **Musiqa** | Umumiy xotiradagi **MP3, OGG Vorbis va WAV** fayllar (fon oqimida qidiriladi), ID3v2 va Vorbis teglari (nom, ijrochi, albom, **muqova rasmi**), davomiylik. Pleyer: jarayon chizig'ini surish, oldingi/keyingi, aralash, takrorlash (hammasi / bittasi), tizim ovoz balandligi. **Fonda ijro** — ilova yopilganda va ekran qulflanganda ham davom etadi; qo'shiqlar orasida chastota o'zgarsa uzilishsiz o'tadi. Uchta namunaviy kuy (o'zimiz sintez qilganmiz, CC0) |
 | **Kalendar** | Oy ko'rinishi (yonga surib yoki strelkalar bilan oy almashtirish, "Bugun"), kunlik tadbirlar ro'yxati, tadbir qo'shish/tahrirlash/o'chirish: nom, sana, vaqt yoki butun kun, **eslatma** (vaqtida, 10 daqiqa, 1 soat, 1 kun oldin), **takrorlash** (har hafta/oy/yil), rang. O'zbekistonning rasmiy bayramlari belgilangan. Eslatmalar ilova yopiq bo'lsa ham keladi (qobiq uni fonda ishga tushiradi) |
 | **Bosh ekran** | Ilovalar **sahifalarga** bo'linadi: yonga surib almashtiriladi, pastda sahifa nuqtalari (o'rnatilgan paketlar ham keyingi sahifalarda chiqadi) |
 | **Ilovalar** | Soat, Kalkulyator, Eslatmalar, **Ob-havo** (internetdan, 8 ta shahar), **Tarmoq** (holat va internetni tekshirish), Monitor (CPU, xotira, jarayonlar), Sozlamalar (Wi-Fi bilan), Haqida, **Do'kon**, **Brauzer**, **Fayllar**, **Galereya**, **Kalendar** |
@@ -120,6 +125,13 @@ sudo apt install gcc-aarch64-linux-gnu qemu-system-arm
 
 make ARCH=arm64          # out/arm64/: kernel Image, rootfs (busybox avtomatik yuklab olinadi)
 make ARCH=arm64 run      # KVM'siz emulyatsiya — sekinroq yuklanadi
+```
+
+**Ovoz** (QEMU 8.2+, `virtio-sound`): PulseAudio/PipeWire bo'lsa o'zi ulanadi. Boshqacha:
+
+```bash
+NUR_AUDIODEV=pipewire make run              # yoki alsa, sdl, coreaudio, none
+NUR_AUDIODEV="wav,path=ovoz.wav" make run   # chiqishni faylga yozish
 ```
 
 **Do'kon va ilovalar:**
@@ -196,6 +208,7 @@ system/ui/            grafik qobiq va ilova xosti
   repo.c              ilovalar ombori indeksi (Do'kon, yangilanishlar)
   prefs.c             doimiy sozlamalar (/data/system/settings.conf)
   notify.c            bildirishnomalar
+  audio.c             ovoz: ALSA klienti, mikser, ilovalar uchun halqa bufer
   net.c               tarmoq holati, DNS, HTTP/HTTPS klienti
   sandbox.c           ilovalarni cheklash: uid, ruxsatlar, seccomp
   perms.c             foydalanuvchi bergan ruxsatlar (/data/system/permissions.conf)
@@ -220,7 +233,9 @@ Batafsil: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/ROADMAP.md](docs
 ## Litsenziyalar
 - Kernel: GPL-2.0. Kernel'ga kiritilgan o'zgarishlar ochiq bo'lishi shart.
 - Inter shrifti: SIL Open Font License 1.1 (`assets/fonts/OFL.txt`).
-- stb_truetype, stb_image: public domain / MIT.
+- stb_truetype, stb_image, stb_vorbis: public domain / MIT.
+- minimp3: CC0.
+- Namunaviy kuylar (`assets/media`): o'zimiz sintez qilganmiz, CC0.
 - hostapd (faqat `NUR_TEST_WIFI=1` sinov tasviriga, kompyuterdan nusxalanadi): BSD.
 - mbedTLS: Apache-2.0 (build vaqtida yuklab olinadi, `scripts/build-mbedtls.sh`).
 - QuickJS: MIT (build vaqtida yuklab olinadi va SHA-256 tekshiriladi, `scripts/fetch-quickjs.sh`).

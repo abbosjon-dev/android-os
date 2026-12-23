@@ -190,6 +190,8 @@ rect_t ui_header(surface_t *s, rect_t c, const char *title) {
     return rect_make(c.x, c.y + DP(112), c.w, c.h - DP(112));
 }
 
+int ui_status_audio;
+
 void ui_status_bar(surface_t *s, int h, uint32_t fg) {
     time_t now = time(NULL);
     struct tm tm;
@@ -228,6 +230,16 @@ void ui_status_bar(surface_t *s, int h, uint32_t fg) {
     }
     gfx_fill_circle(s, cx, base - DP(1), DP(2.5f), level >= 0 ? fg : WITH_ALPHA(fg, 80));
     if (level < 0) gfx_line(s, cx - DP(14), base - DP(20), cx + DP(14), base + DP(2), DP(3), fg);
+
+    /* Ovoz chiqyapti: nota belgisi */
+    if (ui_status_audio) {
+        float nx = cx - DP(40), ny = base - DP(4);
+        gfx_fill_circle(s, nx, ny, DP(4.5f), fg);
+        gfx_fill_circle(s, nx + DP(12), ny - DP(3), DP(4.5f), fg);
+        gfx_line(s, nx + DP(4), ny, nx + DP(4), ny - DP(17), DP(2.2f), fg);
+        gfx_line(s, nx + DP(16), ny - DP(3), nx + DP(16), ny - DP(20), DP(2.2f), fg);
+        gfx_line(s, nx + DP(4), ny - DP(17), nx + DP(16), ny - DP(20), DP(4), fg);
+    }
 }
 
 /* Rasmli ikonka: kerakli o'lchamga keltirilgan va burchaklari yumaloqlangan nusxa (kesh). */
@@ -358,3 +370,104 @@ int ui_clip_request(void) {
 }
 
 const char *ui_clip_text(void) { return clip_buf; }
+
+/* ---------- Media: belgilar va kartochka ---------- */
+void (*ui_media_hook)(const char *title, const char *artist, int state, int permille);
+
+void ui_media_publish(const char *title, const char *artist, int state, int permille) {
+    if (ui_media_hook) ui_media_hook(title ? title : "", artist ? artist : "", state, permille);
+}
+
+void ui_fill_tri(surface_t *s, float x0, float y0, float x1, float y1, float x2, float y2, uint32_t c) {
+    float px[3] = { x0, x1, x2 }, py[3] = { y0, y1, y2 };
+    float miny = fminf(y0, fminf(y1, y2)), maxy = fmaxf(y0, fmaxf(y1, y2));
+    for (int y = (int)miny; y <= (int)maxy; y++) {
+        float yc = y + 0.5f, xs[3];
+        int k = 0;
+        for (int e = 0; e < 3; e++) {
+            float ax = px[e], ay = py[e], bx = px[(e + 1) % 3], by = py[(e + 1) % 3];
+            if ((ay <= yc && by > yc) || (by <= yc && ay > yc)) xs[k++] = ax + (yc - ay) / (by - ay) * (bx - ax);
+        }
+        if (k == 2) {
+            float a = fminf(xs[0], xs[1]), b = fmaxf(xs[0], xs[1]);
+            gfx_fill_rect(s, rect_make((int)(a + 0.5f), y, (int)(b + 0.5f) - (int)(a + 0.5f), 1), c);
+        }
+    }
+    /* qirralarni silliqlash */
+    gfx_line(s, x0, y0, x1, y1, 1.2f, c);
+    gfx_line(s, x1, y1, x2, y2, 1.2f, c);
+    gfx_line(s, x2, y2, x0, y0, 1.2f, c);
+}
+
+void ui_media_icon(surface_t *s, int kind, float cx, float cy, float r, uint32_t c) {
+    if (kind == 0) {
+        ui_fill_tri(s, cx - r * 0.38f, cy - r * 0.6f, cx - r * 0.38f, cy + r * 0.6f, cx + r * 0.62f, cy, c);
+    } else if (kind == 1) {
+        int w = (int)(r * 0.32f), h = (int)(r * 1.2f);
+        gfx_fill_rrect(s, rect_make((int)(cx - r * 0.45f), (int)(cy - h / 2), w, h), w / 3, c);
+        gfx_fill_rrect(s, rect_make((int)(cx + r * 0.45f) - w, (int)(cy - h / 2), w, h), w / 3, c);
+    } else {
+        float d = kind == 2 ? 1.0f : -1.0f;
+        ui_fill_tri(s, cx - d * r * 0.5f, cy - r * 0.55f, cx - d * r * 0.5f, cy + r * 0.55f, cx + d * r * 0.35f, cy, c);
+        int w = (int)(r * 0.2f) + 1;
+        int bx = kind == 2 ? (int)(cx + r * 0.35f) : (int)(cx - r * 0.35f) - w;
+        gfx_fill_rrect(s, rect_make(bx, (int)(cy - r * 0.55f), w, (int)(r * 1.1f)), w / 3, c);
+    }
+}
+
+static rect_t media_btn(rect_t r, int i) { /* 0 — oldingi, 1 — ijro/pauza, 2 — keyingi */
+    int bw = DP(76), x = r.x + r.w - DP(20) - (3 - i) * bw;
+    return rect_make(x, r.y + DP(28), bw, r.h - DP(56));
+}
+
+int ui_media_card_hit(rect_t r, int x, int y) {
+    static const int cmd[3] = { MEDIA_CMD_PREV, MEDIA_CMD_TOGGLE, MEDIA_CMD_NEXT };
+    for (int i = 0; i < 3; i++)
+        if (rect_contains(media_btn(r, i), x, y)) return cmd[i];
+    return 0;
+}
+
+void ui_media_card(surface_t *s, rect_t r, const char *title, const char *artist, int playing, int permille,
+                   uint32_t bg, uint32_t fg, uint32_t fg2) {
+    gfx_fill_rrect(s, r, DP(28), bg);
+    /* belgi: gradient kvadrat va nota */
+    rect_t cv = rect_make(r.x + DP(22), r.y + DP(24), r.h - DP(48), r.h - DP(48));
+    gfx_rrect_vgradient(s, cv, DP(14), RGB(255, 95, 120), RGB(200, 40, 90));
+    float u = cv.w / 100.0f, cx = cv.x + cv.w * 0.48f, cy = cv.y + cv.h * 0.52f;
+    uint32_t w = RGB(255, 255, 255);
+    gfx_fill_circle(s, cx - 13 * u, cy + 15 * u, 9.5f * u, w);
+    gfx_fill_circle(s, cx + 17 * u, cy + 9 * u, 9.5f * u, w);
+    gfx_line(s, cx - 4.5f * u, cy + 15 * u, cx - 4.5f * u, cy - 21 * u, 4.5f * u, w);
+    gfx_line(s, cx + 25.5f * u, cy + 9 * u, cx + 25.5f * u, cy - 27 * u, 4.5f * u, w);
+    gfx_line(s, cx - 4.5f * u, cy - 21 * u, cx + 25.5f * u, cy - 27 * u, 9 * u, w);
+
+    int tx = cv.x + cv.w + DP(20), tw = media_btn(r, 0).x - tx - DP(8);
+    char buf[160];
+    const char *items[2] = { title, artist };
+    for (int k = 0; k < 2; k++) {
+        int fs = k ? DP(23) : DP(27);
+        font_weight_t f = k ? FONT_REGULAR : FONT_SEMIBOLD;
+        snprintf(buf, sizeof(buf), "%s", items[k]);
+        if (text_width(f, fs, buf) > tw) { /* oxirini "…" bilan qisqartirish */
+            int n = (int)strlen(buf);
+            while (n > 0) {
+                n--;
+                while (n > 0 && (buf[n] & 0xC0) == 0x80) n--;
+                snprintf(buf + n, sizeof(buf) - (size_t)n, "…");
+                if (text_width(f, fs, buf) <= tw) break;
+            }
+        }
+        text_draw(s, f, fs, tx, r.y + (k ? DP(78) : DP(38)), k ? fg2 : fg, buf);
+    }
+    for (int i = 0; i < 3; i++) {
+        rect_t b = media_btn(r, i);
+        float bx = b.x + b.w / 2.0f, by = b.y + b.h / 2.0f;
+        if (ui_pressed(b)) gfx_fill_circle(s, bx, by, DP(32), WITH_ALPHA(fg, 30));
+        int kind = i == 0 ? 3 : i == 2 ? 2 : (playing ? 1 : 0);
+        ui_media_icon(s, kind, bx + (kind == 0 ? DP(2) : 0), by, i == 1 ? DP(26) : DP(20), fg);
+    }
+    rect_t pr = rect_make(r.x + DP(24), r.y + r.h - DP(16), r.w - DP(48), DP(4));
+    gfx_fill_rrect(s, pr, DP(2), WITH_ALPHA(fg, 40));
+    pr.w = pr.w * (permille < 0 ? 0 : permille > 1000 ? 1000 : permille) / 1000;
+    gfx_fill_rrect(s, pr, DP(2), fg);
+}

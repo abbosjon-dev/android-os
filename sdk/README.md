@@ -137,6 +137,34 @@ unsigned char *data = res_load("data/shaharlar.txt", &n); // istalgan fayl
 Resurslar faqat o'qish uchun. Kompyuterda sinashda papkani `NUR_APP_RES=sdk/examples/<nom>/res` bilan bering.
 Namuna: `sdk/examples/valyuta/res/` (ikonka va valyuta bayroqlari).
 
+## Ovoz
+
+Ilova `app_t.audio` ni bersa, u stereo `int16` namunalarni beradi; qolganini runtime va tizim
+qobig'i qiladi (aralashtirish, qayta namunalash, umumiy ovoz balandligi). Chastotani
+`audio_set_rate()` bilan bering (8–192 kHz). Funksiya ilova yopiq bo'lganda ham chaqiriladi —
+musiqa ekran o'chganda ham yangrayveradi. Buferdagini darhol to'xtatish uchun: `audio_flush()`.
+
+```c
+#include "audio.h"
+#include <math.h>
+
+static int pos = -1;                       // -1 — jim
+static int beep(int16_t *lr, int frames) { // 440 Hz, 1 soniya
+    if (pos < 0) return 0;
+    int n = 0;
+    for (; n < frames && pos < 48000; n++, pos++)
+        lr[2 * n] = lr[2 * n + 1] = (int16_t)(8000 * sinf(pos * 2 * 3.14159f * 440 / 48000));
+    if (pos >= 48000) pos = -1;
+    return n;
+}
+// tugma bosilganda: audio_set_rate(48000); pos = 0;
+static const app_t app = { ..., .audio = beep };
+```
+
+Musiqa pleyeri kabi ilovalar `ui_media_publish(sarlavha, ijrochi, MEDIA_PLAYING, 0..1000)` bilan
+tezkor panel va qulf ekranidagi "hozir yangramoqda" kartochkasini ko'rsatadi; u yerdagi
+tugmalar `app_t.media(MEDIA_CMD_TOGGLE / NEXT / PREV)` ga keladi.
+
 ## Omborda e'lon qilish va sinash
 
 Namuna ilovalar `sdk/examples/<nom>/{app.c,manifest}` da turadi:

@@ -19,8 +19,11 @@ static double mono(void) {
 
 void (*notify_hook_fn)(const char *app, const char *text);
 
+void (*notify_sound_fn)(void);
+
 void notify_post(const char *app, const char *text) {
     if (notify_hook_fn) { notify_hook_fn(app, text); return; }
+    if (notify_sound_fn) notify_sound_fn();
     if (count == NOTIFY_MAX) count--;
     memmove(&items[1], &items[0], sizeof(items[0]) * (size_t)count);
     snprintf(items[0].app, sizeof(items[0].app), "%s", app);

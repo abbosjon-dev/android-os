@@ -8,7 +8,7 @@
 #include "sandbox.h"
 
 #define OS_NAME     "Nur OS"
-#define OS_VERSION  "1.8"
+#define OS_VERSION  "1.9"
 
 /* ---- O'lcham: dizayn 720 piksel kenglik uchun chizilgan ---- */
 extern float ui_scale;
@@ -87,14 +87,36 @@ typedef struct app {
     /* Fon ishi (ixtiyoriy, faqat ichki ilovalar): ilova ekranda bo'lmasa ham taxminan har soniyada
      * chaqiriladi; shell bunday ilovani yuklanishda fonda ishga tushiradi. 1 — qayta chizish kerak. */
     int (*bg)(void);
+    /* Ovoz (ixtiyoriy): stereo int16 namunalarni lr ga yozadi (ko'pi bilan frames kadr) va
+     * yozilganlar sonini qaytaradi; 0 — hozir ovoz yo'q. Chastota: audio_set_rate() (audio.h).
+     * Ilova yopiq (fonda) bo'lsa ham chaqiriladi — musiqa ekran o'chganda ham yangrayveradi. */
+    int (*audio)(int16_t *lr, int frames);
+    /* Media buyrug'i (ixtiyoriy): MEDIA_CMD_* — tezkor panel yoki qulf ekranidan. */
+    void (*media)(int cmd);
 } app_t;
 
 void ui_app_icon(surface_t *s, const app_t *a, rect_t r);
+/* shell: ovoz chiqyaptimi (holat qatorida nota belgisi) */
+extern int ui_status_audio;
+
+/* ---- Media sessiya: "hozir yangramoqda" (tezkor panel va qulf ekranida boshqaruv) ---- */
+enum { MEDIA_NONE = 0, MEDIA_PLAYING = 1, MEDIA_PAUSED = 2 };
+enum { MEDIA_CMD_TOGGLE = 1, MEDIA_CMD_NEXT = 2, MEDIA_CMD_PREV = 3 };
+void ui_media_publish(const char *title, const char *artist, int state, int permille);
+extern void (*ui_media_hook)(const char *title, const char *artist, int state, int permille);
+/* Belgilar: 0 — ijro, 1 — pauza, 2 — keyingi, 3 — oldingi */
+void ui_media_icon(surface_t *s, int kind, float cx, float cy, float r, uint32_t c);
+void ui_fill_tri(surface_t *s, float x0, float y0, float x1, float y1, float x2, float y2, uint32_t c);
+/* Media kartochkasi (shell: panel va qulf ekrani). */
+void ui_media_card(surface_t *s, rect_t r, const char *title, const char *artist, int playing, int permille,
+                   uint32_t bg, uint32_t fg, uint32_t fg2);
+/* Kartochkadagi tugma: MEDIA_CMD_* yoki 0. */
+int ui_media_card_hit(rect_t r, int x, int y);
 /* Tizim logotipi (yorug'lik — "nur"). */
 void draw_logo(surface_t *s, float cx, float cy, float size);
 
 extern const app_t app_settings, app_clock, app_calculator, app_monitor, app_about, app_notes, app_weather, app_network,
-    app_store, app_browser, app_files, app_gallery, app_calendar;
+    app_store, app_browser, app_files, app_gallery, app_calendar, app_music;
 
 /* Tizimga buyruq. shell'da — init'ga signal; ilova jarayonida — shell'ga so'rov
  * (ui_system_hook orqali; shell ilovaning PERM_SYSTEM ruxsatini tekshiradi). */

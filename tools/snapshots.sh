@@ -35,6 +35,16 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
 shot home
 for app in clock calculator notes weather network monitor settings about store browser calendar; do shot "$app" --open "$app"; done
 shot home-page2 --swipe 600,900,100,900 --wait 1
+# Musiqa: namunaviy qo'shiqlar (assets/media), ijro va "hozir yangramoqda" (ovoz faylga yoziladi)
+export NUR_MUSIC_DIR="$ROOT/assets/media" NUR_AUDIO_WAV="$DIR/audio.wav"
+shot music --open music --wait 2
+NUR_MUSIC_PLAY=1 shot music-playing --open music --wait 3
+NUR_MUSIC_PLAY=1 NUR_MUSIC_VIEW=0 shot music-list-playing --open music --wait 3
+NUR_MUSIC_PLAY=1 shot music-panel --open music --wait 3 --panel
+NUR_MUSIC_PLAY=1 shot lock-music --open music --wait 3 --lock
+shot settings-sound --open settings --tap 360,730
+unset NUR_MUSIC_DIR NUR_AUDIO_WAV
+rm -f "$DIR/audio.wav"
 # Kalkulyator: 12 × 3 = ni bosish (720x1440 koordinatalarida)
 shot calculator-12x3 --open calculator --tap 101,1056 --tap 268,1056 --tap 602,736 --tap 435,1056 --tap 602,1222
 # Eslatma: + tugmasi, matn yozish (klaviatura ochiq)

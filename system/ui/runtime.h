@@ -12,4 +12,8 @@
 /* Ilovani ishga tushiradi va shell yopilguncha ishlaydi. */
 int nur_app_run(const app_t *app);
 
+/* Ovoz: app->audio() dan namunalar olib halqa buferga yozadi (runtime va shell ichki rejimi).
+ * 1 — ovoz chiqyapti (buferda namunalar bor). */
+int nur_audio_pump(const app_t *app);
+
 #endif

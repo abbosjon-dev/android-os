@@ -27,6 +27,7 @@ enum {
     MSG_CLIP_DATA,      /* almashinuv buferi (xabardan keyin a bayt matn) */
     MSG_FRAME_DONE,     /* oldingi kadr olindi, yangisini chizish mumkin */
     MSG_PREF,           /* shell sozlamani o'zgartirdi: text = kalit, a = qiymat */
+    MSG_MEDIA_CMD,      /* media boshqaruvi (panel yoki qulf ekranidan): a = MEDIA_CMD_* */
     /* ilova → shell */
     MSG_COMMIT = 100,   /* kadr tayyor; a = klaviatura kerakmi */
     MSG_NOTIFY,         /* bildirishnoma: text = ilova nomi, text2 = matn */
@@ -40,6 +41,7 @@ enum {
     MSG_WIFI,           /* wifid buyrug'i (xabardan keyin a bayt matn; PERM_SYSTEM kerak) */
     MSG_LOCK,           /* a = LOCK_OP_SET / LOCK_OP_REMOVE: shell PIN oynasini ochadi (PERM_SYSTEM kerak) */
     MSG_ALERT,          /* ekranni yoqib, ilovani ochish (budilnik); faqat app_t.bg bor ichki ilovalar */
+    MSG_MEDIA,          /* hozir yangramoqda: text = sarlavha, text2 = ijrochi, a = MEDIA_*, b = jarayon 0..1000 */
 };
 
 typedef struct {

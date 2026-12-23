@@ -367,6 +367,12 @@ static int draw_pin(surface_t *s) {
     return busy;
 }
 
+lock_media_t lock_media;
+void (*lock_media_cmd)(int cmd);
+static int media_press;
+
+static rect_t media_rect(void) { return rect_make(DP(40), DP(540), SW - DP(80), DP(180)); }
+
 static int draw_swipe(surface_t *s, int status_h) {
     uint32_t white = RGB(255, 255, 255);
     int busy = 0;
@@ -389,6 +395,14 @@ static int draw_swipe(surface_t *s, int status_h) {
     text_draw_in(s, FONT_LIGHT, DP(200), rect_make(0, DP(200) + off, SW, DP(240)), ALIGN_CENTER, fg, buf);
     snprintf(buf, sizeof(buf), "%s, %d-%s", uz_weekdays[tm.tm_wday], tm.tm_mday, uz_months[tm.tm_mon]);
     text_draw_in(s, FONT_MEDIUM, DP(32), rect_make(0, DP(440) + off, SW, DP(48)), ALIGN_CENTER, WITH_ALPHA(white, (int)(220 * fade)), buf);
+
+    /* Hozir yangramoqda */
+    if (lock_media.active && fade > 0.05f) {
+        rect_t mr = media_rect();
+        mr.y += off;
+        ui_media_card(s, mr, lock_media.title, lock_media.artist[0] ? lock_media.artist : "Nomaʼlum ijrochi", lock_media.playing,
+                      lock_media.permille, RGBA(255, 255, 255, (int)(46 * fade)), fg, WITH_ALPHA(white, (int)(190 * fade)));
+    }
 
     /* Pastdagi ko'rsatma */
     float bounce = (float)(sin(now_s() * 3.0) * 0.5 + 0.5);
@@ -434,6 +448,19 @@ static void open_pin_or_unlock(void) {
 int lock_handle(const event_t *ev) {
     if (!lock_active()) return 0;
     if (stage == ST_SWIPE) {
+        /* media tugmalari: qulfni ochmasdan */
+        if (lock_media.active && ev->type == EV_POINTER_DOWN && ui_media_card_hit(media_rect(), ev->x, ev->y)) {
+            media_press = 1;
+            return 1;
+        }
+        if (media_press) {
+            if (ev->type == EV_POINTER_UP) {
+                media_press = 0;
+                int cmd = ui_media_card_hit(media_rect(), ev->x, ev->y);
+                if (cmd && ev->key != PTR_CANCEL && lock_media_cmd) lock_media_cmd(cmd);
+            }
+            return 1;
+        }
         if (ev->type == EV_POINTER_DOWN) { dragging = 1; settle_t = -1; }
         else if (ev->type == EV_POINTER_MOVE && dragging) {
             drag_y = ev->y - ptr.start_y;

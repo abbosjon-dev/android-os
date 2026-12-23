@@ -6,6 +6,7 @@
 #include <sys/statvfs.h>
 #include <time.h>
 
+#include "../audio.h"
 #include "../apps.h"
 #include "../perms.h"
 #include "../pkgdb.h"
@@ -17,7 +18,7 @@
 static int confirm; /* 0 — yo'q, 1 — qayta yuklash, 2 — o'chirish */
 static pkg_app_t inst[PKGDB_MAX];
 static int ninst;
-static int page;    /* 0 — asosiy, 1 — ilovalar va ruxsatlar, 2 — bitta ilova, 3 — Wi-Fi, 4 — ekran va qulf */
+static int page;    /* 0 — asosiy, 1 — ilovalar va ruxsatlar, 2 — bitta ilova, 3 — Wi-Fi, 4 — ekran va qulf, 5 — ovoz */
 
 static void icon(surface_t *s, rect_t r) {
     float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, R = r.w * 0.27f;
@@ -34,6 +35,7 @@ static void icon(surface_t *s, rect_t r) {
 static void open_app(void) { confirm = 0; page = 0; ninst = pkgdb_load(inst, PKGDB_MAX); }
 
 #define INFO_ROWS 7
+#define INFO_H DP(62)
 typedef struct { const char *label; char value[128]; } row_t;
 
 static int collect(row_t *rows) {
@@ -67,7 +69,7 @@ static int collect(row_t *rows) {
     return n;
 }
 
-typedef struct { rect_t wifi, toggles, dark, anim, group, apps, lock, info, reboot, power; } layout_t;
+typedef struct { rect_t wifi, toggles, dark, anim, group, apps, lock, sound, info, reboot, power; } layout_t;
 
 static layout_t layout(rect_t c) {
     layout_t l;
@@ -76,10 +78,11 @@ static layout_t layout(rect_t c) {
     l.toggles = rect_make(x, l.wifi.y + l.wifi.h + DP(20), w, 2 * DP(96));
     l.dark = rect_make(x, l.toggles.y, w, DP(96));
     l.anim = rect_make(x, l.toggles.y + DP(96), w, DP(96));
-    l.group = rect_make(x, l.toggles.y + l.toggles.h + DP(20), w, 2 * DP(96));
+    l.group = rect_make(x, l.toggles.y + l.toggles.h + DP(20), w, 3 * DP(96));
     l.apps = rect_make(x, l.group.y, w, DP(96));
     l.lock = rect_make(x, l.group.y + DP(96), w, DP(96));
-    l.info = rect_make(x, l.group.y + l.group.h + DP(56), w, INFO_ROWS * DP(72));
+    l.sound = rect_make(x, l.group.y + 2 * DP(96), w, DP(96));
+    l.info = rect_make(x, l.group.y + l.group.h + DP(56), w, INFO_ROWS * INFO_H);
     int by = l.info.y + l.info.h + DP(28), bw = (w - DP(16)) / 2;
     l.reboot = rect_make(x, by, bw, DP(88));
     l.power = rect_make(x + bw + DP(16), by, bw, DP(88));
@@ -361,10 +364,124 @@ static void lock_page_event(const event_t *ev, rect_t c) {
     }
 }
 
+/* ---------- Ovoz ---------- */
+static int drag_vol = -1;
+static char card_name[96];
+static int test_pos = -1;           /* sinov ohangi: kadr (−1 — yo'q) */
+
+static void sound_card(void) {
+    card_name[0] = 0;
+    FILE *f = fopen("/proc/asound/cards", "r");
+    if (f) {
+        char line[160];
+        if (fgets(line, sizeof(line), f)) {
+            char *p = strstr(line, " - ");
+            if (p) {
+                snprintf(card_name, sizeof(card_name), "%s", p + 3);
+                card_name[strcspn(card_name, "\n")] = 0;
+            }
+        }
+        fclose(f);
+    }
+    if (!card_name[0]) snprintf(card_name, sizeof(card_name), "Topilmadi");
+}
+
+typedef struct { rect_t vol, slider, notif, test; } sound_layout_t;
+static sound_layout_t sound_layout(rect_t c) {
+    sound_layout_t l;
+    int x = c.x + DP(24), w = c.w - DP(48);
+    l.vol = rect_make(x, c.y + DP(220), w, DP(150));
+    l.slider = rect_make(x + DP(40), l.vol.y + DP(96), w - DP(80), DP(36));
+    l.notif = rect_make(x, l.vol.y + l.vol.h + DP(24), w, DP(96));
+    l.test = rect_make(x, l.notif.y + l.notif.h + DP(24), w, DP(88));
+    return l;
+}
+
+static void draw_sound_page(surface_t *s, rect_t c) {
+    gfx_fill_rect(s, c, theme.bg);
+    draw_back(s, c, "‹ Sozlamalar");
+    text_draw(s, FONT_SEMIBOLD, DP(44), c.x + DP(32), c.y + DP(100), theme.text, "Ovoz");
+    sound_layout_t l = sound_layout(c);
+    int v = drag_vol >= 0 ? drag_vol : prefs_get_int(PREF_VOLUME, VOLUME_DEFAULT);
+    gfx_fill_rrect(s, l.vol, DP(28), theme.surface);
+    text_draw(s, FONT_MEDIUM, DP(28), l.vol.x + DP(28), l.vol.y + DP(24), theme.text, "Ovoz balandligi");
+    char b[16];
+    snprintf(b, sizeof(b), "%d%%", v);
+    text_draw_in(s, FONT_REGULAR, DP(26), rect_make(l.vol.x, l.vol.y + DP(20), l.vol.w - DP(28), DP(44)), ALIGN_RIGHT, theme.accent, b);
+    int cy = l.slider.y + l.slider.h / 2;
+    rect_t tr = rect_make(l.slider.x, cy - DP(4), l.slider.w, DP(8));
+    gfx_fill_rrect(s, tr, DP(4), theme.surface2);
+    rect_t fr = tr;
+    fr.w = tr.w * v / 100;
+    gfx_fill_rrect(s, fr, DP(4), theme.accent);
+    gfx_shadow(s, rect_make(tr.x + fr.w - DP(16), cy - DP(16), DP(32), DP(32)), DP(16), DP(6), WITH_ALPHA(RGB(0, 0, 0), 60));
+    gfx_fill_circle(s, tr.x + fr.w, cy, DP(16), RGB(255, 255, 255));
+
+    gfx_fill_rrect(s, l.notif, DP(28), theme.surface);
+    toggle_row(s, l.notif, "Bildirishnoma ovozi", prefs_get_int(PREF_SOUNDS, 1), 0);
+    ui_button(s, l.test, test_pos >= 0 ? "Yangramoqda…" : "Ovozni sinash", theme.surface, theme.accent, DP(27));
+
+    text_draw(s, FONT_SEMIBOLD, DP(22), l.test.x + DP(8), l.test.y + l.test.h + DP(40), theme.text2, "QURILMA");
+    rect_t info = rect_make(l.test.x, l.test.y + l.test.h + DP(80), l.test.w, DP(72));
+    gfx_fill_rrect(s, info, DP(28), theme.surface);
+    text_draw_in(s, FONT_REGULAR, DP(26), rect_make(info.x + DP(28), info.y, info.w - DP(56), info.h), ALIGN_LEFT, theme.text, "Ovoz kartasi");
+    text_draw_in(s, FONT_REGULAR, DP(24), rect_make(info.x + DP(28), info.y, info.w - DP(56), info.h), ALIGN_RIGHT, theme.text2, card_name);
+    text_wrap(s, FONT_REGULAR, DP(23), rect_make(info.x + DP(8), info.y + info.h + DP(28), info.w - DP(16), DP(200)), DP(34), theme.text2,
+              "Ilovalar ovozni tizim qobigʻiga beradi, u barchasini aralashtirib qurilmaga chiqaradi. "
+              "Balandlik hamma ilovalar uchun bitta.",
+              4, NULL, NULL);
+}
+
+static int slider_val(rect_t sl, int x) {
+    int v = (int)((x - sl.x) * 100.0 / sl.w + 0.5);
+    return v < 0 ? 0 : v > 100 ? 100 : v;
+}
+
+static void sound_page_event(const event_t *ev, rect_t c) {
+    sound_layout_t l = sound_layout(c);
+    rect_t hit = rect_inset(l.slider, -DP(24));
+    if (ev->type == EV_POINTER_DOWN && rect_contains(hit, ev->x, ev->y)) { drag_vol = slider_val(l.slider, ev->x); return; }
+    if (ev->type == EV_POINTER_MOVE && drag_vol >= 0) { drag_vol = slider_val(l.slider, ev->x); return; }
+    if (ev->type == EV_POINTER_UP && drag_vol >= 0) {
+        if (ev->key != PTR_CANCEL) ui_set_pref(PREF_VOLUME, drag_vol);
+        drag_vol = -1;
+        return;
+    }
+    if (ui_tapped(ev, back_button(c)) || (ev->type == EV_KEY_PRESS && ev->key == KEY_BACKSPACE)) { page = 0; return; }
+    if (ui_tapped(ev, l.notif)) ui_set_pref(PREF_SOUNDS, !prefs_get_int(PREF_SOUNDS, 1));
+    else if (ui_tapped(ev, l.test)) {
+        audio_flush();
+        audio_set_rate(48000);
+        test_pos = 0;
+    }
+}
+
+/* Sinov ohangi: uch notali arpedjio (C5–E5–G5), 1.2 s */
+static int sound_audio(int16_t *lr, int frames) {
+    if (test_pos < 0) return 0;
+    static const float f[3] = { 523.25f, 659.25f, 783.99f };
+    int total = 48000 * 12 / 10, n = 0;
+    for (; n < frames && test_pos < total; n++, test_pos++) {
+        float t = test_pos / 48000.0f, v = 0;
+        for (int k = 0; k < 3; k++) {
+            float tk = t - k * 0.18f;
+            if (tk < 0) continue;
+            v += (sinf(2 * (float)M_PI * f[k] * tk) + 0.3f * sinf(4 * (float)M_PI * f[k] * tk)) * (1 - expf(-tk * 300)) * expf(-tk * 4.0f) * 0.22f;
+        }
+        int16_t sm = (int16_t)(v * 32767);
+        lr[2 * n] = sm;
+        lr[2 * n + 1] = sm;
+    }
+    if (test_pos >= total) test_pos = -1;
+    return n;
+}
+
 static int wants_keyboard(void) { return page == 3 && wifi_page_keyboard(); }
 
 static int tick(void) {
     if (page == 3) return wifi_page_tick();
+    static int last_test = -1;
+    if (page == 5 && (test_pos >= 0) != last_test) { last_test = test_pos >= 0; return 1; }
     static time_t last;
     time_t t = time(NULL);
     int r = 0;
@@ -392,6 +509,7 @@ static void draw(surface_t *s, rect_t c) {
     if (page == 1) { draw_apps(s, c); return; }
     if (page == 2) { draw_detail(s, c); return; }
     if (page == 4) { draw_lock_page(s, c); return; }
+    if (page == 5) { draw_sound_page(s, c); return; }
     gfx_fill_rect(s, c, theme.bg);
     ui_header(s, c, "Sozlamalar");
     layout_t l = layout(c);
@@ -408,13 +526,17 @@ static void draw(surface_t *s, rect_t c) {
     nav_row(s, l.apps, "Ilovalar va ruxsatlar", NULL);
     nav_row(s, l.lock, "Ekran va qulf", prefs_get_int(PREF_LOCK_PIN, 0) ? "PIN" : "Yoʻq");
     gfx_fill_rect(s, rect_make(l.lock.x + DP(28), l.lock.y, l.lock.w - DP(56), 1), theme.divider);
+    char vbuf[16];
+    snprintf(vbuf, sizeof(vbuf), "%d%%", prefs_get_int(PREF_VOLUME, VOLUME_DEFAULT));
+    nav_row(s, l.sound, "Ovoz", vbuf);
+    gfx_fill_rect(s, rect_make(l.sound.x + DP(28), l.sound.y, l.sound.w - DP(56), 1), theme.divider);
 
     text_draw(s, FONT_SEMIBOLD, DP(22), l.info.x + DP(8), l.info.y - DP(40), theme.text2, "QURILMA");
     gfx_fill_rrect(s, l.info, DP(28), theme.surface);
     row_t rows[INFO_ROWS];
     int n = collect(rows);
     for (int i = 0; i < n; i++) {
-        rect_t r = rect_make(l.info.x + DP(28), l.info.y + i * DP(72), l.info.w - DP(56), DP(72));
+        rect_t r = rect_make(l.info.x + DP(28), l.info.y + i * INFO_H, l.info.w - DP(56), INFO_H);
         text_draw_in(s, FONT_REGULAR, DP(26), r, ALIGN_LEFT, theme.text, rows[i].label);
         text_draw_in(s, FONT_REGULAR, DP(24), r, ALIGN_RIGHT, theme.text2, rows[i].value);
         if (i < n - 1) gfx_fill_rect(s, rect_make(r.x, r.y + r.h - 1, r.w, 1), theme.divider);
@@ -432,8 +554,10 @@ static void draw(surface_t *s, rect_t c) {
 static void event(const event_t *ev, rect_t c) {
     if (page == 3) { if (wifi_page_event(ev, c)) page = 0; return; }
     if (page == 4) { lock_page_event(ev, c); return; }
+    if (page == 5) { sound_page_event(ev, c); return; }
     if (page) { apps_event(ev, c); return; }
     layout_t l = layout(c);
+    if (ui_tapped(ev, l.sound)) { page = 5; sound_card(); return; }
     if (ui_tapped(ev, l.lock)) { page = 4; return; }
     if (ui_tapped(ev, l.wifi)) { page = 3; wifi_page_open(); return; }
     if (ui_tapped(ev, l.apps)) {
@@ -462,4 +586,5 @@ const app_t app_settings = {
     .icon = icon, .open = open_app, .draw = draw, .event = event, .tick = tick,
     .wants_keyboard = wants_keyboard,
     .perms = PERM_SYSTEM,
+    .audio = sound_audio,
 };

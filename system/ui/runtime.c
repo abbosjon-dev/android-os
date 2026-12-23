@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "audio.h"
 #include "ipc.h"
 #include "net.h"
 #include "notify.h"
@@ -64,6 +65,13 @@ static void clip_hook(int get, const char *text, int len) {
     while (send(sock, &b, sizeof(b.m) + (size_t)b.m.a, MSG_NOSIGNAL) < 0 && errno == EINTR) {}
 }
 
+static void media_hook(const char *title, const char *artist, int state, int permille) {
+    ipc_msg_t m = { .type = MSG_MEDIA, .a = state, .b = permille };
+    snprintf(m.text, sizeof(m.text), "%s", title);
+    snprintf(m.text2, sizeof(m.text2), "%s", artist);
+    send_msg(&m);
+}
+
 static void wifi_hook(const char *cmd) {
     static ipc_big_t b;
     memset(&b.m, 0, sizeof(b.m));
@@ -73,6 +81,23 @@ static void wifi_hook(const char *cmd) {
     b.m.a = len;
     memcpy(b.data, cmd, (size_t)len);
     while (send(sock, &b, sizeof(b.m) + (size_t)len, MSG_NOSIGNAL) < 0 && errno == EINTR) {}
+}
+
+int nur_audio_pump(const app_t *app) {
+    if (!app->audio || !audio_available()) return 0;
+    static int16_t buf[4096 * 2];
+    int total = 0;
+    while (total < 48000) {
+        int want = audio_space();
+        if (want < 512) break;
+        if (want > 4096) want = 4096;
+        int n = app->audio(buf, want);
+        if (n <= 0) break;
+        if (n > want) n = want;
+        audio_write(buf, n);
+        total += n;
+    }
+    return total > 0 || audio_queued() > 0;
 }
 
 int nur_app_run(const app_t *app) {
@@ -92,6 +117,13 @@ int nur_app_run(const app_t *app) {
     ui_sysreq_hook = sysreq_hook;
     ui_clip_hook = clip_hook;
     wifi_cmd_hook = wifi_hook;
+    ui_media_hook = media_hook;
+
+    /* fd 5 — ovoz halqasi (shell bergan bo'lsa) */
+    if (app->audio && fcntl(IPC_AUDIO_FD, F_GETFD) >= 0) {
+        void *am = mmap(NULL, AUDIO_RING_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, IPC_AUDIO_FD, 0);
+        if (am != MAP_FAILED) audio_attach(am);
+    }
 
     surface_t surf = { 0 };
     rect_t content = { 0 };
@@ -119,6 +151,7 @@ int nur_app_run(const app_t *app) {
             dirty = 0;
         }
         int timeout = (app->tick && can_draw) ? 33 : app->bg ? 1000 : -1;
+        if (nur_audio_pump(app) && (timeout < 0 || timeout > 80)) timeout = 80; /* bufer ~1.4 s */
         struct pollfd p = { .fd = sock, .events = POLLIN };
         int r = poll(&p, 1, timeout);
         if (r < 0 && errno != EINTR) break;
@@ -172,6 +205,10 @@ int nur_app_run(const app_t *app) {
         }
         case MSG_FRAME_DONE:
             can_draw = 1;
+            break;
+        case MSG_MEDIA_CMD:
+            if (app->media) app->media(m.a);
+            dirty = 1;
             break;
         case MSG_PREF:
             m.text[sizeof(m.text) - 1] = 0;

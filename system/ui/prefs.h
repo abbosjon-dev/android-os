@@ -22,6 +22,9 @@ int prefs_get_int(const char *key, int def);
 #define PREF_LOCK_PIN "sec_lock_pin"           /* PIN o'rnatilganmi (faqat ko'rsatish uchun; shell yozadi) */
 #define PREF_SCREEN_TIMEOUT "screen_timeout"   /* ekranni o'chirish, soniya (0 — hech qachon) */
 #define SCREEN_TIMEOUT_DEFAULT 300
+#define PREF_VOLUME "volume"                   /* umumiy ovoz balandligi, 0..100 */
+#define VOLUME_DEFAULT 70
+#define PREF_SOUNDS "sounds"                   /* bildirishnoma ovozi (1/0) */
 void prefs_set_int(const char *key, int value);
 /* Faqat xotirada o'zgartirish (diskka yozmaydi). */
 void prefs_set_local(const char *key, int value);

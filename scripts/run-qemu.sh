@@ -52,6 +52,20 @@ esac
 MTOUCH=()
 if "$QEMU" -device help 2>/dev/null | grep -q virtio-multitouch-pci; then MTOUCH=(-device virtio-multitouch-pci,id=mt); fi
 
+# Ovoz (virtio-sound, QEMU 8.2+). NUR_AUDIODEV — QEMU -audiodev qiymati (id siz), masalan
+# "pa", "pipewire", "coreaudio", "wav,path=out.wav" yoki "none". Standart: tizimga qarab.
+AUDIO=()
+if "$QEMU" -device help 2>/dev/null | grep -q virtio-sound-pci; then
+  AD="${NUR_AUDIODEV:-}"
+  if [ -z "$AD" ]; then
+    case "$(uname -s)" in
+      Darwin) AD=coreaudio ;;
+      *) if [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/pulse/native" ]; then AD=pa; else AD=none; fi ;;
+    esac
+  fi
+  AUDIO=(-audiodev "${AD%%,*},id=snd0${AD#"${AD%%,*}"}" -device virtio-sound-pci,audiodev=snd0)
+fi
+
 exec "$QEMU" \
   "${ACCEL[@]}" "${MACHINE[@]}" -m "$MEM" -smp 2 \
   -kernel "$KERNEL" -initrd "$INITRD" \
@@ -61,6 +75,7 @@ exec "$QEMU" \
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
   -device virtio-tablet-pci,id=tablet \
   "${MTOUCH[@]}" \
+  "${AUDIO[@]}" \
   -device virtio-keyboard-pci \
   -serial "${QEMU_SERIAL:-mon:stdio}" \
   "${DISPLAY_ARGS[@]}" \

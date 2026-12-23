@@ -146,11 +146,11 @@ REPO_CRT := out/keys/repo.crt
 
 # --- initramfs ---
 rootfs: $(OUT)/initramfs.cpio.gz
-$(OUT)/initramfs.cpio.gz: $(TARGETS) scripts/mkrootfs.sh $(wildcard assets/fonts/*) $(KEY) $(REPO_KEY) $(NURPKG) $(REPO_CA)
+$(OUT)/initramfs.cpio.gz: $(TARGETS) scripts/mkrootfs.sh $(wildcard assets/fonts/* assets/media/*) $(KEY) $(REPO_KEY) $(NURPKG) $(REPO_CA)
 	NUR_ARCH=$(ARCH) NURPKG=$(NURPKG) DEV_KEY=$(KEY) REPO_KEY=$(REPO_KEY) REPO_CA=$(REPO_CA) scripts/mkrootfs.sh
 
 # --- SDK: boshqa ilovalar shu bilan yoziladi (sdk/README.md) ---
-SDK_HDRS := $(addprefix system/ui/,ui.h gfx.h font.h input.h net.h prefs.h notify.h keyboard.h sandbox.h runtime.h sysinfo.h textedit.h image.h res.h)
+SDK_HDRS := $(addprefix system/ui/,ui.h gfx.h font.h input.h net.h prefs.h notify.h keyboard.h sandbox.h runtime.h sysinfo.h textedit.h image.h res.h audio.h)
 sdk: $(LIBNUR) $(MBEDTLS_TA)
 	@mkdir -p $(OUT)/sdk/include/nur $(OUT)/sdk/lib
 	cp $(SDK_HDRS) $(OUT)/sdk/include/nur/

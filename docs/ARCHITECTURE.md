@@ -87,6 +87,7 @@ Qobiq har bir ilova uchun `apphost <id>` jarayonini ishga tushiradi va unga ikki
 |---|---|
 | 3 | `SOCK_SEQPACKET` socketpair: xabarlar (`ipc_msg_t`) |
 | 4 | `memfd`: ekran o'lchamidagi umumiy bufer, ilova unga chizadi |
+| 5 | `memfd`: ovoz halqasi (`audio.h`) |
 
 Xabarlar (`system/ui/ipc.h`):
 
@@ -103,6 +104,8 @@ Xabarlar (`system/ui/ipc.h`):
 | ilova → qobiq | `SET_PERM` | ilova ruxsatini berish/olib qo'yish (faqat Sozlamalar: `PERM_SYSTEM`) |
 | ilova → qobiq | `UNINSTALL` | o'rnatilgan ilovani o'chirish (faqat Sozlamalar) |
 | ilova → qobiq | `INSTALL` | paketni o'rnatish (faqat Do'kon: `PERM_INSTALL`, fayl o'z papkasida bo'lishi shart) |
+| ilova → qobiq | `MEDIA` | "hozir yangramoqda": sarlavha, ijrochi, holat, jarayon |
+| qobiq → ilova | `MEDIA_CMD` | panel yoki qulf ekranidagi pauza/keyingi/oldingi |
 | ilova → qobiq | `ALERT` | e'tibor so'rash: ekranni yoqib ilovani oldinga chiqarish (faqat `bg` ga ega o'rnatilgan ilovalar, masalan Soat) |
 
 **Fon ishlari**. `app_t.bg` bo'lgan ilovani qobiq yopiq bo'lsa ham fonda ishga tushirib turadi
@@ -114,6 +117,39 @@ Fondagi ilovalarga `FRAME_DONE` yuborilmaydi, shuning uchun ular protsessorni be
 Ilova jarayoni qulasa, qobiq buni `waitpid` orqali sezadi, ilovani yopadi va bildirishnoma ko'rsatadi.
 Ilova keyingi safar ochilganda qayta ishga tushadi. Ilova jarayoni qobiq o'lsa avtomatik o'ladi
 (`PR_SET_PDEATHSIG`). Debug uchun `NUR_INPROC=1` ilovalarni qobiq ichida ishlatadi.
+
+## Ovoz
+
+Yadroda faqat `CONFIG_SND_VIRTIO` (QEMU'da `virtio-sound-pci`). libasound yo'q: `audio.c` PCM
+qurilmasini (`/dev/snd/pcmC0D0p`) o'zi ochadi va `SNDRV_PCM_IOCTL_HW_PARAMS` uchun parametrlar
+tuzilmasini qo'lda to'ldiradi (S16_LE, stereo, 48 kHz — bo'lmasa 44.1 kHz, 20 ms davr), so'ng
+`WRITEI_FRAMES` bilan yozadi; bufer bo'shab qolsa (`EPIPE`) `PREPARE` qiladi. Qurilma faqat
+qobiqda ochiq — ilovalar unga tegmaydi.
+
+Har bir ilova jarayoniga qobiq uchinchi memfd beradi (fd 5): `audio_ring_t` — 65 536 kadrlik
+halqa bufer va ikki atomik hisoblagich (`wpos` — ilova, `rpos` — mikser). Ilova `app_t.audio()`
+ni beradi; `runtime.c` bufer bo'sh joyini shu funksiya bilan to'ldiradi va ovoz bor paytda
+`poll` ni 80 ms dan uzoq kutmaydi (bufer ~1.4 s). Ilova yopilganda ham jarayon ishlayveradi,
+shuning uchun musiqa fonda davom etadi. Mikser alohida oqimda: har 20 ms da barcha halqalardan
+o'qiydi, har birini chiziqli interpolyatsiya bilan qurilma chastotasiga keltiradi (`rate`
+halqa sarlavhasida), oqim balandligi va umumiy balandlik (kvadratik egri chiziq) bilan
+aralashtiradi va qirqadi. Bildirishnoma ovozi (ikki notali qo'ng'iroqcha) qobiqning o'zida
+sintez qilinadi. Qurilma bo'lmasa mikser real vaqt bo'yicha "bo'sh" yuradi (ilovalardagi vaqt
+to'g'ri qoladi); `NUR_AUDIO_WAV=fayl.wav` bilan natija faylga yoziladi — kompyuterdagi sinovlar
+va QEMU'dagi tekshiruv (`NUR_AUDIODEV="wav,path=…"`) shu bilan asl fayl bilan solishtiriladi.
+
+**Media sessiya**. Ilova `ui_media_publish()` bilan `MSG_MEDIA` (sarlavha, ijrochi, holat,
+jarayon) yuboradi; qobiq tezkor panelda va qulf ekranida kartochka chizadi, tugmalar
+`MSG_MEDIA_CMD` bo'lib ilovaning `app_t.media()` ga qaytadi. Qulf ekranidagi boshqaruv PIN
+so'ramaydi, lekin ilovaning o'zini ochmaydi.
+
+**Musiqa** ilovasi: minimp3 (MP3, aniq o'tkazish uchun kadr indeksi bilan), stb_vorbis (OGG;
+`L`/`R` makrolari to'qnashmasligi uchun alohida `vorbis.c`) va o'zimizning WAV o'quvchisi
+(8/16/24/32 bit, float, `WAVE_FORMAT_EXTENSIBLE`). Teglar: ID3v2.3/2.4 (Latin-1, UTF-16, UTF-8;
+`APIC` muqova rasmi stb_image bilan ochiladi) va Vorbis izohlari. Qo'shiq tugaganda keyingisi
+shu oqimda ochiladi; chastota farq qilsa eski namunalar tugashini kutib, keyin almashtiradi.
+Pauza va o'tkazishda halqa tozalanadi (`audio_flush`), dekoder esa eshitilgan joyga qaytariladi.
+Dekoderlar ASan/UBSan ostida minglab buzilgan MP3/OGG/WAV fayllari bilan sinalgan.
 
 ## Tarmoq
 
