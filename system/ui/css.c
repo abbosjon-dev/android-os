@@ -2,6 +2,7 @@
 #include "css.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,6 +54,9 @@ struct css_sheet {
     struct kset { uint32_t name; int start, n; } *ksets;
     int nks, cks;
     int need;               /* qoidalar talab qiladigan CSS_NEED_* */
+    css_face_t *faces;
+    int nface, cface;
+    char *base;
 };
 
 css_sheet_t *css_new(void) { return calloc(1, sizeof(css_sheet_t)); }
@@ -81,10 +85,25 @@ void css_free(css_sheet_t *s) {
     free(s->ksets);
     free(s->bhead);
     free(s->bnext);
+    for (int i = 0; i < s->nface; i++) { free(s->faces[i].url); free(s->faces[i].base); }
+    free(s->faces);
+    free(s->base);
     free(s);
 }
 
 int css_rule_count(const css_sheet_t *s) { return s ? s->nrules : 0; }
+
+void css_set_base(css_sheet_t *s, const char *base) {
+    if (!s) return;
+    free(s->base);
+    s->base = base ? strdup(base) : NULL;
+}
+
+int css_font_faces(const css_sheet_t *s, const css_face_t **out) {
+    if (!s) return 0;
+    *out = s->faces;
+    return s->nface;
+}
 
 /* ---------- Yordamchilar ---------- */
 static const char *skip_ws(const char *p, const char *e) {
@@ -253,6 +272,7 @@ int css_color(const char *v, int n, uint32_t *out) {
 
 /* ---------- Uzunliklar ---------- */
 /* CSS px ga; em/rem — 16px deb. 0 — o'qib bo'lmadi (auto, % ...). */
+static int weight_bold(const char *v, int n, int *bold);
 static int length_px(const char *v, int n, float *out) {
     char buf[40];
     if (n <= 0 || n > 39) return 0;
@@ -457,6 +477,163 @@ static int parse_shadow(const char *v, int n, css_shadow_t *sh) {
         return 1;
     }
     return 1;
+}
+
+/* font-family ro'yxatini me'yorlash: "Open Sans", serif → "open sans,serif" */
+static int parse_family(const char *v, int n, char *out, int cap) {
+    int o = 0, item = 0;
+    const char *tok[8];
+    int tl[8], k = split_commas(v, n, tok, tl, 8);
+    for (int i = 0; i < k; i++) {
+        const char *a = tok[i];
+        int l = tl[i];
+        if (l >= 2 && (a[0] == '"' || a[0] == '\'') && a[l - 1] == a[0]) { a++; l -= 2; }
+        while (l > 0 && isspace((unsigned char)*a)) { a++; l--; }
+        while (l > 0 && isspace((unsigned char)a[l - 1])) l--;
+        if (l <= 0 || l > 46) continue;
+        if (o + l + 2 > cap) break;
+        if (item++) out[o++] = ',';
+        for (int j = 0; j < l; j++) out[o++] = (char)tolower((unsigned char)a[j]);
+    }
+    out[o] = 0;
+    return o > 0;
+}
+
+static int parse_filter(const char *v, int n, css_filter_t *f) {
+    memset(f, 0, sizeof(*f));
+    if (word_eq(v, n, "none")) return 1;
+    static const struct { const char *name; int op; } fns[] = {
+        {"blur", CSS_F_BLUR}, {"brightness", CSS_F_BRIGHT}, {"contrast", CSS_F_CONTRAST}, {"grayscale", CSS_F_GRAY},
+        {"hue-rotate", CSS_F_HUE}, {"invert", CSS_F_INVERT}, {"opacity", CSS_F_OPACITY}, {"saturate", CSS_F_SATURATE},
+        {"sepia", CSS_F_SEPIA}, {"drop-shadow", CSS_F_DROP},
+    };
+    const char *p = v, *e = v + n;
+    while (p < e && f->n < CSS_MAX_FILTER) {
+        while (p < e && isspace((unsigned char)*p)) p++;
+        const char *nm = p;
+        while (p < e && *p != '(' && !isspace((unsigned char)*p)) p++;
+        if (p >= e || *p != '(') return f->n > 0;
+        int nl = (int)(p - nm), op = 0;
+        for (size_t i = 0; i < sizeof(fns) / sizeof(fns[0]); i++)
+            if (word_eq(nm, nl, fns[i].name)) op = fns[i].op;
+        const char *a = ++p;
+        int depth = 1;
+        while (p < e && depth) { if (*p == '(') depth++; else if (*p == ')') depth--; if (depth) p++; }
+        int al = (int)(p - a);
+        if (p < e) p++;
+        if (!op) continue;
+        while (al > 0 && isspace((unsigned char)*a)) { a++; al--; }
+        while (al > 0 && isspace((unsigned char)a[al - 1])) al--;
+        float val;
+        if (op == CSS_F_DROP) {
+            css_shadow_t sh;
+            if (!parse_shadow(a, al, &sh) || !(sh.color >> 24)) continue;
+            f->drop = sh;
+            val = 1;
+        } else if (op == CSS_F_BLUR) {
+            float px = 0;
+            if (al && !length_px(a, al, &px)) continue;
+            val = px < 0 ? 0 : px > 100 ? 100 : px;
+        } else if (op == CSS_F_HUE) {
+            float deg = 0;
+            if (al && !parse_angle(a, al, &deg)) continue;
+            val = deg;
+        } else {
+            char buf[24];
+            val = 1;
+            if (al) {
+                if (al > 23) continue;
+                memcpy(buf, a, (size_t)al);
+                buf[al] = 0;
+                char *end;
+                val = strtof(buf, &end);
+                if (end == buf || !isfinite(val)) continue;
+                if (*end == '%') val /= 100;
+                else if (*end) continue;
+            }
+            if (val < 0) continue;
+            if (val > 100) val = 100;
+            if (op == CSS_F_GRAY || op == CSS_F_INVERT || op == CSS_F_OPACITY || op == CSS_F_SEPIA) val = val > 1 ? 1 : val;
+        }
+        f->op[f->n] = (uint8_t)op;
+        f->v[f->n++] = val;
+    }
+    return 1;
+}
+
+/* @font-face { font-family: X; src: url(a.woff2) format("woff2"), url(a.woff) format("woff"); font-weight; font-style } */
+static void parse_font_face(css_sheet_t *s, const char *p, const char *e) {
+    if (s->nface >= 64) return;
+    css_face_t fc;
+    memset(&fc, 0, sizeof(fc));
+    char *url = NULL;
+    while (p < e) {
+        const char *k = p;
+        while (p < e && *p != ':' && *p != ';') p++;
+        if (p >= e || *p == ';') { p++; continue; }
+        const char *ke = p++, *val = p;
+        int q = 0, depth = 0;
+        while (p < e && (q || depth || *p != ';')) {
+            if (q) { if (*p == q) q = 0; }
+            else if (*p == '"' || *p == '\'') q = *p;
+            else if (*p == '(') depth++;
+            else if (*p == ')') depth--;
+            p++;
+        }
+        const char *ve = p;
+        if (p < e) p++;
+        while (k < ke && isspace((unsigned char)*k)) k++;
+        while (ke > k && isspace((unsigned char)ke[-1])) ke--;
+        while (val < ve && isspace((unsigned char)*val)) val++;
+        while (ve > val && isspace((unsigned char)ve[-1])) ve--;
+        int kl = (int)(ke - k), vl = (int)(ve - val);
+        if (word_eq(k, kl, "font-family")) {
+            char fam[64];
+            if (parse_family(val, vl, fam, sizeof(fam))) {
+                char *c = strchr(fam, ',');
+                if (c) *c = 0;
+                snprintf(fc.family, sizeof(fc.family), "%.47s", fam);
+            }
+        } else if (word_eq(k, kl, "font-weight")) {
+            int b;
+            if (weight_bold(val, vl, &b)) fc.bold = (uint8_t)b;
+        } else if (word_eq(k, kl, "font-style")) {
+            fc.italic = (uint8_t)(has_word(val, vl, "italic") || has_word(val, vl, "oblique"));
+        } else if (word_eq(k, kl, "src") && !url) {
+            const char *tok[8];
+            int tl[8], m = split_commas(val, vl, tok, tl, 8);
+            for (int i = 0; i < m && !url; i++) {
+                const char *t = tok[i];
+                int l = tl[i];
+                if (l < 5 || strncasecmp(t, "url(", 4)) continue;
+                const char *ua = t + 4, *ue = memchr(ua, ')', (size_t)(l - 4));
+                if (!ue) continue;
+                const char *rest = ue + 1;
+                int rl = (int)(t + l - rest);
+                /* woff2 (brotli) va svg/eot shriftlarini o'qiy olmaymiz */
+                if (rl > 0 && (memmem(rest, (size_t)rl, "woff2", 5) || memmem(rest, (size_t)rl, "embedded", 8) ||
+                               memmem(rest, (size_t)rl, "svg", 3)))
+                    continue;
+                while (ua < ue && isspace((unsigned char)*ua)) ua++;
+                while (ue > ua && isspace((unsigned char)ue[-1])) ue--;
+                if (ue - ua >= 2 && (*ua == '"' || *ua == '\'') && ue[-1] == *ua) { ua++; ue--; }
+                int ul = (int)(ue - ua);
+                if (ul <= 0 || ul > 4096) continue;
+                if (ul > 6 && !strncasecmp(ue - 6, ".woff2", 6)) continue;
+                if (ul > 4 && (!strncasecmp(ue - 4, ".eot", 4) || !strncasecmp(ue - 4, ".svg", 4))) continue;
+                url = strndup(ua, (size_t)ul);
+            }
+        }
+    }
+    if (!fc.family[0] || !url) { free(url); return; }
+    fc.url = url;
+    fc.base = s->base ? strdup(s->base) : NULL;
+    if (s->nface >= s->cface) {
+        s->cface = s->cface ? s->cface * 2 : 8;
+        s->faces = realloc(s->faces, sizeof(css_face_t) * (size_t)s->cface);
+        if (!s->faces) abort();
+    }
+    s->faces[s->nface++] = fc;
 }
 
 /* ---------- grid ---------- */
@@ -1545,9 +1722,22 @@ static void decl_one(const char *p, int pl, const char *v, int vl, int imp, css_
                 int sl = 0;
                 while (sl < tl[i] && tok[i][sl] != '/') sl++;
                 if (font_size(tok[i], sl, d)) bit |= CP_FSIZE;
+                /* o'lchamdan keyingi qism (line-height'siz) — shrift oilasi */
+                int j = i + 1;
+                if (j < k && tok[j][0] == '/') j++;
+                if (j < k) {
+                    const char *fa = tok[j];
+                    if (parse_family(fa, (int)(v + vl - fa), d->ffam, sizeof(d->ffam))) bit2 = CP2_FFAM;
+                }
                 break;
             }
         }
+    } else if (!strcmp(prop, "font-family")) {
+        if (parse_family(v, vl, d->ffam, sizeof(d->ffam))) bit2 = CP2_FFAM;
+    } else if (!strcmp(prop, "text-shadow")) {
+        if (parse_shadow(v, vl, &d->tshadow)) bit2 = CP2_TSHADOW;
+    } else if (!strcmp(prop, "filter") || !strcmp(prop, "-webkit-filter")) {
+        if (parse_filter(v, vl, &d->filter)) bit2 = CP2_FILTER;
     } else if (!strcmp(prop, "text-align")) {
         if (word_eq(v, vl, "center")) d->align = CSS_ALIGN_CENTER;
         else if (word_eq(v, vl, "right") || word_eq(v, vl, "end")) d->align = CSS_ALIGN_RIGHT;
@@ -2406,6 +2596,8 @@ static void parse_block(css_sheet_t *s, const char *p, const char *e, int depth)
                 parse_block(s, q + 1, be, depth + 1);
             else if ((kl == 9 && !strncasecmp(p + 1, "keyframes", 9)) || (kl == 17 && !strncasecmp(p + 1, "-webkit-keyframes", 17)))
                 parse_keyframes(s, k, q, q + 1, be);
+            else if (kl == 9 && !strncasecmp(p + 1, "font-face", 9))
+                parse_font_face(s, q + 1, be);
             p = be < e ? be + 1 : e;
             continue;
         }
@@ -2545,6 +2737,9 @@ static void apply(css_decl_t *o, const css_decl_t *d, int only_important) {
         if (m2 & CP2_CONTENT) { memcpy(o->content, d->content, sizeof(o->content)); o->content_none = d->content_none; }
         if (m2 & CP2_GRAD) o->grad = d->grad;
         if (m2 & CP2_SHADOW) o->shadow = d->shadow;
+        if (m2 & CP2_FFAM) memcpy(o->ffam, d->ffam, sizeof(o->ffam));
+        if (m2 & CP2_TSHADOW) o->tshadow = d->tshadow;
+        if (m2 & CP2_FILTER) o->filter = d->filter;
         if (m2 & CP2_AREAS) { o->narea = d->narea; o->arows = d->arows; o->acols = d->acols; memcpy(o->area, d->area, sizeof(o->area)); }
         o->set2 |= m2;
     }

@@ -1152,14 +1152,14 @@ typedef int stbtt__test_oversample_pow2[(STBTT_MAX_OVERSAMPLE & (STBTT_MAX_OVERS
 
 static stbtt_uint8 stbtt__buf_get8(stbtt__buf *b)
 {
-   if (b->cursor >= b->size)
+   if (b->cursor >= b->size || b->cursor < 0)
       return 0;
    return b->data[b->cursor++];
 }
 
 static stbtt_uint8 stbtt__buf_peek8(stbtt__buf *b)
 {
-   if (b->cursor >= b->size)
+   if (b->cursor >= b->size || b->cursor < 0)
       return 0;
    return b->data[b->cursor];
 }
@@ -1180,6 +1180,7 @@ static stbtt_uint32 stbtt__buf_get(stbtt__buf *b, int n)
    stbtt_uint32 v = 0;
    int i;
    STBTT_assert(n >= 1 && n <= 4);
+   if (n > 4) n = 4; /* Nur OS */
    for (i = 0; i < n; i++)
       v = (v << 8) | stbtt__buf_get8(b);
    return v;
@@ -1215,6 +1216,7 @@ static stbtt__buf stbtt__cff_get_index(stbtt__buf *b)
    if (count) {
       offsize = stbtt__buf_get8(b);
       STBTT_assert(offsize >= 1 && offsize <= 4);
+      if (offsize < 1 || offsize > 4) { b->cursor = b->size; return stbtt__new_buf(NULL, 0); } /* Nur OS */
       stbtt__buf_skip(b, offsize * count);
       stbtt__buf_skip(b, stbtt__buf_get(b, offsize) - 1);
    }
@@ -1285,10 +1287,15 @@ static stbtt__buf stbtt__cff_index_get(stbtt__buf b, int i)
    offsize = stbtt__buf_get8(&b);
    STBTT_assert(i >= 0 && i < count);
    STBTT_assert(offsize >= 1 && offsize <= 4);
+   if (i < 0 || i >= count || offsize < 1 || offsize > 4) return stbtt__new_buf(NULL, 0); /* Nur OS */
    stbtt__buf_skip(&b, i*offsize);
-   start = stbtt__buf_get(&b, offsize);
-   end = stbtt__buf_get(&b, offsize);
-   return stbtt__buf_range(&b, 2+(count+1)*offsize+start, end - start);
+   {
+      stbtt_uint32 us = stbtt__buf_get(&b, offsize), ue = stbtt__buf_get(&b, offsize);
+      long long o = 2 + (long long)(count+1)*offsize + us;
+      if (ue < us || o > 0x7fffffff || ue - us > 0x7fffffffu) return stbtt__new_buf(NULL, 0);
+      start = (int)us; end = (int)ue;
+      return stbtt__buf_range(&b, (int)o, end - start);
+   }
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1305,8 +1312,9 @@ static stbtt__buf stbtt__cff_index_get(stbtt__buf b, int i)
 
 static stbtt_uint16 ttUSHORT(stbtt_uint8 *p) { return p[0]*256 + p[1]; }
 static stbtt_int16 ttSHORT(stbtt_uint8 *p)   { return p[0]*256 + p[1]; }
-static stbtt_uint32 ttULONG(stbtt_uint8 *p)  { return (p[0]<<24) + (p[1]<<16) + (p[2]<<8) + p[3]; }
-static stbtt_int32 ttLONG(stbtt_uint8 *p)    { return (p[0]<<24) + (p[1]<<16) + (p[2]<<8) + p[3]; }
+/* Nur OS: ishorasiz siljitish (p[0] >= 128 bo'lganda int toshishi — UB) */
+static stbtt_uint32 ttULONG(stbtt_uint8 *p)  { return ((stbtt_uint32)p[0]<<24) + ((stbtt_uint32)p[1]<<16) + ((stbtt_uint32)p[2]<<8) + p[3]; }
+static stbtt_int32 ttLONG(stbtt_uint8 *p)    { return (stbtt_int32)ttULONG(p); }
 
 #define stbtt_tag4(p,c0,c1,c2,c3) ((p)[0] == (c0) && (p)[1] == (c1) && (p)[2] == (c2) && (p)[3] == (c3))
 #define stbtt_tag(p,str)           stbtt_tag4(p,str[0],str[1],str[2],str[3])
@@ -1332,6 +1340,20 @@ static stbtt_uint32 stbtt__find_table(stbtt_uint8 *data, stbtt_uint32 fontstart,
       stbtt_uint32 loc = tabledir + 16*i;
       if (stbtt_tag(data+loc+0, tag))
          return ttULONG(data+loc+8);
+   }
+   return 0;
+}
+
+/* Nur OS: jadval uzunligi (CFF buferi jadval bilan chegaralanadi) */
+static stbtt_uint32 stbtt__find_table_len(stbtt_uint8 *data, stbtt_uint32 fontstart, const char *tag)
+{
+   stbtt_int32 num_tables = ttUSHORT(data+fontstart+4);
+   stbtt_uint32 tabledir = fontstart + 12;
+   stbtt_int32 i;
+   for (i=0; i < num_tables; ++i) {
+      stbtt_uint32 loc = tabledir + 16*i;
+      if (stbtt_tag(data+loc+0, tag))
+         return ttULONG(data+loc+12);
    }
    return 0;
 }
@@ -1438,8 +1460,12 @@ static int stbtt_InitFont_internal(stbtt_fontinfo *info, unsigned char *data, in
       info->fontdicts = stbtt__new_buf(NULL, 0);
       info->fdselect = stbtt__new_buf(NULL, 0);
 
-      // @TODO this should use size from table (not 512MB)
-      info->cff = stbtt__new_buf(data+cff, 512*1024*1024);
+      /* Nur OS: jadvalning haqiqiy uzunligi (asl kodda 512 MB — chegaradan tashqari o'qish) */
+      {
+         stbtt_uint32 cfflen = stbtt__find_table_len(data, fontstart, "CFF ");
+         if (cfflen >= 0x40000000u) return 0;
+         info->cff = stbtt__new_buf(data+cff, cfflen);
+      }
       b = info->cff;
 
       // read the header

@@ -543,6 +543,16 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
     }
 }
 
+void html_add_css_base(hdoc_t *d, const char *text, int len, const char *base) {
+    if (!d || !text || len <= 0) return;
+    if (!d->css) d->css = css_new();
+    css_set_base(d->css, base);
+    css_parse(d->css, text, len);
+    css_set_base(d->css, NULL);
+    free(d->ostyle_ok);
+    d->ostyle_ok = NULL;
+}
+
 void html_add_css(hdoc_t *d, const char *text, int len) {
     if (!d || !text || len <= 0) return;
     if (!d->css) d->css = css_new();
@@ -803,7 +813,7 @@ void html_free(hdoc_t *d) {
         free(d->fields[i].opt_value);
     }
     free(d->links); free(d->imgs); free(d->forms); free(d->fields);
-    free(d->pool); free(d->ops); free(d->box); free(d->tfs); free(d->kfs); free(d->decos);
+    free(d->pool); free(d->ops); free(d->box); free(d->tfs); free(d->kfs); free(d->decos); free(d->face_font);
     for (int i = 0; i < d->ncss_urls; i++) free(d->css_urls[i]);
     css_free(d->css);
     free(d->inl); free(d->ostyle); free(d->ostyle_ok); free(d->sib);
@@ -857,6 +867,9 @@ typedef struct {
     uint8_t offu[4];
     int16_t off[4];
     int pe_ok;              /* ::after yopilishda tekshiriladi */
+    int efont;              /* haqiqiy shrift (veb-shrift yoki font) */
+    int fam, ital;          /* @font-face oilasi (css_font_faces indeksi, -1 — tizim shrifti), kursiv */
+    int tsh;                /* text-shadow: decos indeksi + 1 (meros) */
 } st_t;
 
 /* Flexbox rejasi: konteyner ochilganda bevosita bolalar oldindan o'lchanadi va har biriga
@@ -975,8 +988,8 @@ static int utf8_len1(const char *w, int n) { /* birinchi belgining baytlari */
 static void place_text(lay_t *L, const char *w, int n, int add_space) {
     st_t *s = top(L);
     if (s->hidden || n <= 0) return;
-    int ww = text_width_n((font_weight_t)s->font, s->size, w, n);
-    int sw = add_space && L->x > L->lx ? text_width((font_weight_t)s->font, s->size, " ") : 0;
+    int ww = text_width_n((font_weight_t)s->efont, s->size, w, n);
+    int sw = add_space && L->x > L->lx ? text_width((font_weight_t)s->efont, s->size, " ") : 0;
     if (L->x + sw + ww > L->width && L->x > L->lx) { finish_line(L); sw = 0; }
     /* juda uzun so'z — bo'laklarga (bitta belgi ustundan keng bo'lsa ham joylanadi) */
     if (ww > L->width - L->lx && n > 1 && utf8_len1(w, n) < n) {
@@ -986,7 +999,7 @@ static void place_text(lay_t *L, const char *w, int n, int add_space) {
             while (j < n) {
                 int k = j + 1;
                 while (k < n && ((unsigned char)w[k] & 0xC0) == 0x80) k++;
-                if (text_width_n((font_weight_t)s->font, s->size, w + i, k - i) > L->width - L->x && best > i) break;
+                if (text_width_n((font_weight_t)s->efont, s->size, w + i, k - i) > L->width - L->x && best > i) break;
                 best = k;
                 j = k;
             }
@@ -999,7 +1012,7 @@ static void place_text(lay_t *L, const char *w, int n, int add_space) {
     hdoc_t *d = L->d;
     hbox_t *last = d->nbox > L->line_start ? &d->box[d->nbox - 1] : NULL;
     /* oldingi quti bilan birlashtirish (bir xil uslub, matn pool oxirida) */
-    if (last && last->kind == HB_TEXT && last->font == s->font && last->size == s->size && last->color == s->color &&
+    if (last && last->kind == HB_TEXT && last->font == s->efont && last->deco == s->tsh && last->size == s->size && last->color == s->color &&
         last->link == s->link && last->field == s->field && last->bg == s->ibg && last->off + last->len + 1 == d->plen &&
         last->x + last->w == L->x) {
         if (d->plen + n + 2 > d->pcap) {
@@ -1012,7 +1025,7 @@ static void place_text(lay_t *L, const char *w, int n, int add_space) {
         d->plen += n;
         d->pool[d->plen++] = 0;
         last->len += n + (sw ? 1 : 0);
-        last->w = text_width_n((font_weight_t)s->font, s->size, d->pool + last->off, last->len);
+        last->w = text_width_n((font_weight_t)s->efont, s->size, d->pool + last->off, last->len);
         L->x = last->x + last->w;
         return;
     }
@@ -1023,7 +1036,8 @@ static void place_text(lay_t *L, const char *w, int n, int add_space) {
     free(tmp);
     hbox_t *b = add_box(L, HB_TEXT);
     if (!b) return;
-    b->font = (uint8_t)s->font;
+    b->font = (uint8_t)s->efont;
+    b->deco = s->tsh;
     b->size = s->size;
     b->color = s->color;
     b->bg = s->ibg;
@@ -1056,7 +1070,7 @@ static void layout_text(lay_t *L, const char *t, int n) {
                 while (e < j && t[e] != ' ' && t[e] != '\t') e++;
                 if (e > k) place_text(L, t + k, e - k, 0);
                 while (e < j && (t[e] == ' ' || t[e] == '\t')) {
-                    L->x += text_width((font_weight_t)s->font, s->size, " ") * (t[e] == '\t' ? 4 : 1);
+                    L->x += text_width((font_weight_t)s->efont, s->size, " ") * (t[e] == '\t' ? 4 : 1);
                     e++;
                 }
                 k = e;
@@ -1084,18 +1098,32 @@ static void layout_text(lay_t *L, const char *t, int n) {
     }
 }
 
-static void place_img(lay_t *L, int idx, int alt_off) {
+static void place_img(lay_t *L, int idx, int alt_off, const css_decl_t *c) {
     st_t *s = top(L);
     if (s->hidden || idx < 0 || idx >= L->d->nimgs) return; /* JavaScript yaratgan src siz rasm */
     hdoc_t *d = L->d;
     himg_t *im = &d->imgs[idx];
+    im->color = s->color; /* ichki SVG currentColor — rasm hali yuklanmagan bo'lsa ham kerak */
+    /* tabiiy nisbat: atributlardan yoki yuklangan rasmdan */
+    int rw = 0, rh = 0;
+    if (im->attr_w > 0 && im->attr_h > 0) { rw = im->attr_w; rh = im->attr_h; }
+    else if (im->nat_w > 0 && im->nat_h > 0) { rw = im->nat_w; rh = im->nat_h; }
+    int cw = 0, ch = 0;
+    if (c && (c->set & CP_WIDTH) && c->width_unit == CSS_LEN_PX && c->width > 0) cw = CSS(c->width);
+    else if (c && (c->set & CP_WIDTH) && c->width_unit == CSS_LEN_PCT && c->width > 0)
+        cw = (int)((long long)(L->width - L->lx) * c->width / 100);
+    if (c && (c->set2 & CP2_HEIGHT) && c->height > 0) ch = CSS(c->height);
     int w = 0, h = 0;
-    if (im->attr_w > 0 && im->attr_h > 0) { w = CSS(im->attr_w); h = CSS(im->attr_h); }
+    if (cw > 0 && ch > 0) { w = cw; h = ch; }
+    else if (cw > 0 && rw > 0) { w = cw; h = (int)((long long)cw * rh / rw); }
+    else if (ch > 0 && rh > 0) { h = ch; w = (int)((long long)ch * rw / rh); }
+    else if (im->attr_w > 0 && im->attr_h > 0) { w = CSS(im->attr_w); h = CSS(im->attr_h); }
     else if (im->nat_w > 0) {
         /* rasm piksellari CSS px deb olinadi */
         w = CSS(im->nat_w);
         h = CSS(im->nat_h);
         if (im->attr_w > 0) { h = h * CSS(im->attr_w) / (w ? w : 1); w = CSS(im->attr_w); }
+        else if (im->attr_h > 0) { w = w * CSS(im->attr_h) / (h ? h : 1); h = CSS(im->attr_h); }
     }
     if ((im->attr_w > 0 && im->attr_w <= 2) || (im->attr_h > 0 && im->attr_h <= 2)) return; /* kuzatuv piksellari */
     if (w <= 0 || h <= 0) {
@@ -1110,12 +1138,11 @@ static void place_img(lay_t *L, int idx, int alt_off) {
     int avail = L->width - L->lx;
     if (w > avail) { h = (int)((long long)h * avail / w); w = avail; }
     if (L->x + w > L->width && L->x > L->lx) finish_line(L);
-    else if (L->space && L->x > L->lx) L->x += text_width((font_weight_t)s->font, s->size, " ");
+    else if (L->space && L->x > L->lx) L->x += text_width((font_weight_t)s->efont, s->size, " ");
     L->space = 0;
     hbox_t *b = add_box(L, HB_IMG);
     if (!b) return;
     b->img = idx;
-    im->color = s->color;
     b->link = s->link;
     b->x = L->x;
     b->w = w;
@@ -1155,6 +1182,38 @@ static void place_field(lay_t *L, int fi) {
     if (h + CSS(8) > L->line_h) L->line_h = h + CSS(8);
     L->space = 0;
     if (f->type == HF_TEXTAREA) finish_line(L);
+}
+
+/* font-family ro'yxatidagi birinchi @font-face oilasi (css_font_faces indeksi), -1 — yo'q */
+static int match_family(const hdoc_t *d, const char *list) {
+    const css_face_t *f;
+    int n = css_font_faces(d->css, &f);
+    const char *p = list;
+    while (n > 0 && *p) {
+        const char *e = strchr(p, ',');
+        size_t l = e ? (size_t)(e - p) : strlen(p);
+        for (int i = 0; i < n; i++)
+            if (strlen(f[i].family) == l && !memcmp(f[i].family, p, l)) return i;
+        if (!e) break;
+        p = e + 1;
+    }
+    return -1;
+}
+
+/* oila + og'irlik + kursiv → yuklangan veb-shrift (yoki tizim shrifti) */
+static void upd_efont(lay_t *L, st_t *s) {
+    s->efont = s->font;
+    const hdoc_t *d = L->d;
+    const css_face_t *f;
+    int n = css_font_faces(d->css, &f);
+    if (s->fam < 0 || s->fam >= n || !d->face_font) return;
+    int bold = s->font == FONT_SEMIBOLD || s->font == FONT_MEDIUM, best = -1, bs = -1;
+    for (int i = 0; i < n && i < d->nface_font; i++) {
+        if (strcmp(f[i].family, f[s->fam].family) || d->face_font[i] < 0) continue;
+        int sc = (f[i].bold == bold) * 2 + (f[i].italic == (s->ital != 0));
+        if (sc > bs) { bs = sc; best = i; }
+    }
+    if (best >= 0 && d->face_font[best] < 256) s->efont = d->face_font[best];
 }
 
 static void push(lay_t *L, int tag) {
@@ -2371,12 +2430,12 @@ static void open_tag(lay_t *L, const hop_t *o) {
     if (in_flex && (t == T_IMG || t == T_INPUT)) {
         if (leaf_hidden(L, o) || (t == T_INPUT && o->a < 0)) return;
         flex_anon_begin(L);
-        if (t == T_IMG) place_img(L, o->a, o->c);
+        if (t == T_IMG) place_img(L, o->a, o->c, style_of(L, o, 1));
         else place_field(L, o->a);
         close_top(L);
         return;
     }
-    if (t == T_IMG) { if (!leaf_hidden(L, o)) place_img(L, o->a, o->c); return; }
+    if (t == T_IMG) { if (!leaf_hidden(L, o)) place_img(L, o->a, o->c, style_of(L, o, 1)); return; }
     if (t == T_INPUT) { if (o->a >= 0 && !leaf_hidden(L, o)) place_field(L, o->a); return; }
     if (t == T_TEXTAREA) { if (o->a >= 0) place_field(L, o->a); push(L, t); top(L)->hidden = 1; return; }
 
@@ -2396,7 +2455,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
         s->font = FONT_SEMIBOLD;
         break;
     case T_MARK: s->font = FONT_MEDIUM; break;
-    case T_EM: case T_I: s->font = s->font == FONT_REGULAR ? FONT_LIGHT : s->font; break;
+    case T_EM: case T_I: s->font = s->font == FONT_REGULAR ? FONT_LIGHT : s->font; s->ital = 1; break;
     case T_U: s->underline = 1; break;
     case T_CODE: case T_KBD: case T_SAMP: case T_TT: s->color = theme.dark ? RGB(255, 170, 120) : RGB(170, 60, 40); break;
     case T_SMALL: case T_SUP: case T_SUB: s->size = s->size * 82 / 100; break;
@@ -2461,6 +2520,23 @@ static void open_tag(lay_t *L, const hop_t *o) {
         }
         if (cs->set & CP_WEIGHT) s->font = cs->bold ? FONT_SEMIBOLD : FONT_REGULAR;
         if ((cs->set & CP_ITALIC) && cs->italic && s->font == FONT_REGULAR) s->font = FONT_LIGHT;
+        if (cs->set & CP_ITALIC) s->ital = cs->italic;
+        if (cs->set2 & CP2_FFAM) s->fam = match_family(L->d, cs->ffam);
+        if (cs->set2 & CP2_TSHADOW) {
+            s->tsh = 0;
+            if (cs->tshadow.color >> 24) {
+                hdoc_t *dd = L->d;
+                GROW(dd->decos, dd->ndeco, dd->cdeco);
+                hdeco_t *dc = &dd->decos[dd->ndeco];
+                memset(dc, 0, sizeof(*dc));
+                dc->sx = CSS(cs->tshadow.x); dc->sy = CSS(cs->tshadow.y);
+                if (cs->tshadow.x < 0) dc->sx = -CSS(-cs->tshadow.x);
+                if (cs->tshadow.y < 0) dc->sy = -CSS(-cs->tshadow.y);
+                dc->blur = CSS(cs->tshadow.blur);
+                dc->scolor = cs->tshadow.color;
+                s->tsh = ++dd->ndeco;
+            }
+        }
         if (cs->set & CP_ALIGN) {
             s->center = cs->align == CSS_ALIGN_CENTER;
             s->right = cs->align == CSS_ALIGN_RIGHT;
@@ -2470,6 +2546,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
         if (cs->set & CP_MB) s->mb = CSS(cs->mb);
         if ((cs->set & CP_ML) && s->block) s->indent += CSS(cs->ml);
     }
+    upd_efont(L, s);
     int oof = pos_open(L, s, cs, in_flex);
     if (in_flex && !s->hidden) {
         flex_item_begin(L, s);
@@ -2512,7 +2589,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
             char mark[16];
             if (par && par->list_ord) snprintf(mark, sizeof(mark), "%d.", par->list_n++);
             else snprintf(mark, sizeof(mark), "•");
-            int mw = text_width((font_weight_t)s->font, s->size, mark);
+            int mw = text_width((font_weight_t)s->efont, s->size, mark);
             int save_x = L->x;
             L->x = L->lx - mw - CSS(8);
             if (L->x < 0) L->x = 0;
@@ -2536,6 +2613,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
     int has_tf = cs && (cs->set2 & CP2_TRANSFORM) &&
                  (cs->tf[0] != 1 || cs->tf[1] != 1 || cs->tf[2] || cs->tf[3] || cs->tf[4] || cs->tf[5] || cs->tf[6] || cs->tf[7]);
     int has_op = cs && (cs->set2 & CP2_OPACITY) && cs->opacity < 1;
+    int has_flt = cs && (cs->set2 & CP2_FILTER) && cs->filter.n;
     const css_kf_t *ckf = NULL;
     int nckf = cs && (cs->set2 & CP2_ANIM) && cs->anim_name && cs->anim_dur > 0 && cs->anim_iter != 0 ?
                css_keyframes(L->d->css, cs->anim_name, &ckf) : 0;
@@ -2557,7 +2635,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
                 }
         }
     }
-    if ((has_tf || has_op || nckf || tr_on) && !s->hidden && s->block) {
+    if ((has_tf || has_op || has_flt || nckf || tr_on) && !s->hidden && s->block) {
         hdoc_t *d = L->d;
         if (d->ntf >= d->ctf) {
             int nc = d->ctf ? d->ctf * 2 : 16;
@@ -2577,6 +2655,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
                 t->rot = cs->tf[6]; t->skx = cs->tf[7];
             }
             t->opacity = (cs->set2 & CP2_OPACITY) ? cs->opacity : 1;
+            if (has_flt) t->filter = cs->filter;
             t->op = s->op;
             if (nckf && d->nkf + nckf <= 4096) {
                 if (d->nkf + nckf > d->ckf) {
@@ -2751,7 +2830,9 @@ void html_layout(hdoc_t *d, int width) {
     d->bg = 0;
     st_t *s = &L.st[0];
     s->id = s->cls = s->bg_box = s->mb = s->op = -1;
-    s->font = FONT_REGULAR;
+    s->font = s->efont = FONT_REGULAR;
+    s->fam = -1;
+    s->ital = s->tsh = 0;
     s->size = html_base_size();
     s->color = theme.text;
     s->link = -1;

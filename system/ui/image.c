@@ -109,3 +109,10 @@ uint32_t *image_decode(const unsigned char *data, size_t len, int max_w, int max
     if (orig_h) *orig_h = ih;
     return px;
 }
+
+/* zlib oqimini aniq outlen baytga ochadi (WOFF jadvallari). 0 — muvaffaqiyat. */
+int image_inflate(const unsigned char *src, size_t len, unsigned char *out, size_t outlen) {
+    if (len > 0x7fffffff || outlen > 0x7fffffff) return -1;
+    int n = stbi_zlib_decode_buffer((char *)out, (int)outlen, (const char *)src, (int)len);
+    return n == (int)outlen ? 0 : -1;
+}

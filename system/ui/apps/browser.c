@@ -98,6 +98,8 @@ typedef struct {
     int dw, dh;
     unsigned cgen;      /* canvas: disp qaysi holatdan olingan */
     uint32_t color;     /* ichki SVG: qaysi currentColor bilan chizilgan */
+    uint8_t svg;        /* vektor rasm — ko'rsatish o'lchamida qayta chizilishi mumkin */
+    int want_w;         /* SVG: kerakli kenglik (0 — tabiiy) */
 } img_t;
 static img_t *imgs;
 static int nimgs, img_dirty, img_gen, img_thread_on;
@@ -224,6 +226,91 @@ static unsigned char *data_url(const char *u, size_t *len) {
     return out;
 }
 
+/* WOFF 1.0 → oddiy TTF/OTF (malloc). Har jadval zlib bilan siqilgan yoki ochiq. */
+static unsigned char *woff_decode(const unsigned char *w, size_t len, size_t *outlen) {
+#define WB32(p) ((uint32_t)(p)[0] << 24 | (uint32_t)(p)[1] << 16 | (uint32_t)(p)[2] << 8 | (p)[3])
+#define WB16(p) ((unsigned)(p)[0] << 8 | (p)[1])
+    if (len < 44 || memcmp(w, "wOFF", 4)) return NULL;
+    unsigned nt = WB16(w + 12);
+    uint32_t total = WB32(w + 16);
+    if (!nt || nt > 256 || 44ull + 20ull * nt > len || total > (16u << 20) || total < 12 + 16 * nt) return NULL;
+    unsigned char *o = calloc(1, total);
+    if (!o) return NULL;
+    memcpy(o, w + 4, 4); /* flavor */
+    o[4] = (unsigned char)(nt >> 8); o[5] = (unsigned char)nt;
+    unsigned es = 0;
+    while ((2u << es) <= nt) es++;
+    unsigned sr = 16u << es;
+    o[6] = (unsigned char)(sr >> 8); o[7] = (unsigned char)sr;
+    o[8] = (unsigned char)(es >> 8); o[9] = (unsigned char)es;
+    unsigned rs = nt * 16 - sr;
+    o[10] = (unsigned char)(rs >> 8); o[11] = (unsigned char)rs;
+    uint64_t pos = 12 + 16ull * nt;
+    for (unsigned i = 0; i < nt; i++) {
+        const unsigned char *e = w + 44 + 20 * i;
+        uint32_t off = WB32(e + 4), cl = WB32(e + 8), ol = WB32(e + 12);
+        if (off > len || cl > len - off || cl > ol || pos + ol > total) { free(o); return NULL; }
+        unsigned char *d = o + 12 + 16 * i;
+        memcpy(d, e, 4);
+        memcpy(d + 4, e + 16, 4); /* checksum */
+        d[8] = (unsigned char)(pos >> 24); d[9] = (unsigned char)(pos >> 16); d[10] = (unsigned char)(pos >> 8); d[11] = (unsigned char)pos;
+        memcpy(d + 12, e + 12, 4);
+        if (cl == ol) memcpy(o + pos, w + off, ol);
+        else if (image_inflate(w + off, cl, o + pos, ol)) { free(o); return NULL; }
+        pos = (pos + ol + 3) & ~3ull;
+    }
+    *outlen = total;
+    return o;
+#undef WB32
+#undef WB16
+}
+
+/* @font-face shriftlarini yuklaydi: d->face_font to'ldiriladi. Bir manba bir marta (font_find). */
+static void load_fonts(hdoc_t *d, const char *page_url, int gen) {
+    const css_face_t *f;
+    int n = css_font_faces(d->css, &f);
+    if (n <= 0) return;
+    d->face_font = malloc(sizeof(int) * (size_t)n);
+    if (!d->face_font) return;
+    d->nface_font = n;
+    size_t total = 0;
+    int fetched = 0;
+    for (int i = 0; i < n; i++) {
+        d->face_font[i] = -1;
+        pthread_mutex_lock(&mu);
+        int stale = gen != pg.gen;
+        pthread_mutex_unlock(&mu);
+        if (stale) continue;
+        char abs[2048];
+        if (!strncasecmp(f[i].url, "data:", 5)) snprintf(abs, sizeof(abs), "%s", "");
+        else url_resolve(f[i].base ? f[i].base : page_url, f[i].url, abs, sizeof(abs));
+        uint32_t key = abs[0] ? css_hash(abs, (int)strlen(abs)) : css_hash(f[i].url, (int)strlen(f[i].url));
+        int id = font_find(key);
+        if (id >= 0) { d->face_font[i] = id; continue; }
+        if (fetched >= 12 || total > (8u << 20)) continue;
+        unsigned char *data = NULL;
+        size_t len = 0;
+        if (!abs[0]) data = data_url(f[i].url, &len);
+        else if (!strncmp(abs, "http://", 7) || !strncmp(abs, "https://", 8)) {
+            char ferr[96];
+            http_req_t frq = { .accept = "font/woff,font/ttf,font/otf,*/*;q=0.1", .cookies = 1 };
+            if (http_request(abs, &frq, &data, &len, 4u << 20, 8000, ferr, sizeof(ferr), NULL) != 200) { free(data); data = NULL; }
+            fetched++;
+        }
+        if (!data) continue;
+        total += len;
+        if (len >= 4 && !memcmp(data, "wOFF", 4)) {
+            size_t ol = 0;
+            unsigned char *t = woff_decode(data, len, &ol);
+            free(data);
+            data = t;
+            len = ol;
+        }
+        if (data) d->face_font[i] = font_add(data, len, key);
+        free(data);
+    }
+}
+
 static void *img_worker(void *arg) {
     (void)arg;
     for (;;) {
@@ -231,6 +318,7 @@ static void *img_worker(void *arg) {
         int idx = -1, gen = img_gen;
         char *url = NULL;
         uint32_t color = 0;
+        int want = 0, is_svg = 0;
         for (int i = 0; i < nimgs && i < MAX_IMGS && doc; i++)
             if (imgs[i].state == 0 && i < doc->nimgs) {
                 if (doc->imgs[i].svg_inline && !doc->imgs[i].color) continue; /* rang joylashtirishdan keyin */
@@ -240,6 +328,7 @@ static void *img_worker(void *arg) {
                 imgs[i].state = 1;
                 color = doc->imgs[i].color;
                 imgs[i].color = color;
+                want = imgs[i].want_w;
                 break;
             }
         int maxw = img_maxw;
@@ -262,7 +351,16 @@ static void *img_worker(void *arg) {
         }
         free(url);
         if (st == 200 && data) {
-            if (svg_is(data, len)) px = svg_render((const char *)data, len, css_k, maxw, 2000000, color ? color : 0xFF000000u, &w, &h, &ow, &oh);
+            if (svg_is(data, len)) {
+                uint32_t sc = color ? color : 0xFF000000u;
+                is_svg = 1;
+                px = svg_render((const char *)data, len, css_k, maxw, 2000000, sc, &w, &h, &ow, &oh);
+                if (px && want > w * 11 / 10 && w > 0) { /* CSS bilan kattalashtirilgan — aniq chizamiz */
+                    int w2, h2, ow2, oh2;
+                    uint32_t *p2 = svg_render((const char *)data, len, css_k * want / w, want > maxw ? want : maxw, 2000000, sc, &w2, &h2, &ow2, &oh2);
+                    if (p2) { free(px); px = p2; w = w2; h = h2; }
+                }
+            }
             else px = image_decode(data, len, maxw, 2000000, &w, &h, &ow, &oh);
         }
         free(data);
@@ -270,6 +368,7 @@ static void *img_worker(void *arg) {
         pthread_mutex_lock(&mu);
         if (gen == img_gen && idx < nimgs) {
             imgs[idx].state = px ? 2 : 3;
+            imgs[idx].svg = (uint8_t)is_svg;
             imgs[idx].px = px;
             imgs[idx].w = w;
             imgs[idx].h = h;
@@ -407,9 +506,11 @@ static void *page_worker(void *arg) {
         char cerr[96];
         http_req_t crq = { .accept = "text/css,*/*;q=0.1", .cookies = 1 };
         if (http_request(d->css_urls[i], &crq, &css, &cl, 1u << 20, 8000, cerr, sizeof(cerr), NULL) > 0 && css)
-            html_add_css(d, (const char *)css, (int)cl);
+            html_add_css_base(d, (const char *)css, (int)cl, d->css_urls[i]);
         free(css);
     }
+    /* veb-shriftlar (@font-face) — ko'rsatishdan oldin (matn bir marta joylashadi) */
+    if (d) load_fonts(d, info.final_url[0] ? info.final_url : url, gen);
     /* tashqi skriptlar (<script src>) — hammasi bajarilishdan oldin yuklanadi */
     size_t js_total = 0;
     for (int i = 0; d && html_js_enabled && i < d->nscripts; i++) {
@@ -823,7 +924,8 @@ static const htf_t *tf_of(const hbox_t *T) {
     return neff == doc->ntf && an_doc == doc ? &eff[T->off] : &doc->tfs[T->off];
 }
 
-static int tf_rotated(const htf_t *t) { return t && (fabsf(t->rot) > 1e-4f || fabsf(t->skx) > 1e-4f); }
+/* alohida qatlamga chiziladigan transform: burilish/qiyshayish yoki CSS filter */
+static int tf_rotated(const htf_t *t) { return t && (fabsf(t->rot) > 1e-4f || fabsf(t->skx) > 1e-4f || t->filter.n); }
 
 /* Qutini o'z ichiga olgan eng tashqi burilgan (rotate/skew) transform langari, -1 — yo'q. */
 static int rot_root(const hbox_t *b) {
@@ -1392,6 +1494,20 @@ static void ensure_layout(rect_t pr) {
     html_layout(doc, w);
     /* ichki SVG: rang (currentColor) endi ma'lum yoki o'zgargan — qayta chiziladi */
     int restart = 0;
+    for (int j = 0; j < doc->nbox; j++) { /* SVG ko'rsatish o'lchamidan kichik chizilgan — qayta */
+        const hbox_t *b = &doc->box[j];
+        if (b->kind != HB_IMG || b->img < 0 || b->img >= nimgs) continue;
+        img_t *im = &imgs[b->img];
+        if (!im->svg || im->state != 2 || !im->px || b->w > 4096) continue;
+        if (b->w > im->w * 115 / 100 && b->w > im->want_w + 2) {
+            im->want_w = b->w;
+            free(im->px);
+            free(im->disp);
+            im->px = im->disp = NULL;
+            im->state = 0;
+            restart = 1;
+        }
+    }
     for (int i = 0; i < nimgs && i < doc->nimgs; i++) {
         himg_t *di = &doc->imgs[i];
         if (!di->svg_inline || !di->color) continue;
@@ -1551,6 +1667,8 @@ static void draw_rect_box(surface_t *s, const hbox_t *b, int x, int y, float al)
 
 static rect_t field_inner(rect_t fr) { return rect_make(fr.x + DP(14), fr.y + DP(4), fr.w - DP(28), fr.h - DP(8)); }
 
+static void draw_text_shadow(surface_t *s, const hbox_t *b, const hdeco_t *dc, int x, int y, float al);
+
 /* Bitta qutini chizish. m — joylashuvdan ekranga akslantirish, ident — masshtab 1. */
 static void draw_one(surface_t *s, hbox_t *b, const xf_t *mp, int ident, int ox, int oy, int fy, rect_t pr, uint32_t bg) {
     xf_t m = *mp;
@@ -1590,6 +1708,8 @@ static void draw_one(surface_t *s, hbox_t *b, const xf_t *mp, int ident, int ox,
     case HB_TEXT:
         if (b->button) gfx_fill_rect(s, rect_make(x - DP(10), y - DP(4), b->w + DP(20), b->h + DP(8)), mul_alpha(theme.surface2, al));
         else if (b->bg >> 24) gfx_fill_rect(s, rect_make(x - DP(3), y - DP(2), b->w + DP(6), b->h + DP(4)), b->bg);
+        if (b->deco > 0 && b->deco <= doc->ndeco && (doc->decos[b->deco - 1].scolor >> 24))
+            draw_text_shadow(s, b, &doc->decos[b->deco - 1], x, y, al);
         text_draw_n(s, (font_weight_t)b->font, b->size, x, y, b->color, html_text(doc, b), b->len);
         if (b->underline)
             gfx_fill_rect(s, rect_make(x, y + (int)(b->size * 1.12f), b->w, DP(2) > 1 ? DP(2) : 1),
@@ -1660,10 +1780,222 @@ static void draw_one(surface_t *s, hbox_t *b, const xf_t *mp, int ident, int ox,
     }
 }
 
+/* ---------- xiralashtirish va filtrlar ---------- */
+/* Gauss ≈ uch marta quti filtri: har birining radiusi sigma'dan (dispersiyalar yig'indisi σ²). */
+static int box_r(float sigma) {
+    if (!(sigma > 0.3f)) return 0;
+    int r = (int)((sqrtf(4 * sigma * sigma + 1) - 1) * 0.5f + 0.5f);
+    return r < 1 ? 1 : r > 200 ? 200 : r;
+}
+
+/* n kanalli (1 yoki 4 bayt) satrlar bo'yicha quti filtri: src → dst, qadam step (piksel), uzunlik len */
+static void blur_line(const uint8_t *src, uint8_t *dst, int len, int step, int ch, int r) {
+    int win = 2 * r + 1;
+    for (int c = 0; c < ch; c++) {
+        int sum = 0;
+        for (int i = -r; i <= r; i++) {
+            int j = i < 0 ? -1 : i >= len ? -1 : i;
+            sum += j >= 0 ? src[(size_t)j * step * ch + c] : 0;
+        }
+        for (int i = 0; i < len; i++) {
+            dst[(size_t)i * step * ch + c] = (uint8_t)((sum + win / 2) / win);
+            int out = i - r, in = i + r + 1;
+            if (out >= 0) sum -= src[(size_t)out * step * ch + c];
+            if (in < len) sum += src[(size_t)in * step * ch + c];
+        }
+    }
+}
+
+/* buf: w×h, ch bayt/piksel (4 — oldindan ko'paytirilgan ARGB). 3 o'tish, ikki yo'nalish. */
+static void blur_buf(uint8_t *buf, int w, int h, int ch, float sigma) {
+    int r = box_r(sigma);
+    if (!r || w <= 0 || h <= 0) return;
+    int mx = w > h ? w : h;
+    uint8_t *a = malloc((size_t)mx * ch), *b = malloc((size_t)mx * ch);
+    if (!a || !b) { free(a); free(b); return; }
+    for (int pass = 0; pass < 3; pass++) {
+        for (int y = 0; y < h; y++) {
+            uint8_t *row = buf + (size_t)y * w * ch;
+            memcpy(a, row, (size_t)w * ch);
+            blur_line(a, row, w, 1, ch, r);
+        }
+        for (int x = 0; x < w; x++) {
+            for (int y = 0; y < h; y++) memcpy(a + (size_t)y * ch, buf + ((size_t)y * w + x) * ch, (size_t)ch);
+            blur_line(a, b, h, 1, ch, r);
+            for (int y = 0; y < h; y++) memcpy(buf + ((size_t)y * w + x) * ch, b + (size_t)y * ch, (size_t)ch);
+        }
+    }
+    free(a);
+    free(b);
+}
+
+/* 5×5 rang matritsasi: m ← n·m */
+static void cm_mul(float m[20], const float n[20]) {
+    float r[20];
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 5; j++) {
+            float v = j == 4 ? n[i * 5 + 4] : 0;
+            for (int k = 0; k < 4; k++) v += n[i * 5 + k] * m[k * 5 + j];
+            r[i * 5 + j] = v;
+        }
+    }
+    memcpy(m, r, sizeof(r));
+}
+
+static void cm_op(float m[20], int op, float v) {
+    float n[20] = { 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0 };
+    float a = 1 - v;
+    switch (op) {
+    case CSS_F_BRIGHT: n[0] = n[6] = n[12] = v; break;
+    case CSS_F_CONTRAST: n[0] = n[6] = n[12] = v; n[4] = n[9] = n[14] = 0.5f - 0.5f * v; break;
+    case CSS_F_INVERT: n[0] = n[6] = n[12] = 1 - 2 * v; n[4] = n[9] = n[14] = v; break;
+    case CSS_F_OPACITY: n[18] = v; break;
+    case CSS_F_GRAY: {
+        float g[20] = { 0.2126f + 0.7874f * a, 0.7152f - 0.7152f * a, 0.0722f - 0.0722f * a, 0, 0,
+                        0.2126f - 0.2126f * a, 0.7152f + 0.2848f * a, 0.0722f - 0.0722f * a, 0, 0,
+                        0.2126f - 0.2126f * a, 0.7152f - 0.7152f * a, 0.0722f + 0.9278f * a, 0, 0, 0, 0, 0, 1, 0 };
+        memcpy(n, g, sizeof(n));
+        break;
+    }
+    case CSS_F_SEPIA: {
+        float g[20] = { 0.393f + 0.607f * a, 0.769f - 0.769f * a, 0.189f - 0.189f * a, 0, 0,
+                        0.349f - 0.349f * a, 0.686f + 0.314f * a, 0.168f - 0.168f * a, 0, 0,
+                        0.272f - 0.272f * a, 0.534f - 0.534f * a, 0.131f + 0.869f * a, 0, 0, 0, 0, 0, 1, 0 };
+        memcpy(n, g, sizeof(n));
+        break;
+    }
+    case CSS_F_SATURATE: {
+        float g[20] = { 0.213f + 0.787f * v, 0.715f - 0.715f * v, 0.072f - 0.072f * v, 0, 0,
+                        0.213f - 0.213f * v, 0.715f + 0.285f * v, 0.072f - 0.072f * v, 0, 0,
+                        0.213f - 0.213f * v, 0.715f - 0.715f * v, 0.072f + 0.928f * v, 0, 0, 0, 0, 0, 1, 0 };
+        memcpy(n, g, sizeof(n));
+        break;
+    }
+    case CSS_F_HUE: {
+        float c = cosf(v * (float)M_PI / 180), sn = sinf(v * (float)M_PI / 180);
+        float g[20] = { 0.213f + c * 0.787f - sn * 0.213f, 0.715f - c * 0.715f - sn * 0.715f, 0.072f - c * 0.072f + sn * 0.928f, 0, 0,
+                        0.213f - c * 0.213f + sn * 0.143f, 0.715f + c * 0.285f + sn * 0.140f, 0.072f - c * 0.072f - sn * 0.283f, 0, 0,
+                        0.213f - c * 0.213f - sn * 0.787f, 0.715f - c * 0.715f + sn * 0.715f, 0.072f + c * 0.928f + sn * 0.072f, 0, 0,
+                        0, 0, 0, 1, 0 };
+        memcpy(n, g, sizeof(n));
+        break;
+    }
+    default: return;
+    }
+    cm_mul(m, n);
+}
+
+static void cm_apply(uint32_t *buf, size_t n, const float m[20]) {
+    for (size_t i = 0; i < n; i++) {
+        uint32_t c = buf[i];
+        unsigned a = c >> 24;
+        if (!a) continue;
+        float ia = 255.0f / a;
+        float r = ((c >> 16) & 255) * ia / 255, g = ((c >> 8) & 255) * ia / 255, b = (c & 255) * ia / 255, al = a / 255.0f;
+        float o[4];
+        for (int k = 0; k < 4; k++) {
+            float v = m[k * 5] * r + m[k * 5 + 1] * g + m[k * 5 + 2] * b + m[k * 5 + 3] * al + m[k * 5 + 4];
+            o[k] = v < 0 ? 0 : v > 1 ? 1 : v;
+        }
+        unsigned A = (unsigned)(o[3] * 255 + 0.5f);
+        unsigned R = (unsigned)(o[0] * A + 0.5f), G = (unsigned)(o[1] * A + 0.5f), B = (unsigned)(o[2] * A + 0.5f);
+        buf[i] = A << 24 | R << 16 | G << 8 | B;
+    }
+}
+
+static int cm_ident(const float m[20]) {
+    static const float id[20] = { 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0 };
+    for (int i = 0; i < 20; i++) if (fabsf(m[i] - id[i]) > 1e-5f) return 0;
+    return 1;
+}
+
+/* drop-shadow: tasvirning shaffofligi xiralashtirilib, siljitilib, rang bilan ostiga qo'yiladi */
+static void drop_shadow(uint32_t *buf, int w, int h, const css_shadow_t *sh, float k) {
+    uint8_t *m = calloc((size_t)w * h, 1);
+    if (!m) return;
+    int dx = (int)lroundf(sh->x * k), dy = (int)lroundf(sh->y * k);
+    for (int y = 0; y < h; y++) {
+        int sy = y - dy;
+        if (sy < 0 || sy >= h) continue;
+        for (int x = 0; x < w; x++) {
+            int sx = x - dx;
+            if (sx >= 0 && sx < w) m[(size_t)y * w + x] = (uint8_t)(buf[(size_t)sy * w + sx] >> 24);
+        }
+    }
+    blur_buf(m, w, h, 1, sh->blur * k * 0.5f);
+    unsigned ca = sh->color >> 24, cr = (sh->color >> 16) & 255, cg = (sh->color >> 8) & 255, cb = sh->color & 255;
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        unsigned sa = m[i] * ca / 255;
+        if (!sa) continue;
+        uint32_t c = buf[i];
+        unsigned a = c >> 24, inv = 255 - a;
+        unsigned A = a + sa * inv / 255;
+        unsigned R = ((c >> 16) & 255) + cr * sa / 255 * inv / 255;
+        unsigned G = ((c >> 8) & 255) + cg * sa / 255 * inv / 255;
+        unsigned B = (c & 255) + cb * sa / 255 * inv / 255;
+        buf[i] = (A > 255 ? 255 : A) << 24 | (R > 255 ? 255 : R) << 16 | (G > 255 ? 255 : G) << 8 | (B > 255 ? 255 : B);
+    }
+    free(m);
+}
+
+/* CSS filter funksiyalarini ketma-ket qo'llash (buf — oldindan ko'paytirilgan ARGB, k — CSS → piksel) */
+static void apply_filter(uint32_t *buf, int w, int h, const css_filter_t *f, float k) {
+    float m[20] = { 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0 };
+    for (int i = 0; i <= f->n && i <= CSS_MAX_FILTER; i++) {
+        int op = i < f->n && i < CSS_MAX_FILTER ? f->op[i] : 0;
+        if (op && op != CSS_F_BLUR && op != CSS_F_DROP) { cm_op(m, op, f->v[i]); continue; }
+        if (!cm_ident(m)) {
+            cm_apply(buf, (size_t)w * h, m);
+            static const float id[20] = { 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0 };
+            memcpy(m, id, sizeof(m));
+        }
+        if (op == CSS_F_BLUR) blur_buf((uint8_t *)buf, w, h, 4, f->v[i] * k);
+        else if (op == CSS_F_DROP) drop_shadow(buf, w, h, &f->drop, k);
+    }
+}
+
+/* filtr chegaradan qancha chiqadi (qatlam pikselida) */
+static float filter_pad(const css_filter_t *f, float k) {
+    float p = 0;
+    for (int i = 0; i < f->n && i < CSS_MAX_FILTER; i++) {
+        if (f->op[i] == CSS_F_BLUR) p += 3 * f->v[i] * k;
+        else if (f->op[i] == CSS_F_DROP)
+            p += (fabsf((float)f->drop.x) + fabsf((float)f->drop.y) + 1.5f * f->drop.blur) * k;
+    }
+    return p > 600 ? 600 : p;
+}
+
+/* text-shadow: xira bo'lmasa — oddiy siljitilgan matn, aks holda niqob xiralashtiriladi */
+static void draw_text_shadow(surface_t *s, const hbox_t *b, const hdeco_t *dc, int x, int y, float al) {
+    uint32_t col = mul_alpha(dc->scolor, al);
+    if (!(col >> 24)) return;
+    const char *txt = html_text(doc, b);
+    if (dc->blur <= 1) {
+        text_draw_n(s, (font_weight_t)b->font, b->size, x + dc->sx, y + dc->sy, col, txt, b->len);
+        return;
+    }
+    int pad = dc->blur * 2 + 2;
+    int w = b->w + 2 * pad, h = b->h + 2 * pad;
+    if (w <= 0 || h <= 0 || (long)w * h > 4000000L) return;
+    surface_t *t = surface_create(w, h);
+    if (!t) return;
+    gfx_clear(t, RGB(0, 0, 0));
+    text_draw_n(t, (font_weight_t)b->font, b->size, pad, pad, 0xFFFFFFFFu, txt, b->len);
+    uint8_t *m = malloc((size_t)w * h);
+    if (m) {
+        for (int yy = 0; yy < h; yy++)
+            for (int xx = 0; xx < w; xx++) m[(size_t)yy * w + xx] = (uint8_t)((t->px[(size_t)yy * t->stride + xx] >> 8) & 255);
+        blur_buf(m, w, h, 1, dc->blur * 0.5f);
+        gfx_mask(s, x + dc->sx - pad, y + dc->sy - pad, w, h, m, w, col);
+        free(m);
+    }
+    surface_free(t);
+}
+
 /* Burilgan (rotate/skew) qism daraxt: avval o'z koordinatalarida ikki fonga (qora va oq) chiziladi —
  * ulardan har bir pikselning shaffofligi tiklanadi — so'ng teskari affin akslantirish va bilinear
  * namuna bilan ekranga qo'yiladi. Ichki burilishlar (R ichida) burilmasdan chiziladi. */
-static void sample2(const surface_t *a, const surface_t *w, float u, float v, int *pr, int *pg, int *pb, int *pa) {
+static void sample_pm(const uint32_t *pm, int W, int H, float u, float v, int *pr, int *pg, int *pb, int *pa) {
     u -= 0.5f; v -= 0.5f;
     int x0 = (int)floorf(u), y0 = (int)floorf(v);
     int fx = (int)((u - x0) * 256), fy = (int)((v - y0) * 256);
@@ -1671,13 +2003,9 @@ static void sample2(const surface_t *a, const surface_t *w, float u, float v, in
     for (int q = 0; q < 4; q++) {
         int x = x0 + (q & 1), y = y0 + (q >> 1);
         int wt = ((q & 1) ? fx : 256 - fx) * ((q >> 1) ? fy : 256 - fy);
-        if (!wt || x < 0 || y < 0 || x >= a->w || y >= a->h) continue;
-        uint32_t c0 = a->px[(size_t)y * a->stride + x], c1 = w->px[(size_t)y * w->stride + x];
-        int r0 = (c0 >> 16) & 255, g0 = (c0 >> 8) & 255, b0 = c0 & 255;
-        int al = 255 - (((int)((c1 >> 16) & 255) - r0) + ((int)((c1 >> 8) & 255) - g0) + ((int)(c1 & 255) - b0)) / 3;
-        if (al < 0) al = 0;
-        if (al > 255) al = 255;
-        R += r0 * wt; G += g0 * wt; B += b0 * wt; A += al * wt;
+        if (!wt || x < 0 || y < 0 || x >= W || y >= H) continue;
+        uint32_t c = pm[(size_t)y * W + x];
+        R += (int)((c >> 16) & 255) * wt; G += (int)((c >> 8) & 255) * wt; B += (int)(c & 255) * wt; A += (int)(c >> 24) * wt;
     }
     *pr = R >> 16; *pg = G >> 16; *pb = B >> 16; *pa = A >> 16;
 }
@@ -1690,8 +2018,9 @@ static void draw_rotated(surface_t *s, int Ri, int from, rect_t pr, rect_t page_
     box_xf(A, &mo);
     float gal = mo.al * t->opacity;
     if (gal < 0.004f) return;
+    float fk = html_css_scale(), fpad = t->filter.n ? filter_pad(&t->filter, fk) : 0;
     /* qism daraxtning o'z (R ichidagi) chegaralari */
-    float x0 = A->x, y0 = A->y, x1 = A->x + A->w, y1 = A->y + A->h;
+    float x0 = A->x - fpad, y0 = A->y - fpad, x1 = A->x + A->w + fpad, y1 = A->y + A->h + fpad;
     for (int j = from; j < doc->nbox; j++) {
         const hbox_t *b = &doc->box[j];
         if (b->kind == HB_CLIP || b->kind == HB_TF || b->tf < 0 || rot_root(b) != Ri) continue;
@@ -1699,7 +2028,7 @@ static void draw_rotated(surface_t *s, int Ri, int from, rect_t pr, rect_t page_
         box_xf_stop(b, &m, Ri);
         float bx = m.ax * b->x + m.bx, by = m.ay * b->y + m.by;
         float bx2 = bx + m.ax * b->w, by2 = by + m.ay * b->h;
-        float pad = DP(10);
+        float pad = DP(10) + fpad;
         if (bx - pad < x0) x0 = bx - pad;
         if (by - pad < y0) y0 = by - pad;
         if (bx2 + pad > x1) x1 = bx2 + pad;
@@ -1755,6 +2084,24 @@ static void draw_rotated(surface_t *s, int Ri, int from, rect_t pr, rect_t page_
         gfx_set_clip(sw, lr);
         draw_one(sw, b, &m, id, -X0, -Y0, -Y0, lr, bg);
     }
+    /* qora fonda chizilgan rang = oldindan ko'paytirilgan rang; shaffoflik — oq va qora farqidan */
+    uint32_t *pm = malloc(sizeof(uint32_t) * (size_t)W * H);
+    if (!pm) { surface_free(sa); surface_free(sw); return; }
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            uint32_t c0 = sa->px[(size_t)y * sa->stride + x], c1 = sw->px[(size_t)y * sw->stride + x];
+            int r0 = (c0 >> 16) & 255, g0 = (c0 >> 8) & 255, b0 = c0 & 255;
+            int al = 255 - (((int)((c1 >> 16) & 255) - r0) + ((int)((c1 >> 8) & 255) - g0) + ((int)(c1 & 255) - b0)) / 3;
+            al = al < 0 ? 0 : al > 255 ? 255 : al;
+            if (r0 > al) r0 = al;
+            if (g0 > al) g0 = al;
+            if (b0 > al) b0 = al;
+            pm[(size_t)y * W + x] = (uint32_t)al << 24 | (uint32_t)r0 << 16 | (uint32_t)g0 << 8 | (uint32_t)b0;
+        }
+    surface_free(sa);
+    surface_free(sw);
+    sa = sw = NULL;
+    if (t->filter.n) apply_filter(pm, W, H, &t->filter, fk);
     float i11 = F22 / det, i12 = -F12 / det, i21 = -F21 / det, i22 = F11 / det;
     int G = (int)(gal * 256 + 0.5f);
     if (G > 256) G = 256;
@@ -1766,7 +2113,7 @@ static void draw_rotated(surface_t *s, int Ri, int from, rect_t pr, rect_t page_
             float u = i11 * qx + i12 * qy, v = i21 * qx + i22 * qy;
             if (u < -1 || v < -1 || u > W + 1 || v > H + 1) continue;
             int r, g, b2, a;
-            sample2(sa, sw, u, v, &r, &g, &b2, &a);
+            sample_pm(pm, W, H, u, v, &r, &g, &b2, &a);
             if (!a) continue;
             int ka = a * G >> 8, inv = 255 - ka;
             uint32_t d = row[x];
@@ -1779,8 +2126,7 @@ static void draw_rotated(surface_t *s, int Ri, int from, rect_t pr, rect_t page_
             row[x] = 0xFF000000u | (uint32_t)dr_ << 16 | (uint32_t)dg << 8 | (uint32_t)db;
         }
     }
-    surface_free(sa);
-    surface_free(sw);
+    free(pm);
 }
 
 static void draw_page(surface_t *s, rect_t pr) {

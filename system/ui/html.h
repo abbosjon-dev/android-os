@@ -70,6 +70,7 @@ typedef struct {
     uint8_t tr_on;            /* CSS_TP_* */
     float tr_dur[2], tr_delay[2];
     css_ease_t tr_ease[2];
+    css_filter_t filter;      /* CSS filter (blur/drop-shadow — CSS px) */
 } htf_t;
 
 /* @keyframes bosqichi (joylashuv pikselida) */
@@ -174,8 +175,10 @@ typedef struct hdoc_s {
     int nbox, cbox;
     htf_t *tfs;              /* transform parametrlari (HB_TF.off) */
     int ntf, ctf;
-    hdeco_t *decos;          /* blok bezaklari (HB_RECT.deco - 1) */
+    hdeco_t *decos;          /* blok bezaklari (HB_RECT.deco - 1) va matn soyalari (HB_TEXT.deco - 1) */
     int ndeco, cdeco;
+    int *face_font;          /* @font-face (css_font_faces tartibida) → shrift raqami, -1 — yuklanmagan; brauzer to'ldiradi */
+    int nface_font;
     hkf_t *kfs;              /* animatsiya bosqichlari (htf_t.kf0) */
     int nkf, ckf;
     int height;
@@ -188,6 +191,8 @@ hdoc_t *html_plain(const char *text, int len, const char *url);
 void html_layout(hdoc_t *d, int width);
 /* Tashqi uslublar jadvalini qo'shadi (keyingi html_layout qo'llaydi). */
 void html_add_css(hdoc_t *d, const char *text, int len);
+/* base — jadval manzili (@font-face url'lari shunga nisbatan) */
+void html_add_css_base(hdoc_t *d, const char *text, int len, const char *base);
 void html_free(hdoc_t *d);
 /* Uslub keshini tozalaydi (:focus, :checked o'zgarganda); keyin html_layout kerak. */
 void html_restyle(hdoc_t *d);

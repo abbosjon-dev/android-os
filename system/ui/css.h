@@ -48,7 +48,7 @@ enum {
     CP2_GRIDCOLS = 1 << 9, CP2_GRIDCOL = 1 << 10, CP2_MAXH = 1 << 11, CP2_TRANSFORM = 1 << 12,
     CP2_TORIGIN = 1 << 13, CP2_BOXSIZING = 1 << 14, CP2_GRIDROW = 1 << 15, CP2_AREAS = 1 << 16,
     CP2_GRIDAREA = 1 << 17, CP2_GRIDROWS = 1 << 18, CP2_AUTOROWS = 1 << 19, CP2_OPACITY = 1 << 20,
-    CP2_ANIM = 1 << 21, CP2_TRANS = 1 << 22, CP2_CONTENT = 1 << 23, CP2_GRAD = 1 << 24, CP2_SHADOW = 1 << 25,
+    CP2_ANIM = 1 << 21, CP2_TRANS = 1 << 22, CP2_CONTENT = 1 << 23, CP2_GRAD = 1 << 24, CP2_SHADOW = 1 << 25, CP2_FFAM = 1 << 26, CP2_TSHADOW = 1 << 27, CP2_FILTER = 1 << 28,
 };
 /* Vaqt funksiyasi (animation/transition-timing-function) */
 enum { CSS_EASE_LINEAR, CSS_EASE_BEZIER, CSS_EASE_STEPS };
@@ -84,6 +84,25 @@ typedef struct {
     int16_t x, y, blur, spread;    /* CSS px */
     uint32_t color;                /* alfa 0 — yo'q */
 } css_shadow_t;
+
+/* filter: funksiyalar ketma-ketligi */
+enum { CSS_F_BLUR = 1, CSS_F_BRIGHT, CSS_F_CONTRAST, CSS_F_GRAY, CSS_F_HUE, CSS_F_INVERT, CSS_F_OPACITY,
+       CSS_F_SATURATE, CSS_F_SEPIA, CSS_F_DROP };
+#define CSS_MAX_FILTER 6
+typedef struct {
+    uint8_t n;
+    uint8_t op[CSS_MAX_FILTER];
+    float v[CSS_MAX_FILTER];       /* blur/hue — px/daraja, qolganlari — ulush (1 = 100%) */
+    css_shadow_t drop;             /* drop-shadow (bittasi) */
+} css_filter_t;
+
+/* @font-face qoidasi */
+typedef struct {
+    char family[48];               /* kichik harflarda */
+    uint8_t bold, italic;
+    char *url;                     /* jadval manziliga nisbiy bo'lishi mumkin */
+    char *base;                    /* jadval manzili (NULL — hujjat) */
+} css_face_t;
 
 typedef struct {
     uint32_t set;        /* CP_* — qaysi xususiyatlar berilgan */
@@ -153,6 +172,9 @@ typedef struct {
     uint8_t content_none;
     css_grad_t grad;                       /* set2 CP2_GRAD */
     css_shadow_t shadow;                   /* set2 CP2_SHADOW */
+    char ffam[64];                         /* font-family: kichik harfli, vergul bilan (qo'shtirnoqsiz) */
+    css_shadow_t tshadow;                  /* text-shadow (birinchisi) */
+    css_filter_t filter;
 } css_decl_t;
 
 /* @keyframes bosqichi: off — 0..1; has: 1 — transform, 2 — opacity, 4 — o'z vaqt funksiyasi */
@@ -215,6 +237,10 @@ int css_keyframes(const css_sheet_t *s, uint32_t name, const css_kf_t **out);
 float css_ease_eval(const css_ease_t *e, float t);
 /* Standart "ease" */
 extern const css_ease_t css_ease_default;
+/* Keyingi css_parse uchun jadval manzili (@font-face url'lari shunga nisbatan). NULL — hujjat. */
+void css_set_base(css_sheet_t *s, const char *base);
+/* @font-face qoidalari */
+int css_font_faces(const css_sheet_t *s, const css_face_t **out);
 /* Rang matnini o'qish (#rgb, #rrggbb, rgb(), nomlar). 1 — muvaffaqiyat. */
 int css_color(const char *v, int n, uint32_t *out);
 

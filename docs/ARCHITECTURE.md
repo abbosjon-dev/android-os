@@ -427,6 +427,36 @@ joylarda (matn kontrasti) o'rtacha rang ishlatiladi. `box-shadow` — birinchi t
 spread rang`), `border-radius` ni kuzatadi. Ikkalasi ham `hdoc_t.decos` da saqlanadi (`HB_RECT.deco`),
 chizishda `gfx_gradient_rrect` va `gfx_shadow` bilan.
 
+**Veb-shriftlar** (`@font-face`, `font-family`). CSS tahlilchisi `@font-face` qoidalarini (oila,
+og'irlik, kursiv, `src` ro'yxatidan o'qiy oladigan birinchi manba — TTF, OTF yoki WOFF; WOFF2 va
+EOT o'tkazib yuboriladi) jadval manzili bilan saqlaydi. Sahifa yuklanayotganda (ko'rsatishdan
+oldin, matn bir marta joylashishi uchun) shriftlar yuklanadi, WOFF jadvallari zlib bilan ochiladi
+(`woff_decode`), `font_add()` ularni dinamik shriftlar jadvaliga qo'shadi (44 tagacha, eng eskisi
+chiqariladi; bir manba qayta yuklanmaydi). Joylashtirishda element `font-family` ro'yxatidagi
+birinchi mos oila tanlanadi, og'irlik va kursiv bo'yicha eng yaqin yuz olinadi. Shriftda belgi
+bo'lmasa (masalan, kirill yoki `oʻ`) — u Inter'dan olinadi.
+
+stb_truetype ma'lumot chegaralarini tekshirmagani uchun ishonchsiz shrift avval `font_validate`
+dan o'tadi: jadval katalogi va barcha jadvallar fayl ichida, `head`/`hhea` o'lchamlari (masshtab
+cheksiz bo'lmasligi uchun), `hmtx` hajmi, `cmap` qism-jadvallari (4, 6, 12, 13, 14 formatlar ichi
+bilan), `loca`/`glyf` mosligi, har bir oddiy glif (konturlar oxirlari o'suvchi, bayroqlar va
+koordinatalar glif ichida), murakkab gliflar halqasiz va 8 darajadan chuqur emas, `kern`. Bufer
+oxiriga 512 KB nol qo'shiladi. stb'ning o'zida: CFF buferi jadval uzunligi bilan cheklangan (asl
+kodda 512 MB edi), ishorali toshishlar tuzatilgan, `assert`lar jarayonni to'xtatmaydi — buzuq glif
+bo'sh qoladi va shrift o'chirilib Inter'ga qaytiladi. Veb-shriftlarda kerning o'chirilgan (GPOS
+tekshirilmaydi). Glif keshi mutex bilan himoyalangan (SVG matni rasm oqimida ham chiziladi). Bularning
+hammasi ASan/UBSan ostida o'n minglab buzilgan TTF/OTF/WOFF fayllari bilan sinalgan.
+
+**`text-shadow` va `filter`**. Matn soyasi meros bo'ladi (`hdoc_t.decos`, `HB_TEXT.deco`): xira
+bo'lmasa siljitilgan matn, aks holda matn niqobi uch martalik quti filtri (Gauss'ga yaqin) bilan
+xiralashtiriladi. `filter` burilgan elementlar uchun yozilgan qatlam mexanizmidan foydalanadi:
+element alohida qatlamga chiziladi (oldindan ko'paytirilgan ARGB), keyin funksiyalar ketma-ket
+qo'llanadi — rang funksiyalari (`grayscale`, `sepia`, `saturate`, `hue-rotate`, `invert`,
+`brightness`, `contrast`, `opacity`) bitta 5×5 matritsaga yig'iladi, `blur()` va `drop-shadow()`
+ularning orasida bajariladi. Qatlam chegarasi filtr yoyilishi qadar kengaytiriladi. Rasmlar CSS
+`width`/`height` ni hisobga oladi; SVG ko'rsatish o'lchamidan kichik chizilgan bo'lsa shu o'lchamda
+qayta chiziladi.
+
 **Web Storage** (`webstore.c`). Har manba (`https://host:port`) uchun alohida ombor, 1 MB.
 `localStorage` brauzer papkasida `storage/<xesh>.ls` fayllarida (atomar yozuv, fayl boshida manba
 nomi — xesh to'qnashuvini tekshirish uchun), `sessionStorage` varaq identifikatori (`sid`) bilan
