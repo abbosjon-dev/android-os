@@ -30,6 +30,8 @@
 #include "../ui.h"
 #include "browser_js.h"
 #include "../canvas.h"
+#include "browser_audio.h"
+#include "../html_int.h"
 
 #define HOME_URL   "about:home"
 #define MAX_HIST   64
@@ -453,6 +455,32 @@ static int save_download(const char *url, const char *hint, const unsigned char 
 }
 
 /* ---------- Sahifa yuklovchi oqim ---------- */
+/* hujjat bilan birga uning ovozlari ham to'xtaydi */
+static void doc_free(hdoc_t *d) {
+    if (!d) return;
+    baud_drop_owner(d);
+    html_free(d);
+}
+
+static int audio_ext(const char *url) {
+    const char *q = url + strcspn(url, "?#");
+    int n = (int)(q - url);
+    static const char *const ex[] = { ".mp3", ".ogg", ".oga", ".wav" };
+    for (int i = 0; i < 4; i++)
+        if (n > 4 && !strncasecmp(url + n - 4, ex[i], 4)) return 1;
+    return 0;
+}
+
+/* ovoz faylini to'g'ridan-to'g'ri ochish: pleyerli sahifa */
+static hdoc_t *audio_page(const char *fu) {
+    char h[2600];
+    const char *nm = strrchr(fu, '/');
+    nm = nm && nm[1] ? nm + 1 : fu;
+    snprintf(h, sizeof(h), "<title>%.200s</title><body style=\"text-align:center;padding-top:40px\">"
+             "<audio controls autoplay src=\"%s\" style=\"width:100%%\"></audio></body>", nm, fu);
+    return html_parse(h, (int)strlen(h), fu, NULL);
+}
+
 static void *page_worker(void *arg) {
     int gen = (int)(long)arg;
     pthread_mutex_lock(&mu);
@@ -467,13 +495,19 @@ static void *page_worker(void *arg) {
     http_info_t info;
     http_req_t rq = { .accept = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5", .cookies = 1 };
     if (post) { rq.method = "POST"; rq.body = post; rq.body_len = strlen(post); }
-    int st = http_request(url, &rq, &data, &len, MAX_PAGE, 20000, err, sizeof(err), &info);
+    int st;
     hdoc_t *d = NULL;
+    if (!post && audio_ext(url)) { /* ovoz fayli: o'zi pleyer yuklab oladi */
+        memset(&info, 0, sizeof(info));
+        d = audio_page(url);
+        st = 200;
+    } else st = http_request(url, &rq, &data, &len, MAX_PAGE, 20000, err, sizeof(err), &info);
     if (st > 0 && data) {
         const char *ct = info.content_type;
         const char *fu = info.final_url[0] ? info.final_url : url;
         if (!ct[0] || strcasestr(ct, "html") || strcasestr(ct, "xml")) d = html_parse((char *)data, (int)len, fu, ct);
         else if (strcasestr(ct, "text/")) d = html_plain((char *)data, (int)len, fu);
+        else if (strcasestr(ct, "audio/") || strcasestr(ct, "application/ogg")) d = audio_page(fu);
         else if (strcasestr(ct, "image/")) {
             char h[2300];
             snprintf(h, sizeof(h), "<img src=\"%s\">", fu);
@@ -542,7 +576,7 @@ static void *page_worker(void *arg) {
         d = NULL;
     }
     pthread_mutex_unlock(&mu);
-    html_free(d);
+    doc_free(d);
     return NULL;
 }
 
@@ -566,7 +600,7 @@ static void load(const char *url, const char *post) {
         pthread_mutex_unlock(&mu);
         free_images();
         free_fields();
-        html_free(doc);
+        doc_free(doc);
         doc = NULL;
         snprintf(doc_url, sizeof(doc_url), "%s", HOME_URL);
         set_addr_text(HOME_URL);
@@ -1181,7 +1215,7 @@ static void js_sync_res(void) {
         if (ni) {
             memset(ni + nimgs, 0, sizeof(img_t) * (size_t)(doc->nimgs - nimgs));
             for (int i = nimgs; i < doc->nimgs; i++)
-                if (i >= MAX_IMGS || doc->imgs[i].canvas) ni[i].state = 3; /* canvas yuklanmaydi */
+                if (i >= MAX_IMGS || doc->imgs[i].canvas || doc->imgs[i].audio) ni[i].state = 3; /* canvas yuklanmaydi */
             imgs = ni;
             nimgs = doc->nimgs;
             grew = 1;
@@ -1290,7 +1324,7 @@ static void install_doc(hdoc_t *d, const char *fu, int secure, int st) {
     hdoc_t *old = doc;
     doc = d;
     pthread_mutex_unlock(&mu);
-    html_free(old);
+    doc_free(old);
     doc_gen++;
     isc_reset();
     snprintf(doc_url, sizeof(doc_url), "%s", fu);
@@ -1308,7 +1342,7 @@ static void install_doc(hdoc_t *d, const char *fu, int secure, int st) {
     nimgs = doc->nimgs;
     imgs = calloc((size_t)(nimgs ? nimgs : 1), sizeof(img_t));
     for (int i = 0; i < nimgs; i++)
-        if (i >= MAX_IMGS || doc->imgs[i].canvas) imgs[i].state = 3;
+        if (i >= MAX_IMGS || doc->imgs[i].canvas || doc->imgs[i].audio) imgs[i].state = 3;
     pthread_mutex_unlock(&mu);
     lay_w = -1;
     memset(&sc, 0, sizeof(sc));
@@ -1380,7 +1414,7 @@ static void stash_tab(void) {
     hdoc_t *pd = pg.doc;
     pg.doc = NULL;
     pthread_mutex_unlock(&mu);
-    html_free(pd);
+    doc_free(pd);
     memcpy(t->hist, hist, sizeof(hist_t) * (size_t)nhist);
     t->nhist = nhist;
     snprintf(t->url, sizeof(t->url), "%s", doc ? doc_url : (nhist > 0 ? hist[nhist - 1].url : HOME_URL));
@@ -1436,7 +1470,7 @@ static void close_tab(int i) {
     if (i < 0 || i >= ntabs) return;
     if (i == cur_tab) {
         stash_tab();
-        html_free(tabs[i].doc);
+        doc_free(tabs[i].doc);
         ws_drop_session(tabs[i].sid);
         memmove(&tabs[i], &tabs[i + 1], sizeof(tab_t) * (size_t)(ntabs - i - 1));
         ntabs--;
@@ -1452,7 +1486,7 @@ static void close_tab(int i) {
         restore_tab(i < ntabs ? i : ntabs - 1);
         return;
     }
-    html_free(tabs[i].doc);
+    doc_free(tabs[i].doc);
     ws_drop_session(tabs[i].sid);
     memmove(&tabs[i], &tabs[i + 1], sizeof(tab_t) * (size_t)(ntabs - i - 1));
     ntabs--;
@@ -1556,7 +1590,61 @@ static void draw_canvas(surface_t *s, hbox_t *b, int x, int y, float al) {
     if (im->disp) gfx_blit_alpha(s, x, y, b->w, b->h, im->disp, b->w, ia);
 }
 
+static void fmt_mmss(double t, char *out, int n) {
+    if (!(t == t) || t < 0) { snprintf(out, (size_t)n, "-:--"); return; }
+    int s = (int)t;
+    if (s >= 3600) snprintf(out, (size_t)n, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+    else snprintf(out, (size_t)n, "%d:%02d", s / 60, s % 60);
+}
+
+/* <audio controls>: tugma, vaqt va jarayon chizig'i */
+static void draw_audio(surface_t *s, hbox_t *b, int x, int y, float al) {
+    himg_t *im = &doc->imgs[b->img];
+    if (b->w <= 0 || b->h <= 0) return;
+    int st = im->aid ? baud_state(im->aid) : BA_PAUSED;
+    double t = im->aid ? baud_time(im->aid) : 0, d = im->aid ? baud_duration(im->aid) : NAN;
+    uint32_t bg = mul_alpha(theme.surface2, al), fg = mul_alpha(theme.text, al), mute = mul_alpha(theme.text2, al);
+    int h = b->h, r = h / 2;
+    gfx_fill_rrect(s, rect_make(x, y, b->w, h), r, bg);
+    float cx = (float)x + r, cy = (float)y + r;
+    if (st & BA_ERROR) {
+        text_draw_in(s, FONT_REGULAR, h * 3 / 10, rect_make(x + h / 3, y, b->w - h * 2 / 3, h), ALIGN_LEFT, mute, "Ovozni ochib bo'lmadi");
+        return;
+    }
+    gfx_fill_circle(s, cx, cy, h * 0.36f, mul_alpha(theme.accent, al));
+    if ((st & BA_LOADING) && !(st & BA_PAUSED)) { /* yuklanmoqda: uch nuqta */
+        for (int i = -1; i <= 1; i++) gfx_fill_circle(s, cx + i * h * 0.12f, cy, h * 0.04f, 0xFFFFFFFFu);
+    } else ui_media_icon(s, (st & BA_PAUSED) ? 0 : 1, cx, cy, h * 0.16f, 0xFFFFFFFFu);
+    char a[16], c[16], txt[40];
+    fmt_mmss(t, a, sizeof(a));
+    fmt_mmss(d, c, sizeof(c));
+    snprintf(txt, sizeof(txt), "%s / %s", a, c);
+    int fs = h * 3 / 10;
+    int tx = x + h + h / 8;
+    text_draw(s, FONT_MEDIUM, fs, tx, y + (h - fs * 5 / 4) / 2, fg, txt);
+    int bx = tx + text_width(FONT_MEDIUM, fs, "00:00 / 00:00") + h / 4, bw = x + b->w - r / 2 - bx - h / 6;
+    if (bw > h / 2) {
+        int bh = h / 10 > 2 ? h / 10 : 2;
+        rect_t bar = rect_make(bx, y + (h - bh) / 2, bw, bh);
+        gfx_fill_rrect(s, bar, bh / 2, mul_alpha(WITH_ALPHA(theme.text, 60), al));
+        double f = d > 0 ? t / d : 0;
+        f = f < 0 ? 0 : f > 1 ? 1 : f;
+        int fw = (int)(bw * f);
+        if (fw > 0) gfx_fill_rrect(s, rect_make(bx, bar.y, fw, bh), bh / 2, fg);
+        gfx_fill_circle(s, (float)(bx + fw), y + h / 2.0f, bh * 1.6f, fg);
+    }
+}
+
+/* boshqaruv panelidagi jarayon chizig'i (qutiga nisbatan x oralig'i) */
+static void audio_bar_span(const hbox_t *b, int *x0, int *x1) {
+    int h = b->h, r = h / 2, fs = h * 3 / 10;
+    int tx = h + h / 8;
+    *x0 = tx + text_width(FONT_MEDIUM, fs, "00:00 / 00:00") + h / 4;
+    *x1 = b->w - r / 2 - h / 6;
+}
+
 static void draw_image(surface_t *s, hbox_t *b, int x, int y, float al) {
+    if (doc && b->img >= 0 && b->img < doc->nimgs && doc->imgs[b->img].audio) { draw_audio(s, b, x, y, al); return; }
     if (doc && b->img >= 0 && b->img < doc->nimgs && doc->imgs[b->img].canvas) { draw_canvas(s, b, x, y, al); return; }
     img_t *im = b->img >= 0 && b->img < nimgs ? &imgs[b->img] : NULL;
     if (!im || im->state != 2 || !im->px) {
@@ -2498,6 +2586,34 @@ static hbox_t *box_at(rect_t pr, int x, int y) {
     return NULL;
 }
 
+/* <audio controls> ustiga bosish: tugma — ijro/pauza, chiziq — o'tkazish */
+static int audio_tap(rect_t pr, int x, int y) {
+    if (!doc) return 0;
+    int px = x - (pr.x + margin()), py0 = y - (pr.y + margin() - (int)sc.offset);
+    for (int i = doc->nbox - 1; i >= 0; i--) {
+        hbox_t *b = &doc->box[i];
+        if (b->kind != HB_IMG || b->img < 0 || b->img >= doc->nimgs || !(doc->imgs[b->img].audio & HA_CONTROLS)) continue;
+        int py = b->fixed ? y - (pr.y + margin()) : py0;
+        float fx = (float)px, fy = (float)py;
+        if ((b->clip >= 0 || b->tf >= 0) && !box_inv(b, (float)px, (float)py, &fx, &fy)) continue;
+        float lx = fx - b->x, ly = fy - b->y;
+        if (lx < 0 || lx >= b->w || ly < 0 || ly >= b->h || !clip_hit(b, pr, x, y)) continue;
+        himg_t *im = &doc->imgs[b->img];
+        int id = baud_for(doc, im);
+        if (!id) return 1;
+        int x0, x1;
+        audio_bar_span(b, &x0, &x1);
+        double d = baud_duration(id);
+        if (lx >= x0 - b->h / 4 && x1 > x0 && d > 0) {
+            double f = (lx - x0) / (double)(x1 - x0);
+            baud_seek(id, (f < 0 ? 0 : f > 1 ? 1 : f) * d);
+        } else if (baud_state(id) & BA_PAUSED) baud_play(id);
+        else baud_pause(id);
+        return 1;
+    }
+    return 0;
+}
+
 static rect_t field_rect(rect_t pr, int fi) {
     for (int i = 0; doc && i < doc->nbox; i++)
         if (doc->box[i].kind == HB_FIELD && doc->box[i].field == fi) {
@@ -2798,6 +2914,7 @@ static void event(const event_t *ev, rect_t c) {
     } else if (ev->type == EV_POINTER_UP) {
         lp_down = 0;
         if (sc.moved || lp_moved || lp_done) return;
+        if (audio_tap(pr, ev->x, ev->y)) return;
         hbox_t *b = box_at(pr, ev->x, ev->y);
         /* checkbox/radio: holat click'dan oldin o'zgaradi, preventDefault bo'lsa qaytariladi */
         int ck = b && (b->kind == HB_FIELD || b->kind == HB_TEXT) && b->field >= 0 && b->field < doc->nfields &&
@@ -2865,8 +2982,108 @@ static void event(const event_t *ev, rect_t c) {
     }
 }
 
+/* ---------- Sahifa ovozlari: hodisalar va media kartochka ---------- */
+static unsigned char *audio_fetch(const char *url, size_t *len, size_t max) {
+    if (!strncasecmp(url, "data:", 5)) return data_url(url, len);
+    if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) return NULL;
+    http_req_t rq = { .accept = "audio/*,*/*;q=0.5", .cookies = 1 };
+    unsigned char *data = NULL;
+    char err[96];
+    int st = http_request(url, &rq, &data, len, max, 30000, err, sizeof(err), NULL);
+    if (st == 200 && data) return data;
+    free(data);
+    return NULL;
+}
+
+static void audio_media(void) {
+    static int last_state = -1, last_id = -1;
+    static double last_pub;
+    int id = baud_last(NULL);
+    int bs = id ? baud_state(id) : 0;
+    int st = !id ? MEDIA_NONE : (bs & BA_PAUSED) ? MEDIA_PAUSED : MEDIA_PLAYING;
+    double t = now_s();
+    if (st == last_state && id == last_id && !(st == MEDIA_PLAYING && t - last_pub > 1.0)) return;
+    last_state = st;
+    last_id = id;
+    last_pub = t;
+    if (st == MEDIA_NONE) { ui_media_publish("", "", MEDIA_NONE, 0); return; }
+    char title[96], artist[96];
+    const char *u = baud_url(id);
+    if (!strncasecmp(u, "data:", 5)) snprintf(title, sizeof(title), "%.90s", doc && doc->title[0] ? doc->title : "Sahifa ovozi");
+    else {
+        const char *q = u + strcspn(u, "?#"), *nm = q;
+        while (nm > u && nm[-1] != '/') nm--;
+        int n = (int)(q - nm);
+        if (n <= 0) snprintf(title, sizeof(title), "%.90s", doc && doc->title[0] ? doc->title : "Sahifa ovozi");
+        else { /* %20 kabi kodlar ochiladi */
+            int k = 0;
+            for (int i = 0; i < n && k < (int)sizeof(title) - 1; i++) {
+                if (nm[i] == '%' && i + 2 < n && isxdigit((unsigned char)nm[i + 1]) && isxdigit((unsigned char)nm[i + 2])) {
+                    char hx[3] = { nm[i + 1], nm[i + 2], 0 };
+                    title[k++] = (char)strtol(hx, NULL, 16);
+                    i += 2;
+                } else title[k++] = nm[i];
+            }
+            title[k] = 0;
+            char *dot = strrchr(title, '.');
+            if (dot && dot > title && strlen(dot) <= 5) *dot = 0; /* "Tong.mp3" → "Tong" */
+        }
+    }
+    const char *h = strstr(doc_url, "://");
+    h = h ? h + 3 : doc_url;
+    snprintf(artist, sizeof(artist), "%.*s", (int)strcspn(h, "/:?#"), h);
+    double d = baud_duration(id), tm = baud_time(id);
+    int pm = d > 0 ? (int)(tm / d * 1000) : 0;
+    ui_media_publish(title, artist[0] ? artist : "Brauzer", st, pm < 0 ? 0 : pm > 1000 ? 1000 : pm);
+}
+
+static void audio_media_cmd(int cmd) {
+    int id = baud_last(NULL);
+    if (cmd == MEDIA_CMD_TOGGLE) baud_toggle(NULL);
+    else if (id && cmd == MEDIA_CMD_NEXT) baud_seek(id, baud_time(id) + 15);
+    else if (id && cmd == MEDIA_CMD_PREV) baud_seek(id, baud_time(id) > 3 ? 0 : baud_time(id) - 15);
+    audio_media();
+}
+
+static int dispatch_audio_events(dnode_t *n, int id) {
+    int ev = baud_take_events(id);
+    if (!ev) return 0;
+    if (n && bjs_active(doc)) {
+        int gen = doc_gen;
+        for (int k = 0; k < BE_COUNT; k++)
+            if (ev & (1 << k)) {
+                js_event(n, baud_event_names[k]);
+                if (gen != doc_gen || !doc) return -1; /* sahifa almashdi */
+            }
+    }
+    return 1;
+}
+
+static int audio_tick(void) {
+    int r = 0;
+    if (doc) {
+        for (int i = 0; i < doc->nimgs; i++)
+            if (doc->imgs[i].audio) baud_for(doc, &doc->imgs[i]);
+    }
+    baud_poll();
+    if (doc && doc->dom) {
+        for (dnode_t *n = doc->dom->all; n; n = n->all_next) {
+            if (n->type != DN_ELEM || n->tag != T_AUDIO || n->a < 0 || n->a >= doc->nimgs || !doc->imgs[n->a].aid) continue;
+            int k = dispatch_audio_events(n, doc->imgs[n->a].aid);
+            if (k < 0) return 1;
+            r |= k;
+        }
+    } else if (doc) {
+        for (int i = 0; i < doc->nimgs; i++)
+            if (doc->imgs[i].aid) r |= dispatch_audio_events(NULL, doc->imgs[i].aid);
+    }
+    audio_media();
+    return r;
+}
+
 static int tick(void) {
     int r = 0;
+    r |= audio_tick();
     if (pick_field >= 0 && doc && pick_field < doc->nfields) r |= scroll_tick(&pick_sc, doc->fields[pick_field].nopt * PICK_ROW + DP(20));
     pthread_mutex_lock(&mu);
     int done = pg.done, busy = pg.busy, dirty = img_dirty;
@@ -2931,6 +3148,7 @@ static void open_app(void) {
         pthread_mutex_init(&mu, &ma);
         pthread_mutexattr_destroy(&ma);
         te_init(&addr, addr_buf, sizeof(addr_buf), 0);
+        baud_init(audio_fetch);
         char ck[512];
         app_data_path("browser", ck, sizeof(ck), "cookies.txt");
         cookie_init(ck);
@@ -2954,4 +3172,5 @@ const app_t app_browser = {
     .icon = icon, .open = open_app, .draw = draw, .event = event, .tick = tick,
     .wants_keyboard = wants_keyboard,
     .perms = PERM_INTERNET | PERM_STORAGE,
+    .audio = baud_fill, .media = audio_media_cmd,
 };

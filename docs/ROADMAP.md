@@ -51,7 +51,8 @@
 - [x] Brauzer: `transform: rotate()`/`skew()`, `::before`/`::after`
 - [x] Brauzer: SVG (ichki, `<img>`, `data:`), gradient fonlar, `box-shadow`
 - [x] Brauzer: veb-shriftlar (`@font-face`: TTF/OTF/WOFF), `text-shadow`, CSS `filter`
-- [ ] Brauzer: WOFF2, `<video>`/`<audio>`, `position: sticky`
+- [x] Brauzer: `<audio>` va `new Audio()` (MP3/OGG/WAV, hodisalar, media boshqaruvi)
+- [ ] Brauzer: WOFF2, `<video>`, Web Audio API, `position: sticky`
 - [x] Galereya ilovasi (to'r, surish, chimdib kattalashtirish)
 - [x] Kalendar ilovasi (oy ko'rinishi, takrorlanuvchi tadbirlar, fon eslatmalari)
 - [x] Bosh ekran sahifalari (12 tadan ko'p ilova)
@@ -60,7 +61,7 @@
 - [x] Qulf ekrani: PIN kod, yoqish tugmasi, ekranni avtomatik o'chirish
 - [x] Ovoz: virtio-sound, o'zimizning ALSA klienti va mikser, media boshqaruvi (panel, qulf ekrani)
 - [x] Musiqa ilovasi (MP3, OGG, WAV; teglar va muqova, fonda ijro)
-- [ ] Ovoz: mikrofon (yozib olish), brauzerda `<audio>`, Bluetooth
+- [ ] Ovoz: mikrofon (yozib olish), Bluetooth
 
 ## 4-bosqich: haqiqiy telefon
 - [x] arm64 yig'ish (`qemu-system-aarch64` bilan sinov: UI, tarmoq, HTTPS, sandbox, Do'kon)

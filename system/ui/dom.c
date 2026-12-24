@@ -89,7 +89,7 @@ static void unlink_node(dnode_t *c) {
     c->parent = c->prev = c->next = NULL;
 }
 
-static int is_void(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT || t == T_CANVAS; }
+static int is_void(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT || t == T_CANVAS || t == T_AUDIO; }
 
 /* ---------- Resurslar (havola, rasm, maydon, forma) ---------- */
 static int add_link(hdoc_t *d, const char *url) {
@@ -121,6 +121,20 @@ static int add_canvas(hdoc_t *d, int w, int h) {
     im->canvas = 1;
     im->attr_w = w;
     im->attr_h = h;
+    if (d->dom) d->dom->res_changed = 1;
+    return d->nimgs++;
+}
+
+static int add_audio(hdoc_t *d, const char *url, int flags) {
+    GROW(d->imgs, d->nimgs, d->cimgs);
+    himg_t *im = &d->imgs[d->nimgs];
+    memset(im, 0, sizeof(*im));
+    char abs_[2048];
+    if (url && *url && strncasecmp(url, "data:", 5)) url_resolve(d->base, url, abs_, sizeof(abs_));
+    else abs_[0] = 0;
+    im->url = url && !strncasecmp(url, "data:", 5) ? strdup(url) : strdup(abs_);
+    im->audio = flags | HA_AUDIO;
+    html_audio_size(im);
     if (d->dom) d->dom->res_changed = 1;
     return d->nimgs++;
 }
@@ -234,6 +248,7 @@ static void build_from(dom_t *m, hdoc_t *dst, const hdoc_t *src, dnode_t *parent
             e->sty0 = o->sty >= 0 ? html_add_inline(dst, &src->inl[o->sty]) : -1;
             if (tg == T_A && o->a >= 0) e->a = add_link(dst, src->links[o->a]);
             else if (tg == T_CANVAS && o->a >= 0) e->a = add_canvas(dst, src->imgs[o->a].attr_w, src->imgs[o->a].attr_h);
+            else if (tg == T_AUDIO && o->a >= 0) e->a = add_audio(dst, src->imgs[o->a].url, src->imgs[o->a].audio);
             else if (tg == T_IMG && o->a >= 0) {
                 e->a = add_img(dst, src->imgs[o->a].url, src->imgs[o->a].attr_w, src->imgs[o->a].attr_h);
             } else if (IS_FIELD_TAG(tg) && o->a >= 0) {
@@ -450,6 +465,7 @@ dnode_t *dom_create_element(hdoc_t *d, const char *tagname) {
         e->a = add_field(d, &f);
     }
     if (tg == T_CANVAS) e->a = add_canvas(d, 300, 150);
+    if (tg == T_AUDIO) e->a = add_audio(d, "", 0);
     return e;
 }
 
@@ -491,6 +507,8 @@ dnode_t *dom_clone(hdoc_t *d, dnode_t *n, int deep) {
         c->a = add_field(d, &d->fields[n->a]);
     if (n->type == DN_ELEM && n->tag == T_CANVAS && n->a >= 0 && n->a < d->nimgs)
         c->a = add_canvas(d, d->imgs[n->a].attr_w, d->imgs[n->a].attr_h);
+    if (n->type == DN_ELEM && n->tag == T_AUDIO && n->a >= 0 && n->a < d->nimgs)
+        c->a = add_audio(d, d->imgs[n->a].url, d->imgs[n->a].audio);
     if (deep)
         for (dnode_t *k = n->first; k; k = k->next) {
             dnode_t *kc = dom_clone(d, k, 1);
@@ -769,6 +787,11 @@ char *dom_get_attr(hdoc_t *d, const dnode_t *n, const char *name) {
         return n->a >= 0 && n->a < d->nimgs ? strdup(d->imgs[n->a].url) : NULL;
     }
     if (!strcasecmp(name, "alt") && n->tag == T_IMG) return xstrdup(n->text);
+    if (!strcasecmp(name, "src") && n->tag == T_AUDIO && n->a >= 0 && n->a < d->nimgs) {
+        dattr_t *r = abs ? NULL : *attr_slot((dnode_t *)n, "src");
+        if (r) return strdup(r->value);
+        return d->imgs[n->a].url[0] ? strdup(d->imgs[n->a].url) : NULL;
+    }
     if (IS_FIELD_TAG(n->tag) && n->a >= 0 && n->a < d->nfields) {
         hfield_t *f = &d->fields[n->a];
         if (!strcasecmp(name, "name")) return xstrdup(f->name);
@@ -814,6 +837,18 @@ void dom_set_attr(hdoc_t *d, dnode_t *n, const char *name, const char *v) {
     if (!strcasecmp(name, "href") && n->tag == T_A) { n->a = add_link(d, v); touch(d); }
     if (!strcasecmp(name, "src") && n->tag == T_IMG) { n->a = add_img(d, v, 0, 0); touch(d); }
     if (!strcasecmp(name, "alt") && n->tag == T_IMG) { free(n->text); n->text = strdup(v); touch(d); return; }
+    if (n->tag == T_AUDIO && n->a >= 0 && n->a < d->nimgs) {
+        himg_t *im = &d->imgs[n->a];
+        if (!strcasecmp(name, "src")) {
+            char abs_[2048];
+            if (!strncasecmp(v, "data:", 5)) { free(im->url); im->url = strdup(v); }
+            else { url_resolve(d->base, v, abs_, sizeof(abs_)); free(im->url); im->url = strdup(v[0] ? abs_ : ""); }
+            im->src_gen++;
+            d->dom->res_changed = 1;
+        }
+        int f = html_audio_flag(name);
+        if (f && !(im->audio & f)) { im->audio |= f; html_audio_size(im); d->dom->res_changed = 1; touch(d); }
+    }
     if (IS_FIELD_TAG(n->tag) && n->a >= 0 && n->a < d->nfields) {
         hfield_t *f = &d->fields[n->a];
         if (!strcasecmp(name, "name")) { free(f->name); f->name = strdup(v); return; }
@@ -876,6 +911,12 @@ void dom_remove_attr(hdoc_t *d, dnode_t *n, const char *name) {
     if (!strcasecmp(name, "hidden")) { dom_set_hidden(d, n, 0); return; }
     if (!strcasecmp(name, "onclick")) { free(n->onclick); n->onclick = NULL; return; }
     if (!strcasecmp(name, "href") && n->tag == T_A) { n->a = -1; touch(d); return; }
+    if (n->tag == T_AUDIO && n->a >= 0 && n->a < d->nimgs) {
+        himg_t *im = &d->imgs[n->a];
+        int f = html_audio_flag(name);
+        if (f && (im->audio & f)) { im->audio &= ~f; html_audio_size(im); d->dom->res_changed = 1; touch(d); }
+        if (!strcasecmp(name, "src") && im->url[0]) { free(im->url); im->url = strdup(""); im->src_gen++; d->dom->res_changed = 1; }
+    }
     if (!strcasecmp(name, "checked") && n->tag == T_INPUT && n->a >= 0 && n->a < d->nfields && HF_IS_CHECK(d->fields[n->a].type)) {
         dom_set_checked(d, n, 0);
         return;

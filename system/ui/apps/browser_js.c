@@ -1,5 +1,6 @@
 /* Nur OS — brauzer uchun JavaScript (QuickJS). Qarang: browser_js.h */
 #include "browser_js.h"
+#include "browser_audio.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1367,7 +1368,32 @@ static JSValue n_cv(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv
     return JS_UNDEFINED;
 }
 
+/* ---------- <audio>: D.au(el, op, qiymat) ---------- */
+static JSValue n_au(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv) {
+    (void)t; NODE0();
+    if (n->type != DN_ELEM || n->tag != T_AUDIO || n->a < 0 || n->a >= d->nimgs || !d->imgs[n->a].audio) return JS_UNDEFINED;
+    himg_t *im = &d->imgs[n->a];
+    int op = -1;
+    if (argc > 1) JS_ToInt32(ctx, &op, argv[1]);
+    if (op == 8) im->src_gen++; /* load(): qaytadan yuklash */
+    int id = baud_for(d, im);
+    if (!id) return op == 4 ? JS_NewFloat64(ctx, NAN) : JS_UNDEFINED;
+    double v = num(ctx, argc, argv, 2);
+    switch (op) {
+    case 0: baud_play(id); break;
+    case 1: baud_pause(id); break;
+    case 2: return JS_NewFloat64(ctx, baud_time(id));
+    case 3: if (v == v) baud_seek(id, v); break;
+    case 4: return JS_NewFloat64(ctx, baud_duration(id));
+    case 5: return JS_NewInt32(ctx, baud_state(id));
+    case 6: return JS_NewFloat64(ctx, baud_volume(id));
+    case 7: baud_set_volume(id, v); break;
+    }
+    return JS_UNDEFINED;
+}
+
 static const JSCFunctionListEntry dom_funcs[] = {
+    JS_CFUNC_DEF("au", 3, n_au),
     JS_CFUNC_DEF("type", 1, n_type),
     JS_CFUNC_DEF("tag", 1, n_tag),
     JS_CFUNC_DEF("rel", 2, n_rel),
@@ -1796,6 +1822,21 @@ static const char prelude[] =
 "putImageData(d,x,y){const b=d.data;const buf=b.byteOffset===0&&b.byteLength===b.buffer.byteLength?b.buffer:b.slice().buffer;this._c(32,buf,d.width,d.height,+x,+y)}\n"
 "}\n"
 "def(P,'getContext',function(){return function(t){if(D.type(this)!==1||D.tag(this)!=='CANVAS')return null;if(String(t).toLowerCase()!=='2d')return null;let c=CTX.get(this);if(!c){D.cv(this,0);c=new CanvasRenderingContext2D(this);CTX.set(this,c)}return c}});\n"
+"{const isA=e=>D.type(e)===1&&D.tag(e)==='AUDIO';\n"
+"const meth=(k,f)=>def(P,k,function(){if(!isA(this))return undefined;const el=this;return(...a)=>f(el,...a)});\n"
+"meth('play',e=>{D.au(e,0);return Promise.resolve()});meth('pause',e=>{D.au(e,1)});meth('load',e=>{D.au(e,8)});\n"
+"meth('canPlayType',(e,t)=>/^audio\\/(mpeg|mp3|ogg|wav|wave|x-wav|vorbis)/i.test(String(t))?'maybe':'');meth('fastSeek',(e,t)=>{D.au(e,3,+t)});\n"
+"def(P,'currentTime',function(){return isA(this)?D.au(this,2):undefined},function(v){if(isA(this))D.au(this,3,+v)});\n"
+"def(P,'duration',function(){return isA(this)?D.au(this,4):undefined});\n"
+"for(const [k,b] of [['paused',1],['ended',2]])def(P,k,function(){return isA(this)?!!(D.au(this,5)&b):undefined});\n"
+"def(P,'volume',function(){return isA(this)?D.au(this,6):undefined},function(v){if(!isA(this))return;v=+v;if(!(v>=0&&v<=1))throw new RangeError('volume 0..1 oralig\\'ida bo\\'lishi kerak');D.au(this,7,v)});\n"
+"def(P,'readyState',function(){return isA(this)?(D.au(this,5)&8?4:0):undefined});\n"
+"def(P,'networkState',function(){if(!isA(this))return undefined;const s=D.au(this,5);return s&4?2:s&16?3:1});\n"
+"def(P,'error',function(){return isA(this)?(D.au(this,5)&16?{code:4,message:'MEDIA_ERR_SRC_NOT_SUPPORTED'}:null):undefined});\n"
+"def(P,'playbackRate',function(){return isA(this)?1:undefined},function(){});\n"
+"def(P,'preload',function(){return isA(this)?'auto':undefined},function(){});\n"
+"for(const k of ['controls','autoplay','loop','muted'])def(P,k,function(){return isA(this)?D.getAttr(this,k)!=null:undefined},function(v){if(!isA(this))return;if(v)D.setAttr(this,k,'');else D.rmAttr(this,k)});\n"
+"globalThis.Audio=function(src){const e=document.createElement('audio');if(src!==undefined)e.setAttribute('src',String(src));return e};}\n"
 "for(const [k,i] of [['width',0],['height',1]])def(P,k,function(){if(D.type(this)===1&&D.tag(this)==='CANVAS')return D.cv(this,33)[i];if(D.type(this)===1&&D.tag(this)==='IMG'){const v=D.getAttr(this,k);return v==null?0:(v|0)}return undefined},function(v){if(D.type(this)===1)D.setAttr(this,k,String(Math.max(0,v|0)))});\n"
 "def(P,'toDataURL',function(){return function(){return 'data:,'}});\n"
 "def(P,'toBlob',function(){return function(cb){setTimeout(()=>cb(null),0)}});\n"

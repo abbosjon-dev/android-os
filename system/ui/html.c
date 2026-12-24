@@ -20,7 +20,7 @@ const char *const tag_names[T_COUNT] = {
     "th", "caption", "img", "input", "textarea", "button", "form", "small", "sup", "sub", "center", "section",
     "article", "header", "footer", "nav", "main", "aside", "figure", "figcaption", "address", "details",
     "summary", "fieldset", "legend", "body", "html", "tbody", "thead", "tfoot", "mark", "label", "span",
-    "select", "canvas",
+    "select", "canvas", "audio",
 };
 
 static int is_block(int t) {
@@ -343,6 +343,17 @@ static void parse_options(hdoc_t *d, hfield_t *f, const char *p, const char *end
 
 static const char *inline_svg; /* handle_tag(T_IMG) uchun: <svg> manbasi */
 static int inline_svg_len;
+static const attr_t *audio_source; /* handle_tag(T_AUDIO): ichki <source src> */
+
+int html_audio_flag(const char *name) {
+    return !strcasecmp(name, "controls") ? HA_CONTROLS : !strcasecmp(name, "autoplay") ? HA_AUTOPLAY :
+           !strcasecmp(name, "loop") ? HA_LOOP : !strcasecmp(name, "muted") ? HA_MUTED : 0;
+}
+
+void html_audio_size(himg_t *im) {
+    if (im->audio & HA_CONTROLS) { im->attr_w = HA_CTRL_W; im->attr_h = HA_CTRL_H; }
+    else im->attr_w = im->attr_h = 0;
+}
 
 static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na) {
     if (closing) {
@@ -414,6 +425,36 @@ static void handle_tag(hdoc_t *d, int tag, int closing, const attr_t *at, int na
         if (im->attr_w <= 0) im->attr_w = aw ? 0 : 300;
         if (im->attr_h <= 0) im->attr_h = ah ? 0 : 150;
         a = d->nimgs++;
+        break;
+    }
+    case T_AUDIO: {
+        const attr_t *src = attr_find(at, na, "src");
+        if ((!src || !src->vl) && audio_source) src = audio_source;
+        char *u = NULL;
+        if (src && src->vl > 5 && !strncasecmp(src->val, "data:", 5)) {
+            u = malloc((size_t)src->vl + 1);
+            if (!u) return;
+            memcpy(u, src->val, (size_t)src->vl);
+            u[decode_entities(u, src->vl)] = 0;
+        } else if (src && src->vl) {
+            add_link(d, src->val, src->vl);
+            u = d->links[--d->nlinks];
+        } else u = strdup("");
+        GROW(d->imgs, d->nimgs, d->cimgs);
+        himg_t *im = &d->imgs[d->nimgs];
+        memset(im, 0, sizeof(*im));
+        im->url = u;
+        im->audio = HA_AUDIO;
+        for (int i = 0; i < na; i++) {
+            char nm[16];
+            int l = at[i].nl < 15 ? at[i].nl : 15;
+            memcpy(nm, at[i].name, (size_t)l);
+            nm[l] = 0;
+            im->audio |= html_audio_flag(nm);
+        }
+        html_audio_size(im);
+        a = d->nimgs++;
+        c = -1;
         break;
     }
     case T_FORM: {
@@ -671,7 +712,7 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
             continue;
         }
         static const char *const skip[] = { "script", "style", "template", "math", "iframe",
-                                            "object", "audio", "noembed", "noscript" };
+                                            "object", "video", "noembed", "noscript" };
         int skipped = 0;
         if (!closing)
             for (size_t k = 0; k < sizeof(skip) / sizeof(skip[0]); k++)
@@ -744,6 +785,30 @@ hdoc_t *html_parse(const char *html0, int len0, const char *url, const char *cty
         if (!closing && tag == T_CANVAS) { /* ichidagi zaxira mazmun ko'rsatilmaydi */
             handle_tag(d, tag, 0, at, na);
             const char *e = find_ci(p, end, "</canvas");
+            if (e) { const char *ge = memchr(e, '>', (size_t)(end - e)); p = ge ? ge + 1 : end; }
+            else p = end;
+            continue;
+        }
+        if (!closing && tag == T_AUDIO) { /* zaxira mazmun ko'rsatilmaydi; <source src> olinadi */
+            const char *e = find_ci(p, end, "</audio");
+            const char *ae = e ? e : end;
+            attr_t sat[12];
+            const char *s = p;
+            while (s < ae) {
+                const char *so = find_ci(s, ae, "<source");
+                if (!so) break;
+                const char *ge = memchr(so, '>', (size_t)(ae - so));
+                if (!ge) break;
+                int ns = parse_attrs(so + 7, ge, sat, 12);
+                const attr_t *sr = attr_find(sat, ns, "src");
+                const attr_t *ty = attr_find(sat, ns, "type");
+                int ok = !ty || !ty->vl || find_ci(ty->val, ty->val + ty->vl, "mpeg") || find_ci(ty->val, ty->val + ty->vl, "mp3") ||
+                         find_ci(ty->val, ty->val + ty->vl, "ogg") || find_ci(ty->val, ty->val + ty->vl, "wav");
+                if (sr && sr->vl && ok) { audio_source = sr; break; }
+                s = ge + 1;
+            }
+            handle_tag(d, tag, 0, at, na);
+            audio_source = NULL;
             if (e) { const char *ge = memchr(e, '>', (size_t)(end - e)); p = ge ? ge + 1 : end; }
             else p = end;
             continue;
@@ -1441,7 +1506,7 @@ static uint32_t adapt_bg(uint32_t c) {
 }
 
 /* ops daraxtidagi qo'shnilar (layout'dagi kabi avtomatik yopish bilan) */
-static int sib_void(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT || t == T_CANVAS; }
+static int sib_void(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT || t == T_CANVAS || t == T_AUDIO; }
 
 static void sib_build(hdoc_t *d) {
     free(d->sib);
@@ -1685,7 +1750,7 @@ static void pop_to(lay_t *L, int tag);
 static void close_top(lay_t *L);
 
 /* ---------- Flexbox ---------- */
-static int is_void_tag(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT || t == T_CANVAS; }
+static int is_void_tag(int t) { return t == T_BR || t == T_HR || t == T_IMG || t == T_INPUT || t == T_SELECT || t == T_CANVAS || t == T_AUDIO; }
 
 
 /* ops[i, end) dagi mazmunning tabiiy (bir qatorli) va eng kichik (eng uzun so'z) kengligi. */
@@ -1716,7 +1781,7 @@ static void flex_measure(lay_t *L, int i, int end, int size0, const css_decl_t *
         int t = o->tag;
         if (o->kind == OP_OPEN) {
             if (t == T_BR || t == T_HR || (is_block(t) && k > i)) { if (cur > best) best = cur; cur = 0; }
-            if ((t == T_IMG || t == T_CANVAS) && o->a >= 0) {
+            if ((t == T_IMG || t == T_CANVAS || t == T_AUDIO) && o->a >= 0) {
                 himg_t *im = &d->imgs[o->a];
                 int w = im->attr_w > 0 ? CSS(im->attr_w) : im->nat_w > 0 ? CSS(im->nat_w) : 0;
                 cur += w;
@@ -2426,7 +2491,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
     int in_flex = top(L)->flex && !top(L)->hidden;
     if (in_flex && (t == T_BR || t == T_HR)) return;
     if (t == T_SELECT) t = T_INPUT; /* maketda — oddiy maydon */
-    if (t == T_CANVAS) t = T_IMG;
+    if (t == T_CANVAS || t == T_AUDIO) t = T_IMG;
     if (in_flex && (t == T_IMG || t == T_INPUT)) {
         if (leaf_hidden(L, o) || (t == T_INPUT && o->a < 0)) return;
         flex_anon_begin(L);

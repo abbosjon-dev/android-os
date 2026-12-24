@@ -151,6 +151,23 @@ shu oqimda ochiladi; chastota farq qilsa eski namunalar tugashini kutib, keyin a
 Pauza va o'tkazishda halqa tozalanadi (`audio_flush`), dekoder esa eshitilgan joyga qaytariladi.
 Dekoderlar ASan/UBSan ostida minglab buzilgan MP3/OGG/WAV fayllari bilan sinalgan.
 
+Dekoderlar `apps/media_dec.c` da (umumiy: Musiqa va brauzer); xotiradagi buferdan ochiladi, turi
+kengaytmadan yoki mazmunidan (`ID3`/MPEG sinxron so'zi, `OggS`, `RIFF…WAVE`) aniqlanadi.
+
+**Brauzer** (`apps/browser_audio.c`). `<audio>` tahlilchida rasm kabi resurs (`himg_t.audio`):
+`controls` bo'lsa 300×54 CSS px o'lchamli quti (qolgan holda joy egallamaydi), ichidagi zaxira
+mazmun o'rniga birinchi mos `<source src>` olinadi. `new Audio()` va `createElement('audio')`
+DOM orqali xuddi shunday resurs yaratadi; har bir elementga brauzer jarayonida ovoz yozuvi mos
+keladi. Fayl fon oqimida yuklab olinadi (HTTP(S), `data:`; 48 MB gacha) va ochiladi; ijro
+etilayotgan barcha elementlar 48 kHz ga chiziqli qayta namunalanib, element balandligi bilan
+bitta halqaga aralashtiriladi. Halqada atigi 0.3 s ovoz oldindan turadi, pauza/o'tkazish/yangi
+ovozda esa navbat tashlanib, qolgan elementlar eshitilgan joyga qaytariladi — shuning uchun
+o'yinlardagi qisqa ovozlar ham kechikmaydi. `currentTime` = o'qilgan kadr − halqadagi navbat;
+`ended` halqadagi oxirgi namuna eshitilganda yuboriladi. Hodisalar (`loadedmetadata`,
+`timeupdate` — har 250 ms, `ended`…) har kadrda bit maydonidan olinib JavaScript'ga
+tarqatiladi. Sahifa yopilganda (yoki boshqa sahifaga o'tilganda) uning barcha ovozlari to'xtaydi.
+Brauzer ham media sessiyani e'lon qiladi: sarlavha — fayl nomi, ijrochi — sayt nomi.
+
 ## Tarmoq
 
 - **netd** (`system/netd/netd.c`): birinchi tarmoq interfeysini ko'taradi, DHCP (DISCOVER → OFFER →

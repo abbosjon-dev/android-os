@@ -89,7 +89,17 @@ typedef struct {
     struct canvas *cv;     /* JS getContext() da yaratiladi */
     uint32_t color;        /* currentColor (joylashtirishda yoziladi; SVG uchun) */
     int svg_inline;        /* 1 — sahifa ichidagi <svg> (url = data:image/svg+xml;raw,…) */
+    int audio;             /* <audio>: HA_* bitlari (0 — rasm/canvas) */
+    int aid;               /* brauzer ovoz elementi (0 — hali yaratilmagan) */
+    int src_gen;           /* src o'zgarganda oshadi (brauzer qayta yuklaydi) */
 } himg_t;
+enum { HA_AUDIO = 1, HA_CONTROLS = 2, HA_AUTOPLAY = 4, HA_LOOP = 8, HA_MUTED = 16 };
+#define HA_CTRL_W 300          /* boshqaruv paneli (CSS px) */
+#define HA_CTRL_H 54
+/* audio atributi nomidan bit (controls, autoplay, loop, muted), 0 — boshqa */
+int html_audio_flag(const char *name);
+/* bitlarga qarab o'lchamni yangilaydi */
+void html_audio_size(himg_t *im);
 
 enum { HF_TEXT, HF_PASSWORD, HF_HIDDEN, HF_SUBMIT, HF_TEXTAREA, HF_BUTTON, HF_CHECKBOX, HF_RADIO, HF_SELECT, HF_RANGE };
 #define HF_IS_CHECK(t) ((t) == HF_CHECKBOX || (t) == HF_RADIO)
