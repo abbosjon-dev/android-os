@@ -926,6 +926,7 @@ typedef struct {
     int sv[8];              /* absolute: oqim holati (yopilganda tiklanadi) */
     int pr;                 /* o'ng chekinish (padding + border) */
     int cy0, minh;          /* mazmun boshi va height/min-height */
+    int cbox0, vcenter;     /* mazmunning birinchi qutisi; tugma: mazmun vertikal markazda */
     int clip, clipb, exact; /* faol kesuvchi (avlodlarga o'tadi), o'z HB_CLIP qutisi, height aniq (overflow) */
     int tf, tfb;            /* faol transform (avlodlarga o'tadi) va o'z HB_TF qutisi */
     int maxh;               /* max-height (faqat overflow bilan), 0 — yo'q */
@@ -1901,6 +1902,20 @@ static void flex_line(flex_t *f, int a, int b, const int *basis, const int *minw
                 if (basis[k] > minw[k]) f->w[k] -= (int)((long long)take * (basis[k] - minw[k]) / shrinkable);
         }
     }
+    /* min-width: auto — element o'z min-content kengligidan torayib ketmaydi (flex: 1 da basis 0 bo'lsa ham);
+     * yetishmagan joy boshqa kengroq elementlardan olinadi */
+    int need = 0, spare = 0;
+    for (int k = a; k < b; k++) {
+        if (f->w[k] < minw[k]) need += minw[k] - f->w[k];
+        else spare += f->w[k] - minw[k];
+    }
+    if (need > 0 && spare > 0) {
+        int take = need < spare ? need : spare, sp0 = spare;
+        for (int k = a; k < b; k++) {
+            if (f->w[k] < minw[k]) f->w[k] = minw[k];
+            else f->w[k] -= (int)((long long)take * (f->w[k] - minw[k]) / sp0);
+        }
+    }
     int used = f->gap_c * (cnt - 1);
     for (int k = a; k < b; k++) { if (f->w[k] < CSS(4)) f->w[k] = CSS(4); used += f->w[k]; }
     free = avail - used;
@@ -2440,7 +2455,7 @@ static void apply_box(lay_t *L, st_t *s, const css_decl_t *cs, int t) {
     s->deco_pb = bw[2] + pad[2];
     s->pr = bw[1] + pad[1];
     /* juda tor bo'lib qolmasin */
-    if (L->width - s->indent < CSS(60) && !wset) {
+    if (L->width - s->indent < CSS(60) && !wset && !s->fitem) { /* flex elementi kengligini flex belgilaydi */
         int fix = CSS(60) - (L->width - s->indent);
         L->width += fix;
         s->wrestore -= fix;
@@ -2562,6 +2577,9 @@ static void open_tag(lay_t *L, const hop_t *o) {
     /* Muallif uslublari (CSS) — standart uslublar ustidan */
     const css_decl_t *cs = style_of(L, o, 0);
     int css_mt = -1;
+    /* CSS bilan bezatilgan tugma (o'z foni yoki flex elementi): standart "pill" foni chizilmaydi,
+     * matn markazda (brauzerlardagi kabi) */
+    if (t == T_BUTTON && s->button && ((cs && (cs->set & CP_BG)) || in_flex)) { s->button = 0; s->center = 1; s->vcenter = 1; }
     if (cs) {
         st_t *par = &L->st[L->sp - 1];
         if (cs->set & CP_DISPLAY) {
@@ -2675,6 +2693,7 @@ static void open_tag(lay_t *L, const hop_t *o) {
     else if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_FLEX && !s->hidden && s->block) flex_plan(L, s, o, cs);
     else if (cs && (cs->set & CP_DISPLAY) && cs->display == CSS_DISP_GRID && !s->hidden && s->block) grid_plan(L, s, o, cs);
     s->cy0 = L->y;
+    s->cbox0 = L->d->nbox;
     int has_tf = cs && (cs->set2 & CP2_TRANSFORM) &&
                  (cs->tf[0] != 1 || cs->tf[1] != 1 || cs->tf[2] || cs->tf[3] || cs->tf[4] || cs->tf[5] || cs->tf[6] || cs->tf[7]);
     int has_op = cs && (cs->set2 & CP2_OPACITY) && cs->opacity < 1;
@@ -2797,6 +2816,8 @@ static void close_top(lay_t *L) {
     }
     if (s->minh > 0 || s->exact || s->maxh > 0) { /* height / min-height / max-height */
         finish_line(L);
+        if (s->vcenter && L->y - s->cy0 < s->minh) /* tugma: mazmun balandlik o'rtasida */
+            shift_boxes(L, s->cbox0, L->d->nbox, 0, (s->minh - (L->y - s->cy0)) / 2);
         if (s->exact || L->y - s->cy0 < s->minh) L->y = s->cy0 + s->minh;
         if (s->maxh > 0 && L->y - s->cy0 > s->maxh) L->y = s->cy0 + (s->maxh > s->minh ? s->maxh : s->minh);
     }

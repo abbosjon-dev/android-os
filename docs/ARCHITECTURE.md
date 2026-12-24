@@ -168,6 +168,26 @@ o'yinlardagi qisqa ovozlar ham kechikmaydi. `currentTime` = o'qilgan kadr − ha
 tarqatiladi. Sahifa yopilganda (yoki boshqa sahifaga o'tilganda) uning barcha ovozlari to'xtaydi.
 Brauzer ham media sessiyani e'lon qiladi: sarlavha — fayl nomi, ijrochi — sayt nomi.
 
+**Web Audio** (`apps/webaudio.c`, `apps/webaudio.js`). Audio grafi C'da: kontekstlar, tugunlar
+(avlod raqamli identifikatorlar bilan, 2048 tagacha) va buferlar jadvali. JavaScript sinflari
+(`AudioContext`, `OscillatorNode`, `AudioParam`…) `webaudio.js` da yozilgan va `tools/js2c.py`
+bilan `webaudio_js.c` ga aylantirilib, sahifa prelyudiyasidan keyin bajariladi; ular C bilan
+yagona `D.wa(op, …)` funksiyasi orqali gaplashadi. Grafni ovoz oqimi 128 kadrli bloklarda
+manzildan (`destination`) boshlab tortadi; har tugun bir blokda bir marta hisoblanadi (aylanalar
+uchun oldingi blok qaytariladi). `AudioParam` qiymati avtomatlashtirish hodisalaridan (`set`,
+chiziqli/eksponensial o'tish, `setTarget`) namunama-namuna, o'zgarmas bo'lsa blokka bir marta
+hisoblanadi; unga ulangan tugunlar chiqishi qo'shiladi. Kontekst vaqti — halqaga berilgan
+kadrlar minus halqadagi navbat. Halqada 0.15 s oldindan hisoblangan ovoz turadi; agar
+`start()`, `stop()` yoki parametr hodisasi allaqachon hisoblangan vaqtga tushsa, navbat tashlanib
+manbalar (ossillyator fazasi, bufer o'rni) eshitilgan joyga qaytariladi va qayta hisoblanadi —
+shuning uchun `start(ac.currentTime)` darhol eshitiladi. Alohida jarayondagi brauzerda halqani
+o'z oqimi to'ldiradi (graf qulf bilan himoyalangan), shuning uchun JS yoki canvas band bo'lganda
+ham ovoz uzilmaydi. JS'da tashlab yuborilgan tugunlar `FinalizationRegistry` orqali belgilanadi
+(brauzer tugunlar ko'paysa GC'ni o'zi chaqiradi) va ishi tugagach (manba tugagan, kirishlari
+yo'q) C tomonda o'chiriladi; ijro etilayotgan manbalar `ended` gacha JS'da ham ushlab turiladi.
+`decodeAudioData` umumiy dekoderlardan foydalanadi va kontekst chastotasiga qayta namunalaydi;
+`OfflineAudioContext.startRendering()` grafni darhol (qulfni bo'laklab bo'shatib) hisoblaydi.
+
 ## Tarmoq
 
 - **netd** (`system/netd/netd.c`): birinchi tarmoq interfeysini ko'taradi, DHCP (DISCOVER → OFFER →

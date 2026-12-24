@@ -1,6 +1,9 @@
 /* Nur OS — brauzer uchun JavaScript (QuickJS). Qarang: browser_js.h */
 #include "browser_js.h"
 #include "browser_audio.h"
+#include "webaudio.h"
+
+extern const char webaudio_js[]; /* webaudio_js.c (webaudio.js dan yaratiladi) */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -98,6 +101,8 @@ typedef struct {
     jtimer_t *timers;
     int ntimers, ctimers, next_id;
     JSValue dispatch;      /* prelyudiyadagi __dispatch */
+    JSValue wa_tick;       /* webaudio.js: tugagan manbalar hodisalari */
+    double wa_gc;          /* oxirgi GC (Web Audio tugunlari uchun) */
     JSValue run_timer;     /* prelyudiyadagi __runTimer (string kod ham) */
     jreq_t *reqs[MAX_REQS];
     JSValue req_cb[MAX_REQS];
@@ -1907,6 +1912,8 @@ static void js_teardown(hdoc_t *d) {
         }
     JS_FreeValue(x->ctx, x->dispatch);
     JS_FreeValue(x->ctx, x->run_timer);
+    JS_FreeValue(x->ctx, x->wa_tick);
+    wa_drop_owner(x);
     if (d->dom)
         for (dnode_t *n = d->dom->all; n; n = n->all_next)
             if (n->js) {
@@ -1954,6 +1961,7 @@ int bjs_start(hdoc_t *d, const bjs_host_t *host) {
     JSValue domo = JS_NewObject(x->ctx);
     JS_SetPropertyFunctionList(x->ctx, domo, dom_funcs, (int)(sizeof(dom_funcs) / sizeof(dom_funcs[0])));
     JS_SetPropertyStr(x->ctx, domo, "proto", proto);
+    wa_js_register(x->ctx, domo);
     JSValue glob = JS_GetGlobalObject(x->ctx);
     JS_SetPropertyStr(x->ctx, glob, "__dom", domo);
 
@@ -1961,6 +1969,15 @@ int bjs_start(hdoc_t *d, const bjs_host_t *host) {
     JSValue r = JS_Eval(x->ctx, prelude, sizeof(prelude) - 1, "<nur>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(r)) report_exc(x);
     JS_FreeValue(x->ctx, r);
+    r = JS_Eval(x->ctx, webaudio_js, strlen(webaudio_js), "<webaudio>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(r)) report_exc(x);
+    JS_FreeValue(x->ctx, r);
+    x->wa_tick = JS_GetPropertyStr(x->ctx, glob, "__waTick");
+    {
+        JSAtom wt = JS_NewAtom(x->ctx, "__waTick");
+        JS_DeleteProperty(x->ctx, glob, wt, 0);
+        JS_FreeAtom(x->ctx, wt);
+    }
     x->dispatch = JS_GetPropertyStr(x->ctx, glob, "__dispatch");
     x->run_timer = JS_GetPropertyStr(x->ctx, glob, "__runTimer");
     JSAtom at = JS_NewAtom(x->ctx, "__dom");
@@ -2035,6 +2052,21 @@ int bjs_tick(hdoc_t *d) {
     if (!x) return 0;
     int net = req_poll(x);
     net |= ws_poll(x);
+    /* Web Audio: tashlab yuborilgan tugunlar FinalizationRegistry orqali C tomoniga xabar qilinadi,
+     * u esa faqat GC paytida ishlaydi — tugunlar ko'paysa vaqti-vaqti bilan yig'amiz */
+    if (mono() - x->wa_gc > 0.5 && wa_nodes(x) > 48) {
+        x->wa_gc = mono();
+        JS_RunGC(x->rt);
+        run_jobs(x);
+    }
+    if (wa_pending(x) && JS_IsFunction(x->ctx, x->wa_tick)) { /* Web Audio: tugagan manbalar (onended) */
+        begin(x, EVENT_BUDGET);
+        JSValue r = JS_Call(x->ctx, x->wa_tick, JS_UNDEFINED, 0, NULL);
+        if (JS_IsException(r)) report_exc(x);
+        JS_FreeValue(x->ctx, r);
+        run_jobs(x);
+        net = 1;
+    }
     if (!x->ntimers) return net;
     double now = mono();
     /* hozir vaqti kelganlar (bajarilayotganda qo'shilganlari keyingi safar) */

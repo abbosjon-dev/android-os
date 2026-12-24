@@ -83,6 +83,8 @@ static void wifi_hook(const char *cmd) {
     while (send(sock, &b, sizeof(b.m) + (size_t)len, MSG_NOSIGNAL) < 0 && errno == EINTR) {}
 }
 
+int nur_app_process; /* 1 — ilova alohida jarayonda (nur_app_run) */
+
 int nur_audio_pump(const app_t *app) {
     if (!app->audio || !audio_available()) return 0;
     static int16_t buf[4096 * 2];
@@ -106,6 +108,7 @@ int nur_app_run(const app_t *app) {
         return 2;
     }
     prctl(PR_SET_NAME, app->id);
+    nur_app_process = 1;
     prctl(PR_SET_PDEATHSIG, SIGTERM); /* shell o'lsa — biz ham to'xtaymiz */
 
     const char *fonts = getenv("NUR_FONTS") ? getenv("NUR_FONTS") : "/system/fonts";
@@ -151,7 +154,7 @@ int nur_app_run(const app_t *app) {
             dirty = 0;
         }
         int timeout = (app->tick && can_draw) ? 33 : app->bg ? 1000 : -1;
-        if (nur_audio_pump(app) && (timeout < 0 || timeout > 80)) timeout = 80; /* bufer ~1.4 s */
+        if (nur_audio_pump(app) && (timeout < 0 || timeout > 40)) timeout = 40; /* Web Audio: halqada ~0.12 s */
         struct pollfd p = { .fd = sock, .events = POLLIN };
         int r = poll(&p, 1, timeout);
         if (r < 0 && errno != EINTR) break;

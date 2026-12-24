@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="uz"><head><meta charset="utf-8"><title>Sintezator</title>
+<style>
+body{font-family:sans-serif;margin:0;background:#11131c;color:#e8eaf2}
+header{background:linear-gradient(135deg,#5b6cff,#a142f4);color:#fff;padding:24px 20px}
+h1{margin:0 0 6px;font-size:26px} header p{margin:0;opacity:.85}
+.card{background:#1c1f2c;border-radius:14px;margin:14px;padding:14px}
+canvas{width:100%;height:150px;background:#0b0d14;border-radius:10px}
+.keys{display:flex;gap:6px}
+.keys button{flex:1;height:90px;border:0;border-radius:10px;background:#f4f5fa;color:#333;font-size:16px}
+.row{display:flex;gap:8px;margin-top:10px}
+.row button{flex:1;padding:10px;border:0;border-radius:20px;background:#2b3044;color:#e8eaf2}
+.row button.on{background:#a142f4;color:#fff}
+#info{color:#9aa0b8;font-size:14px;margin-top:8px}
+</style></head><body>
+<header><h1>Sintezator</h1><p>Web Audio API: ossillyator, filtr, kechikish, analizator</p></header>
+<div class="card"><canvas id="cv" width="680" height="150"></canvas><div id="info">Notaga bosing</div></div>
+<div class="card">
+  <div class="keys" id="keys"></div>
+  <div class="row" id="waves"></div>
+  <div class="row"><button id="echo">Aks-sado</button><button id="seq">Kuy</button></div>
+</div>
+<script>
+const ac = new AudioContext();
+const master = ac.createGain(); master.gain.value = 0.5;
+const filt = ac.createBiquadFilter(); filt.type = 'lowpass'; filt.frequency.value = 3000; filt.Q.value = 4;
+const delay = ac.createDelay(1); delay.delayTime.value = 0.28;
+const fb = ac.createGain(); fb.gain.value = 0;
+const an = ac.createAnalyser(); an.fftSize = 1024;
+filt.connect(master); filt.connect(delay); delay.connect(fb); fb.connect(delay); fb.connect(master);
+master.connect(an); an.connect(ac.destination);
+
+const NOTES = [['Do', 261.63], ['Re', 293.66], ['Mi', 329.63], ['Fa', 349.23], ['Sol', 392.0], ['Lya', 440.0], ['Si', 493.88]];
+let wave = 'sawtooth';
+function play(f, t, len) {
+  t = t || ac.currentTime; len = len || 0.45;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = wave; o.frequency.value = f;
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(0.6, t + 0.01);
+  g.gain.setTargetAtTime(0, t + 0.08, len / 4);
+  o.connect(g).connect(filt);
+  o.start(t); o.stop(t + len + 0.6);
+  document.getElementById('info').textContent = f.toFixed(1) + ' Hz · ' + wave;
+}
+const keys = document.getElementById('keys');
+for (const [n, f] of NOTES) { const b = document.createElement('button'); b.textContent = n; b.onclick = () => play(f); keys.appendChild(b); }
+const waves = document.getElementById('waves');
+for (const w of ['sine', 'square', 'sawtooth', 'triangle']) {
+  const b = document.createElement('button'); b.textContent = w; if (w === wave) b.className = 'on';
+  b.onclick = () => { wave = w; for (const x of waves.children) x.className = x === b ? 'on' : ''; };
+  waves.appendChild(b);
+}
+const echo = document.getElementById('echo');
+echo.onclick = () => { const on = fb.gain.value === 0; fb.gain.setTargetAtTime(on ? 0.45 : 0, ac.currentTime, 0.02); echo.className = on ? 'on' : ''; };
+document.getElementById('seq').onclick = () => {
+  const t = ac.currentTime + 0.05, melody = [0, 2, 4, 5, 4, 2, 0, 4, 6, 4];
+  melody.forEach((k, i) => play(NOTES[k][1], t + i * 0.22, 0.3));
+};
+
+const cv = document.getElementById('cv'), cx = cv.getContext('2d');
+const fd = new Uint8Array(an.frequencyBinCount), td = new Uint8Array(an.fftSize);
+function draw() {
+  an.getByteFrequencyData(fd); an.getByteTimeDomainData(td);
+  cx.fillStyle = '#0b0d14'; cx.fillRect(0, 0, cv.width, cv.height);
+  const bars = 64, bw = cv.width / bars;
+  for (let i = 0; i < bars; i++) {
+    const v = fd[Math.floor(i * fd.length / bars / 2)] / 255, h = v * cv.height;
+    cx.fillStyle = 'hsl(' + (250 + i * 1.5) + ',80%,' + (40 + v * 30) + '%)';
+    cx.fillRect(i * bw + 1, cv.height - h, bw - 2, h);
+  }
+  cx.strokeStyle = '#ffffff'; cx.lineWidth = 2; cx.beginPath();
+  for (let i = 0; i < td.length; i += 4) { const x = i / td.length * cv.width, y = td[i] / 255 * cv.height; i ? cx.lineTo(x, y) : cx.moveTo(x, y); }
+  cx.stroke();
+  requestAnimationFrame(draw);
+}
+draw();
+if (location.hash === '#demo') document.getElementById('seq').onclick();
+</script></body></html>

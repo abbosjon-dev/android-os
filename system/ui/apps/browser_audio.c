@@ -4,15 +4,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "../audio.h"
 #include "../html.h"
 #include "browser_audio.h"
 #include "media_dec.h"
+#include "webaudio.h"
 
 #define MAX_EL     64
 #define MAX_BYTES  (48u << 20)
 #define LEAD       14400              /* halqada oldindan turadigan kadrlar (0.3 s): yangi ovoz tez boshlanadi */
+#define LEAD_WA    7200               /* Web Audio faol: 0.15 s (parametr o'zgarishlari tez eshitiladi) */
 #define CHUNK      1024
 
 const char *const baud_event_names[BE_COUNT] = {
@@ -47,6 +50,7 @@ typedef struct {
 
 static el_t els[MAX_EL + 1];
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static void thread_start(void);
 static baud_fetch_fn fetch_fn;
 static long long out_total;  /* baud_fill yozgan jami kadrlar */
 static int seq_ctr;
@@ -83,6 +87,7 @@ static void resync(void) {
     if (q <= 0) return;
     audio_flush();
     out_total -= q;
+    wa_rewind(q);
     for (int i = 1; i <= MAX_EL; i++) {
         el_t *e = &els[i];
         if (!e->used || !e->ready || (e->state & BA_PAUSED)) continue;
@@ -328,8 +333,11 @@ int baud_take_events(int id) {
 
 int baud_poll(void) {
     pthread_mutex_lock(&mu);
+    thread_start();
     int any = 0;
     long long heard = out_total - (audio_available() ? audio_queued() : 0);
+    wa_poll(audio_available() ? audio_queued() : 0);
+    if (wa_active()) any = 1;
     double t = now_s();
     for (int i = 1; i <= MAX_EL; i++) {
         el_t *e = &els[i];
@@ -476,14 +484,16 @@ ended_at:
     if (e->dec.total > 0) e->spos = (double)e->dec.total;
 }
 
-int baud_fill(int16_t *lr, int frames) {
-    pthread_mutex_lock(&mu);
-    int any = 0;
+/* mu ushlangan holda: halqaga yoziladigan navbatdagi bo'lak */
+static int fill_locked(int16_t *lr, int frames) {
+    if (__atomic_exchange_n(&wa_need_resync, 0, __ATOMIC_ACQ_REL)) resync();
+    int any = 0, wa = wa_active();
     for (int i = 1; i <= MAX_EL; i++)
         if (els[i].used && els[i].ready && !(els[i].state & BA_PAUSED) && !els[i].draining) any = 1;
-    if (!any || audio_queued() >= LEAD) { pthread_mutex_unlock(&mu); return 0; }
+    int lead = wa ? LEAD_WA : LEAD;
+    if ((!any && !wa) || audio_queued() >= lead) return 0;
     audio_set_rate(AUDIO_RATE);
-    if (frames > LEAD - audio_queued()) frames = LEAD - audio_queued();
+    if (frames > lead - audio_queued()) frames = lead - audio_queued();
     if (frames > 4096) frames = 4096;
     static int32_t acc[4096 * 2];
     memset(acc, 0, sizeof(acc[0]) * (size_t)frames * 2);
@@ -491,11 +501,49 @@ int baud_fill(int16_t *lr, int frames) {
         el_t *e = &els[i];
         if (e->used && e->ready && !(e->state & BA_PAUSED) && !e->draining) mix_one(e, acc, frames);
     }
+    if (wa) wa_render(acc, frames);
     for (int i = 0; i < frames * 2; i++) {
         int v = acc[i];
         lr[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
     out_total += frames;
-    pthread_mutex_unlock(&mu);
     return frames;
+}
+
+/* Alohida jarayonda ovoz o'z oqimida to'ldiriladi: asosiy sikl (JS, maket, canvas) sekinlashsa ham
+ * halqa bo'shab qolmaydi. Shell ichidagi rejimda (bitta umumiy halqa) — runtime nasosi orqali. */
+extern int nur_app_process;
+static int th_on;
+
+static void *audio_thread(void *arg) {
+    (void)arg;
+    static int16_t buf[4096 * 2];
+    for (;;) {
+        pthread_mutex_lock(&mu);
+        if (audio_available())
+            for (int k = 0; k < 8; k++) {
+                int want = audio_space();
+                if (want < 256) break;
+                int n = fill_locked(buf, want > 4096 ? 4096 : want);
+                if (n <= 0) break;
+                audio_write(buf, n);
+            }
+        pthread_mutex_unlock(&mu);
+        usleep(8000);
+    }
+    return NULL;
+}
+
+static void thread_start(void) {
+    if (th_on || !nur_app_process || !audio_available()) return;
+    pthread_t t;
+    if (pthread_create(&t, NULL, audio_thread, NULL) == 0) { pthread_detach(t); th_on = 1; }
+}
+
+int baud_fill(int16_t *lr, int frames) {
+    if (th_on) return 0; /* o'z oqimi to'ldiradi */
+    pthread_mutex_lock(&mu);
+    int n = fill_locked(lr, frames);
+    pthread_mutex_unlock(&mu);
+    return n;
 }

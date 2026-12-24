@@ -50,7 +50,7 @@ LIBS    := -lm -lpthread
 
 # Kutubxona (SDK): grafika, matn, kiritish, tarmoq, IPC ish sikli, sandbox, paket formati
 CORE_SRC := $(filter-out system/ui/main.c system/ui/apphost.c,$(wildcard system/ui/*.c)) system/pkg/pkgfmt.c
-APPS_SRC := $(wildcard system/ui/apps/*.c)
+APPS_SRC := $(sort $(wildcard system/ui/apps/*.c) system/ui/apps/webaudio_js.c)
 SHELL_SRC := $(wildcard system/ui/shell/*.c)
 HDRS     := $(wildcard system/ui/*.h system/ui/shell/*.h system/pkg/*.h)
 # mbedTLS sozlamasi (masalan, THREADING_C) strukturalar hajmini o'zgartiradi — hammasi qayta yig'iladi
@@ -62,6 +62,10 @@ LIBNUR   := $(OUT)/sdk/lib/libnur.a
 .PHONY: all kernel mbedtls rootfs run run-serial screenshot snapshots host sdk repo serve-repo clean distclean reset-data
 
 all: kernel rootfs
+
+# Brauzerning Web Audio JS qismi C satriga aylantiriladi (natija repoda saqlanadi)
+system/ui/apps/webaudio_js.c: system/ui/apps/webaudio.js tools/js2c.py
+	python3 tools/js2c.py $< $@ webaudio_js
 
 # --- Kernel (Android Common Kernel) ---
 kernel: $(KIMG)

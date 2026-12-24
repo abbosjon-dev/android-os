@@ -126,8 +126,9 @@ class QMP:
                 continue
             ch = tok
             keys = []
-            if ch == ":":
-                self.cmd("send-key", keys=[{"type": "qcode", "data": "shift"}, {"type": "qcode", "data": "semicolon"}])
+            shifted = {":": "semicolon", "#": "3", "?": "slash", "&": "7", "_": "minus", "%": "5", "!": "1"}
+            if ch in shifted:
+                self.cmd("send-key", keys=[{"type": "qcode", "data": "shift"}, {"type": "qcode", "data": shifted[ch]}])
                 time.sleep(0.08)
                 continue
             if ch.isupper():
