@@ -8,6 +8,7 @@
 #include "../audio.h"
 #include "media_dec.h"
 #include "webaudio.h"
+#include "browser_audio.h"
 
 #define BLOCK      128
 #define MAX_CTX    16
@@ -94,7 +95,7 @@ static void buf_unref(int id) {
 }
 
 /* ---------- Kontekst va tugunlar ---------- */
-enum { N_DEST, N_OSC, N_GAIN, N_BUFSRC, N_CONST, N_PAN, N_BIQUAD, N_DELAY, N_ANALYSER, N_COMP, N_SHAPER, N_COUNT };
+enum { N_DEST, N_OSC, N_GAIN, N_BUFSRC, N_CONST, N_PAN, N_BIQUAD, N_DELAY, N_ANALYSER, N_COMP, N_SHAPER, N_MEDIA, N_COUNT };
 enum { S_IDLE, S_SCHED, S_DONE };
 enum { EV_SET, EV_LIN, EV_EXP, EV_TARGET };
 enum { W_SINE, W_SQUARE, W_SAW, W_TRI, W_CUSTOM };
@@ -161,6 +162,7 @@ typedef struct node {
     float *mag;
     /* kompressor */
     double env, reduction;
+    int media;             /* N_MEDIA: brauzer <audio> elementi (baud id) */
     /* waveshaper */
     float *curve;
     int ncurve;
@@ -549,6 +551,14 @@ static float *render(int id, int depth) {
         n->mono = in_mono;
         break;
     }
+    case N_MEDIA: { /* <audio> elementi: o'z dekoderidan 48 kHz da (balandligi bilan) */
+        int32_t tmp[BLOCK * 2];
+        memset(tmp, 0, sizeof(tmp));
+        if (!c->offline) baud_pull_locked(n->media, tmp, BLOCK);
+        for (int i = 0; i < BLOCK; i++) { out[0][i] = tmp[2 * i] / 32768.0f; out[1][i] = tmp[2 * i + 1] / 32768.0f; }
+        n->mono = 0;
+        break;
+    }
     case N_SHAPER:
         for (int ch = 0; ch < 2; ch++)
             for (int i = 0; i < BLOCK; i++) {
@@ -673,7 +683,7 @@ static void render_block(ctx_t *c, int cid) {
     for (int i = 1; i < MAX_NODES; i++) {
         node_t *n = nodes[i];
         if (!n || n->ctx != cid || n->stamp == stamp_ctr) continue;
-        if (!(is_source(n->type) && n->st == S_SCHED) && n->type != N_ANALYSER) continue; /* analizator chiqishsiz ham ishlaydi */
+        if (!(is_source(n->type) && n->st == S_SCHED) && n->type != N_ANALYSER && n->type != N_MEDIA) continue; /* analizator chiqishsiz ham ishlaydi; element ham vaqtida yuradi */
         render(i | n->gen << 12, 0);
     }
     c->bclock += BLOCK;
@@ -1075,6 +1085,10 @@ static JSValue js_wa_op(JSContext *ctx, JSValueConst this_val, int argc, JSValue
         int id = node_new(c, cid, type);
         if (!id) return JS_ThrowRangeError(ctx, "audio tugunlari juda ko'p");
         node_t *n = node_get(id);
+        if (type == N_MEDIA) {
+            if (c->offline) { node_free_idx(ID_IDX(id)); return JS_ThrowTypeError(ctx, "OfflineAudioContext'da MediaElementSource bo'lmaydi"); }
+            n->media = argi(ctx, argc, argv, 3);
+        }
         if (type == N_DELAY) {
             double mx = argd(ctx, argc, argv, 3, 1);
             if (!(mx > 0 && mx < 180)) { node_free_idx(ID_IDX(id)); return JS_ThrowRangeError(ctx, "maxDelayTime noto'g'ri"); }

@@ -1393,6 +1393,7 @@ static JSValue n_au(JSContext *ctx, JSValueConst t, int argc, JSValueConst *argv
     case 5: return JS_NewInt32(ctx, baud_state(id));
     case 6: return JS_NewFloat64(ctx, baud_volume(id));
     case 7: baud_set_volume(id, v); break;
+    case 9: return JS_NewInt32(ctx, baud_capture(id)); /* createMediaElementSource */
     }
     return JS_UNDEFINED;
 }

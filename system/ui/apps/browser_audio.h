@@ -52,5 +52,9 @@ int    baud_last(const void *owner);
 int    baud_for(const void *owner, void *himg);
 /* app_t.audio: 48 kHz stereo */
 int    baud_fill(int16_t *lr, int frames);
+/* Web Audio: createMediaElementSource — element endi to'g'ridan-to'g'ri aralashtirilmaydi,
+ * uni graf tuguni tortadi (baud_pull_locked faqat ovoz to'ldirish ichida, qulf ushlangan holda). */
+int    baud_capture(int id);
+int    baud_pull_locked(int id, int32_t *acc, int frames);
 
 #endif

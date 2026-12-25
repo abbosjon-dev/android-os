@@ -7,7 +7,8 @@ const g = globalThis, W = D.wa;
 const OP = { CTX_NEW: 1, CTX_STATE: 2, CTX_TIME: 3, NODE_NEW: 4, CONNECT: 5, DISCONNECT: 6, PSET: 7, PGET: 8, PEV: 9, PCANCEL: 10,
   START: 11, STOP: 12, SETI: 13, SETN: 14, FREE: 15, BUF_UP: 16, BUF_REL: 17, SETBUF: 18, DECODE: 19, BUF_GET: 20, ANALYSER: 21,
   WAVE: 22, RENDER: 23, EVENTS: 24, GETN: 25 };
-const T = { DEST: 0, OSC: 1, GAIN: 2, BUFSRC: 3, CONST: 4, PAN: 5, BIQUAD: 6, DELAY: 7, ANALYSER: 8, COMP: 9, SHAPER: 10 };
+const T = { DEST: 0, OSC: 1, GAIN: 2, BUFSRC: 3, CONST: 4, PAN: 5, BIQUAD: 6, DELAY: 7, ANALYSER: 8, COMP: 9, SHAPER: 10, MEDIA: 11 };
+const captured = new WeakMap(); // <audio> → uning MediaElementAudioSourceNode'i (element yashaguncha tugun ham)
 function report(e) { D.log('Xato:', e && e.stack ? String(e) + '\n' + e.stack : String(e)); }
 function err(name, msg) { const e = new Error(msg); e.name = name; return e; }
 function ev(type) { return typeof g.Event === 'function' ? new g.Event(type) : { type }; }
@@ -362,6 +363,19 @@ class WaveShaperNode extends AudioNode {
     this._curve = c; W(OP.WAVE, this._id, c.length > 65536 ? c.subarray(0, 65536) : c);
   }
 }
+class MediaElementAudioSourceNode extends AudioNode {
+  constructor(ctx, o) {
+    const el = o && o.mediaElement;
+    if (!el || typeof el.canPlayType !== 'function') throw new TypeError('MediaElementAudioSourceNode: mediaElement — <audio> elementi kerak');
+    if (ctx instanceof OfflineAudioContext) throw err('NotSupportedError', 'OfflineAudioContext bilan ishlamaydi');
+    if (captured.has(el)) throw err('InvalidStateError', 'bu element allaqachon boshqa MediaElementAudioSourceNode\'ga ulangan');
+    const aid = D.au(el, 9);
+    if (!aid) throw err('InvalidStateError', 'elementni ulab bo\'lmadi');
+    super(ctx, T.MEDIA, 0, 1, aid);
+    Object.defineProperty(this, 'mediaElement', { value: el, enumerable: true });
+    captured.set(el, this);
+  }
+}
 class ChannelMergerNode extends GainNode { // soddalashtirilgan: kirishlar qo'shiladi
   constructor(ctx, o) { super(ctx); this.numberOfInputs = (o && o.numberOfInputs) || 6; }
 }
@@ -402,7 +416,7 @@ class BaseAudioContext extends ET {
   createChannelSplitter(n) { return new ChannelSplitterNode(this, { numberOfOutputs: n }); }
   createBuffer(n, l, r) { return new AudioBuffer({ numberOfChannels: n, length: l, sampleRate: r }); }
   createPeriodicWave(real, imag, o) { return new PeriodicWave(this, Object.assign({ real, imag }, o || {})); }
-  createMediaElementSource() { throw err('NotSupportedError', 'createMediaElementSource hali qo‘llanmaydi'); }
+  createMediaElementSource(el) { return new MediaElementAudioSourceNode(this, { mediaElement: el }); }
   decodeAudioData(ab, ok, fail) {
     return new Promise((res, rej) => {
       let r = null, e0 = null;
@@ -484,6 +498,6 @@ function tick() { // tugagan manbalar: 'ended'
 g.__waTick = tick;
 Object.assign(g, { BaseAudioContext, AudioContext, OfflineAudioContext, webkitAudioContext: AudioContext, webkitOfflineAudioContext: OfflineAudioContext,
   AudioNode, AudioParam, AudioBuffer, AudioDestinationNode, AudioScheduledSourceNode, OscillatorNode, AudioBufferSourceNode, ConstantSourceNode,
-  GainNode, StereoPannerNode, DelayNode, BiquadFilterNode, AnalyserNode, DynamicsCompressorNode, WaveShaperNode, ChannelMergerNode,
+  MediaElementAudioSourceNode, GainNode, StereoPannerNode, DelayNode, BiquadFilterNode, AnalyserNode, DynamicsCompressorNode, WaveShaperNode, ChannelMergerNode,
   ChannelSplitterNode, PeriodicWave });
 })(globalThis.__dom);

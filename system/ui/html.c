@@ -878,7 +878,7 @@ void html_free(hdoc_t *d) {
         free(d->fields[i].opt_value);
     }
     free(d->links); free(d->imgs); free(d->forms); free(d->fields);
-    free(d->pool); free(d->ops); free(d->box); free(d->tfs); free(d->kfs); free(d->decos); free(d->face_font);
+    free(d->pool); free(d->ops); free(d->box); free(d->tfs); free(d->kfs); free(d->decos); free(d->stk); free(d->face_font);
     for (int i = 0; i < d->ncss_urls; i++) free(d->css_urls[i]);
     css_free(d->css);
     free(d->inl); free(d->ostyle); free(d->ostyle_ok); free(d->sib);
@@ -975,6 +975,9 @@ typedef struct {
     int nflex;
     const css_decl_t *force_cs; /* ::before/::after: soxta elementning uslubi */
     int force_op, pe_depth;
+    /* position: sticky — qutilar oralig'i va ota blok qutilari (joylashuv oxirida o'lchanadi) */
+    struct { int box0, box1, pdepth, pbox0, pbox1, top, bottom; } stk[256];
+    int nstk;
 } lay_t;
 
 static st_t *top(lay_t *L) { return &L->st[L->sp]; }
@@ -1406,7 +1409,21 @@ static int pos_close(lay_t *L, st_t *s, int idx) {
         int dx = s->offu[3] != CSS_LEN_AUTO ? off_px(s->offu[3], s->off[3], pw)
                : s->offu[1] != CSS_LEN_AUTO ? -off_px(s->offu[1], s->off[1], pw) : 0;
         int dy = s->offu[0] == CSS_LEN_PX ? CSS(s->off[0]) : s->offu[2] == CSS_LEN_PX ? -CSS(s->off[2]) : 0;
-        if (s->pos == CSS_POS_STICKY) dx = dy = 0; /* yopishqoq — oddiy joyida */
+        if (s->pos == CSS_POS_STICKY) { /* yopishqoq — oddiy joyida; siljishni brauzer chizishda hisoblaydi */
+            dx = dy = 0;
+            if (L->nstk < (int)(sizeof(L->stk) / sizeof(L->stk[0])) && d->nbox > s->box0) {
+                int k = L->nstk++;
+                L->stk[k].box0 = s->box0;
+                L->stk[k].box1 = d->nbox;
+                L->stk[k].pdepth = idx - 1;
+                L->stk[k].pbox0 = L->st[idx - 1 >= 0 ? idx - 1 : 0].box0;
+                L->stk[k].pbox1 = idx - 1 >= 1 ? -1 : 0; /* sahifa ildizi — hujjat oxirigacha */
+                L->stk[k].top = s->offu[0] == CSS_LEN_PX ? CSS(s->off[0]) : s->offu[0] == CSS_LEN_PCT ? html_view_h * s->off[0] / 100 : HSTK_AUTO;
+                L->stk[k].bottom = s->offu[2] == CSS_LEN_PX ? CSS(s->off[2]) : s->offu[2] == CSS_LEN_PCT ? html_view_h * s->off[2] / 100 : HSTK_AUTO;
+                for (int i = s->box0; i < d->nbox; i++)
+                    if (!d->box[i].sticky) d->box[i].sticky = (uint16_t)(k + 1);
+            }
+        }
         shift_boxes(L, s->box0, d->nbox, dx, 0);
         for (int i = s->box0; dy && i < d->nbox; i++) { /* hali tugamagan qatorda y keyin hisoblanadi */
             if (i >= L->line_start && !d->box[i].oof) d->box[i].rdy = (int16_t)(d->box[i].rdy + dy);
@@ -2872,6 +2889,8 @@ static void close_top(lay_t *L) {
         }
         if (a->h < 0) a->h = 0;
     }
+    for (int k = 0; k < L->nstk; k++) /* sticky elementlarning ota bloki yopilmoqda */
+        if (L->stk[k].pdepth == L->sp && L->stk[k].pbox1 < 0) L->stk[k].pbox1 = L->d->nbox;
     if (pos_close(L, s, L->sp)) { /* absolute/fixed: oqim tiklandi */
         if (L->sp > 0) L->sp--;
         return;
@@ -2954,5 +2973,36 @@ void html_layout(hdoc_t *d, int width) {
     for (int i = 0; i < d->nbox; i++)
         if (!d->box[i].fixed && d->box[i].y + d->box[i].h > bottom) bottom = d->box[i].y + d->box[i].h;
     d->height = bottom + CSS(24);
+    /* sticky: o'z va ota blok qutilarining chegaralari (flex/grid surishlaridan keyin, tartiblashdan oldin) */
+    d->nstk = 0;
+    for (int k = 0; k < L.nstk; k++) {
+        int y0 = 1 << 30, y1 = -(1 << 30), p0 = 1 << 30, p1 = -(1 << 30);
+        for (int i = L.stk[k].box0; i < L.stk[k].box1 && i < d->nbox; i++) {
+            const hbox_t *b = &d->box[i];
+            if (b->oof || b->fixed || b->kind == HB_TF || b->kind == HB_CLIP) continue;
+            if (b->y < y0) y0 = b->y;
+            if (b->y + b->h > y1) y1 = b->y + b->h;
+        }
+        if (y1 < y0) {
+            for (int i = L.stk[k].box0; i < L.stk[k].box1 && i < d->nbox; i++)
+                if (d->box[i].sticky == k + 1) d->box[i].sticky = 0;
+            continue;
+        }
+        if (L.stk[k].pbox1 > 0) {
+            for (int i = L.stk[k].pbox0; i < L.stk[k].pbox1 && i < d->nbox; i++) {
+                const hbox_t *b = &d->box[i];
+                if (b->oof || b->fixed || b->kind == HB_TF || b->kind == HB_CLIP) continue;
+                if (b->y < p0) p0 = b->y;
+                if (b->y + b->h > p1) p1 = b->y + b->h;
+            }
+        }
+        if (p1 < p0) { p0 = 0; p1 = d->height; }
+        GROW(d->stk, d->nstk, d->cstk);
+        d->stk[d->nstk] = (hsticky_t){ y0, y1 - y0, L.stk[k].top, L.stk[k].bottom, p0, p1 };
+        /* qutilardagi raqam yangi indeksga */
+        for (int i = L.stk[k].box0; i < L.stk[k].box1 && i < d->nbox; i++)
+            if (d->box[i].sticky == k + 1) d->box[i].sticky = (uint16_t)(d->nstk + 1);
+        d->nstk++;
+    }
     if (L.any_z) z_sort(d);
 }

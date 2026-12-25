@@ -64,7 +64,7 @@ printf '127.0.0.1 localhost\n10.0.2.2 repo.nur.test\n' > "$FS/etc/hosts"
 
 cat > "$FS/system/etc/os-release" <<EOF
 NAME="Nur OS"
-VERSION="2.1"
+VERSION="2.2"
 ID=nur
 EOF
 

@@ -46,6 +46,7 @@ typedef struct {
     int events;
     int seq;                 /* baud_last uchun */
     int src_seen;            /* himg src_gen (baud_for) */
+    int captured;            /* Web Audio grafiga ulangan (MediaElementSource) */
 } el_t;
 
 static el_t els[MAX_EL + 1];
@@ -497,11 +498,15 @@ static int fill_locked(int16_t *lr, int frames) {
     if (frames > 4096) frames = 4096;
     static int32_t acc[4096 * 2];
     memset(acc, 0, sizeof(acc[0]) * (size_t)frames * 2);
+    int cap = 0;
     for (int i = 1; i <= MAX_EL; i++) {
         el_t *e = &els[i];
-        if (e->used && e->ready && !(e->state & BA_PAUSED) && !e->draining) mix_one(e, acc, frames);
+        if (e->used && e->ready && !(e->state & BA_PAUSED) && !e->draining) {
+            if (e->captured) cap = 1; /* graf tortadi */
+            else mix_one(e, acc, frames);
+        }
     }
-    if (wa) wa_render(acc, frames);
+    if (wa || cap) wa_render(acc, frames);
     for (int i = 0; i < frames * 2; i++) {
         int v = acc[i];
         lr[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
@@ -538,6 +543,22 @@ static void thread_start(void) {
     if (th_on || !nur_app_process || !audio_available()) return;
     pthread_t t;
     if (pthread_create(&t, NULL, audio_thread, NULL) == 0) { pthread_detach(t); th_on = 1; }
+}
+
+int baud_capture(int id) {
+    pthread_mutex_lock(&mu);
+    el_t *e = get(id);
+    int r = 0;
+    if (e && !e->captured) { e->captured = 1; r = id; resync(); }
+    pthread_mutex_unlock(&mu);
+    return r;
+}
+
+int baud_pull_locked(int id, int32_t *acc, int frames) {
+    el_t *e = get(id);
+    if (!e || !e->captured || !e->ready || (e->state & BA_PAUSED) || e->draining) return 0;
+    mix_one(e, acc, frames);
+    return frames;
 }
 
 int baud_fill(int16_t *lr, int frames) {

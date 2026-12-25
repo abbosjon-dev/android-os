@@ -45,13 +45,14 @@ NUR_MUSIC_PLAY=1 shot lock-music --open music --wait 3 --lock
 shot settings-sound --open settings --tap 360,730
 # Brauzer: <audio> va Web Audio (vaqtinchalik mahalliy HTTP server)
 WEB="$(mktemp -d)"
-cp "$ROOT/tools/web/audio-demo.html" "$ROOT/tools/web/webaudio-demo.html" "$ROOT"/assets/media/*.mp3 "$ROOT"/assets/media/*.ogg "$ROOT"/assets/media/*.wav "$WEB/"
+cp "$ROOT/tools/web/audio-demo.html" "$ROOT/tools/web/webaudio-demo.html" "$ROOT/tools/web/sticky-demo.html" "$ROOT"/assets/media/*.mp3 "$ROOT"/assets/media/*.ogg "$ROOT"/assets/media/*.wav "$WEB/"
 python3 -m http.server 8799 --bind 127.0.0.1 --directory "$WEB" >/dev/null 2>&1 &
 WEBPID=$!
 sleep 1
 NUR_BROWSER_URL=http://127.0.0.1:8799/audio-demo.html shot browser-audio --open browser --wait 3
 NUR_BROWSER_URL=http://127.0.0.1:8799/audio-demo.html shot browser-audio-panel --open browser --wait 3 --panel
 NUR_BROWSER_URL="http://127.0.0.1:8799/webaudio-demo.html#demo" shot browser-webaudio --open browser --wait 1.2
+NUR_BROWSER_URL=http://127.0.0.1:8799/sticky-demo.html shot browser-sticky --open browser --wait 1 --swipe 360,1200,360,900 --wait 1.5
 kill $WEBPID 2>/dev/null || true
 rm -rf "$WEB"
 unset NUR_MUSIC_DIR NUR_AUDIO_WAV

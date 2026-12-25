@@ -35,6 +35,7 @@ typedef struct {
     int16_t z;         /* bo'yash qatlami (position/z-index); qutilar shu bo'yicha tartiblangan */
     uint8_t fixed;     /* position: fixed — aylantirilganda joyida qoladi */
     uint8_t oof;       /* oqimdan tashqari (absolute) — qator tekislashda hisobga olinmaydi */
+    uint16_t sticky;   /* position: sticky — doc->stk indeksi + 1, 0 — yo'q */
     int clip;          /* kesuvchi HB_CLIP qutisi indeksi (overflow: hidden), -1 — yo'q.
                         * HB_CLIP o'zi chizilmaydi: x,y,w,h — kesish to'rtburchagi, bw[0] — 1: x, 2: y bo'yicha;
                         * uning clip maydoni — tashqi kesuvchi (zanjir). */
@@ -44,6 +45,11 @@ typedef struct {
                         * bo'lsa HB_CLIP ning tf'i shu HB_TF bo'ladi (kesish transform ichida). */
     int deco;          /* HB_RECT: doc->decos indeksi + 1 (gradient fon, soya), 0 — yo'q */
 } hbox_t;
+
+/* position: sticky — joylashuv pikselida. Element oddiy joyida [y, y+h); aylantirilganda oyna chetidan
+ * top/bottom masofada yopishib turadi, lekin ota blok [ptop, pbot) dan chiqmaydi. HSTK_AUTO — berilmagan. */
+#define HSTK_AUTO (-0x7fffffff)
+typedef struct { int y, h, top, bottom, ptop, pbot; } hsticky_t;
 
 /* blok bezagi: gradient fon (kind 0 — yo'q) va soya (CSS px emas — joylashuv pikselida) */
 typedef struct {
@@ -189,6 +195,8 @@ typedef struct hdoc_s {
     int ndeco, cdeco;
     int *face_font;          /* @font-face (css_font_faces tartibida) → shrift raqami, -1 — yuklanmagan; brauzer to'ldiradi */
     int nface_font;
+    hsticky_t *stk;          /* position: sticky elementlari (hbox_t.sticky - 1) */
+    int nstk, cstk;
     hkf_t *kfs;              /* animatsiya bosqichlari (htf_t.kf0) */
     int nkf, ckf;
     int height;

@@ -187,6 +187,17 @@ ham ovoz uzilmaydi. JS'da tashlab yuborilgan tugunlar `FinalizationRegistry` orq
 yo'q) C tomonda o'chiriladi; ijro etilayotgan manbalar `ended` gacha JS'da ham ushlab turiladi.
 `decodeAudioData` umumiy dekoderlardan foydalanadi va kontekst chastotasiga qayta namunalaydi;
 `OfflineAudioContext.startRendering()` grafni darhol (qulfni bo'laklab bo'shatib) hisoblaydi.
+`createMediaElementSource()` `<audio>` elementini "egallaydi": u endi halqaga to'g'ridan-to'g'ri
+aralashtirilmaydi, uning dekoderidan 48 kHz dagi namunalarni grafdagi `MediaElementAudioSourceNode`
+har blokda tortib oladi (vaqt, pauza, o'tkazish va hodisalar elementning o'zida qoladi).
+
+**`position: sticky`** (`html.c`, `apps/browser.c`). Maket elementni oddiy joyida qoldiradi, lekin
+uning qutilarini belgilab (`hbox_t.sticky`), joylashuv oxirida element va ota blok chegaralarini
+`hdoc_t.stk` ga yozadi. Brauzer har bir qutining ekran akslantirishini (`box_xf`) hisoblaganda
+sahifa aylantirilishiga qarab siljishni qo'shadi: element oyna chetidan `top`/`bottom` masofada
+turadi, lekin ota blokdan chiqmaydi. Chizish, bosish va `getBoundingClientRect` bir xil
+akslantirishdan foydalangani uchun hammasi mos keladi. Element aylantiriladigan ichki blokda
+bo'lsa, u oddiy joyida qoladi (soddalashtirish).
 
 ## Tarmoq
 

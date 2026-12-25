@@ -984,9 +984,31 @@ static void tf_apply(const hbox_t *T, xf_t *m) {
 }
 
 /* stop >= 0 — shu transform langarida to'xtaydi (uning o'zi va tashqarisi qo'llanmaydi). */
+/* position: sticky — elementning hozirgi vertikal siljishi (sahifa aylantirilishiga qarab) */
+static int sticky_dy(int k) {
+    if (!doc || k < 0 || k >= doc->nstk) return 0;
+    const hsticky_t *st = &doc->stk[k];
+    int off = (int)sc.offset, dy = 0;
+    if (st->top != HSTK_AUTO) {
+        int want = st->top - margin() + off - st->y;
+        if (want > 0) {
+            dy = want < st->pbot - (st->y + st->h) ? want : st->pbot - (st->y + st->h);
+            if (dy < 0) dy = 0;
+        }
+    }
+    if (st->bottom != HSTK_AUTO && dy == 0) {
+        int want = html_view_h + margin() - st->bottom + off - st->y - st->h;
+        if (want < 0) {
+            dy = want > st->ptop - st->y ? want : st->ptop - st->y;
+            if (dy > 0) dy = 0;
+        }
+    }
+    return dy;
+}
+
 static void box_xf_stop(const hbox_t *b, xf_t *m, int stop) {
     *m = (xf_t){ 1, 1, 0, 0, 1 };
-    int c = b->clip, t = b->tf;
+    int c = b->clip, t = b->tf, inner_scroll = 0;
     for (int guard = 0; guard < 128; guard++) {
         if (c >= doc->nbox) c = -1;
         if (t >= doc->nbox) t = -1;
@@ -998,6 +1020,7 @@ static void box_xf_stop(const hbox_t *b, xf_t *m, int stop) {
             anchor_scroll(a, &sx, &sy);
             m->bx -= (float)sx;
             m->by -= (float)sy;
+            if ((a->bw[0] & 12) && a->sticky != b->sticky) inner_scroll = 1; /* sticky aylantiriladigan blok ichida */
             c = a->clip;
             t = a->tf;
         } else {
@@ -1007,6 +1030,7 @@ static void box_xf_stop(const hbox_t *b, xf_t *m, int stop) {
             t = a->tf;
         }
     }
+    if (b->sticky && stop < 0 && !inner_scroll) m->by += (float)sticky_dy(b->sticky - 1);
 }
 
 static void box_xf(const hbox_t *b, xf_t *m) { box_xf_stop(b, m, -1); }
@@ -1292,7 +1316,7 @@ static dnode_t *js_target(rect_t pr, int x, int y) {
         if (b->kind == HB_CLIP || b->kind == HB_TF) continue;
         if (best && b->z < best->z) break; /* yuqori qatlamda topildi */
         float qx = (float)px, qy = (float)py;
-        if (b->clip >= 0 || b->tf >= 0) {
+        if (b->clip >= 0 || b->tf >= 0 || b->sticky) {
             if (!box_inv(b, (float)px, (float)py, &qx, &qy)) continue;
         }
         if (qx < b->x || qx >= b->x + b->w || qy < b->y || qy >= b->y + b->h) continue;
@@ -2228,7 +2252,7 @@ static void draw_page(surface_t *s, rect_t pr) {
     int ox = pr.x + margin(), oy = pr.y + margin() - (int)sc.offset;
     int top_ = pr.y - oy, bot = pr.y + pr.h - oy;
     rect_t page_clip = s->clip;
-    int cur_clip = -1, cur_tf = -1, ident = 1, fy = pr.y + margin();
+    int cur_clip = -1, cur_tf = -1, cur_stk = 0, ident = 1, fy = pr.y + margin();
     xf_t m = { 1, 1, 0, 0, 1 };
     (void)top_; (void)bot;
     int any_rot = 0, rdone[64], nrdone = 0;
@@ -2250,12 +2274,13 @@ static void draw_page(surface_t *s, rect_t pr) {
                 continue;
             }
         }
-        if (b->clip != cur_clip || b->tf != cur_tf) {
+        if (b->clip != cur_clip || b->tf != cur_tf || b->sticky != cur_stk) {
             cur_clip = b->clip;
             cur_tf = b->tf;
+            cur_stk = b->sticky;
             gfx_set_clip(s, cur_clip < 0 ? page_clip : rect_intersect(page_clip, box_clip(b, pr, ox, oy, fy)));
             m = (xf_t){ 1, 1, 0, 0, 1 };
-            if (cur_clip >= 0 || cur_tf >= 0) box_xf(b, &m);
+            if (cur_clip >= 0 || cur_tf >= 0 || cur_stk) box_xf(b, &m);
             ident = m.ax == 1 && m.ay == 1;
         }
         draw_one(s, b, &m, ident, ox, oy, fy, pr, bg);
@@ -2575,7 +2600,7 @@ static hbox_t *box_at(rect_t pr, int x, int y) {
         if (b->link < 0 && b->field < 0) continue;
         int py = b->fixed ? y - (pr.y + margin()) : py0;
         float fx = (float)px, fy = (float)py;
-        if (b->clip >= 0 || b->tf >= 0) {
+        if (b->clip >= 0 || b->tf >= 0 || b->sticky) {
             if (!box_inv(b, (float)px, (float)py, &fx, &fy)) continue;
         }
         int qx = (int)floorf(fx), qy = (int)floorf(fy);
@@ -2595,7 +2620,7 @@ static int audio_tap(rect_t pr, int x, int y) {
         if (b->kind != HB_IMG || b->img < 0 || b->img >= doc->nimgs || !(doc->imgs[b->img].audio & HA_CONTROLS)) continue;
         int py = b->fixed ? y - (pr.y + margin()) : py0;
         float fx = (float)px, fy = (float)py;
-        if ((b->clip >= 0 || b->tf >= 0) && !box_inv(b, (float)px, (float)py, &fx, &fy)) continue;
+        if ((b->clip >= 0 || b->tf >= 0 || b->sticky) && !box_inv(b, (float)px, (float)py, &fx, &fy)) continue;
         float lx = fx - b->x, ly = fy - b->y;
         if (lx < 0 || lx >= b->w || ly < 0 || ly >= b->h || !clip_hit(b, pr, x, y)) continue;
         himg_t *im = &doc->imgs[b->img];
