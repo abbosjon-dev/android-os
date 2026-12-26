@@ -116,3 +116,9 @@ int image_inflate(const unsigned char *src, size_t len, unsigned char *out, size
     int n = stbi_zlib_decode_buffer((char *)out, (int)outlen, (const char *)src, (int)len);
     return n == (int)outlen ? 0 : -1;
 }
+
+int image_inflate_buf(const unsigned char *src, size_t len, unsigned char *out, size_t cap, int raw) {
+    if (len > 0x7fffffff || cap > 0x7fffffff) return -1;
+    return raw ? stbi_zlib_decode_noheader_buffer((char *)out, (int)cap, (const char *)src, (int)len)
+               : stbi_zlib_decode_buffer((char *)out, (int)cap, (const char *)src, (int)len);
+}

@@ -18,6 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../woff2.h"
 #include "../cookies.h"
 #include "../webstore.h"
 #include "../html.h"
@@ -295,15 +296,15 @@ static void load_fonts(hdoc_t *d, const char *page_url, int gen) {
         if (!abs[0]) data = data_url(f[i].url, &len);
         else if (!strncmp(abs, "http://", 7) || !strncmp(abs, "https://", 8)) {
             char ferr[96];
-            http_req_t frq = { .accept = "font/woff,font/ttf,font/otf,*/*;q=0.1", .cookies = 1 };
+            http_req_t frq = { .accept = "font/woff2,font/woff,font/ttf,font/otf,*/*;q=0.1", .cookies = 1 };
             if (http_request(abs, &frq, &data, &len, 4u << 20, 8000, ferr, sizeof(ferr), NULL) != 200) { free(data); data = NULL; }
             fetched++;
         }
         if (!data) continue;
         total += len;
-        if (len >= 4 && !memcmp(data, "wOFF", 4)) {
+        if (len >= 4 && (!memcmp(data, "wOFF", 4) || !memcmp(data, "wOF2", 4))) {
             size_t ol = 0;
-            unsigned char *t = woff_decode(data, len, &ol);
+            unsigned char *t = data[3] == '2' ? woff2_decode(data, len, &ol) : woff_decode(data, len, &ol);
             free(data);
             data = t;
             len = ol;

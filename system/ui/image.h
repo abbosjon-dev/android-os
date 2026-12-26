@@ -11,6 +11,8 @@ uint32_t *image_decode(const unsigned char *data, size_t len, int max_w, int max
                        int *orig_h);
 /* zlib oqimini aniq outlen baytga ochish (WOFF). 0 — muvaffaqiyat. */
 int image_inflate(const unsigned char *src, size_t len, unsigned char *out, size_t outlen);
+/* zlib (raw=0) yoki xom deflate (raw=1) oqimini cap baytli buferga ochadi: natija hajmi yoki -1. */
+int image_inflate_buf(const unsigned char *src, size_t len, unsigned char *out, size_t cap, int raw);
 /* Bilinear masshtablash (malloc). */
 uint32_t *image_scale(const uint32_t *src, int sw, int sh, int dw, int dh);
 

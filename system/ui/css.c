@@ -610,16 +610,15 @@ static void parse_font_face(css_sheet_t *s, const char *p, const char *e) {
                 if (!ue) continue;
                 const char *rest = ue + 1;
                 int rl = (int)(t + l - rest);
-                /* woff2 (brotli) va svg/eot shriftlarini o'qiy olmaymiz */
-                if (rl > 0 && (memmem(rest, (size_t)rl, "woff2", 5) || memmem(rest, (size_t)rl, "embedded", 8) ||
-                               memmem(rest, (size_t)rl, "svg", 3)))
+                /* svg/eot shriftlarini o'qiy olmaymiz (woff2 — ha, brotli bilan) */
+                if (rl > 0 && (memmem(rest, (size_t)rl, "embedded", 8) || memmem(rest, (size_t)rl, "svg", 3) ||
+                               memmem(rest, (size_t)rl, "collection", 10)))
                     continue;
                 while (ua < ue && isspace((unsigned char)*ua)) ua++;
                 while (ue > ua && isspace((unsigned char)ue[-1])) ue--;
                 if (ue - ua >= 2 && (*ua == '"' || *ua == '\'') && ue[-1] == *ua) { ua++; ue--; }
                 int ul = (int)(ue - ua);
                 if (ul <= 0 || ul > 4096) continue;
-                if (ul > 6 && !strncasecmp(ue - 6, ".woff2", 6)) continue;
                 if (ul > 4 && (!strncasecmp(ue - 4, ".eot", 4) || !strncasecmp(ue - 4, ".svg", 4))) continue;
                 url = strndup(ua, (size_t)ul);
             }

@@ -54,7 +54,8 @@
 - [x] Brauzer: `<audio>` va `new Audio()` (MP3/OGG/WAV, hodisalar, media boshqaruvi)
 - [x] Brauzer: Web Audio API (ossillyatorlar, filtrlar, kechikish, analizator, `decodeAudioData`, `OfflineAudioContext`)
 - [x] Brauzer: `position: sticky`, `createMediaElementSource`
-- [ ] Brauzer: WOFF2, `<video>`, 3D `PannerNode`, `AudioWorklet`
+- [x] Brauzer: WOFF2, siqilgan HTTP javoblari (brotli/gzip), 3D `PannerNode`
+- [ ] Brauzer: `<video>`, `AudioWorklet`, HTTP keep-alive
 - [x] Galereya ilovasi (to'r, surish, chimdib kattalashtirish)
 - [x] Kalendar ilovasi (oy ko'rinishi, takrorlanuvchi tadbirlar, fon eslatmalari)
 - [x] Bosh ekran sahifalari (12 tadan ko'p ilova)

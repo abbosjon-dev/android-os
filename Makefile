@@ -46,6 +46,15 @@ QJS_CFLAGS = -O2 -g0 -w -fwrapv -D_GNU_SOURCE -DCONFIG_VERSION=\"$(QJS_VER)\"
 QJS_TA    := $(OUT)/obj/quickjs/libquickjs.a
 QJS_HA    := out/host/quickjs/libquickjs.a
 TCFLAGS   += -I$(QJS_DIR)
+# Brotli dekoderi — HTTP "Content-Encoding: br" va WOFF2 (manba yuklab olinadi, libnur.a ichiga kiradi)
+BR_VER    := 1.1.0
+BR_DIR    := work/brotli-$(BR_VER)
+BR_FILES  := common/constants common/context common/dictionary common/platform common/shared_dictionary common/transform \
+             dec/bit_reader dec/decode dec/huffman dec/state
+BR_SRC    := $(addprefix $(BR_DIR)/c/,$(addsuffix .c,$(BR_FILES)))
+BR_CFLAGS  = -O2 -g0 -w -I$(BR_DIR)/c/include
+BR_OBJ    := $(addprefix $(OUT)/obj/brotli/,$(subst /,--,$(addsuffix .o,$(BR_FILES))))
+TCFLAGS   += -I$(BR_DIR)/c/include
 LIBS    := -lm -lpthread
 
 # Kutubxona (SDK): grafika, matn, kiritish, tarmoq, IPC ish sikli, sandbox, paket formati
@@ -98,12 +107,20 @@ $(QJS_HA): $(QJS_DIR)/quickjs.h
 	$(call qjs_lib,$(CC_HOST),ar)
 endif
 
+# --- Brotli ---
+$(BR_DIR)/c/dec/decode.c: scripts/fetch-brotli.sh
+	BROTLI_VER=$(BR_VER) scripts/fetch-brotli.sh
+	@touch $@
+$(OUT)/obj/brotli/%.o: $(BR_DIR)/c/dec/decode.c
+	@mkdir -p $(dir $@)
+	$(TCC) $(BR_CFLAGS) -c -o $@ $(BR_DIR)/c/$(subst --,/,$*).c
+
 # --- Obyekt fayllar va libnur.a ---
-$(OUT)/obj/%.o: %.c $(HDRS) | $(MBEDTLS_TA) $(QJS_DIR)/quickjs.h
+$(OUT)/obj/%.o: %.c $(HDRS) | $(MBEDTLS_TA) $(QJS_DIR)/quickjs.h $(BR_DIR)/c/dec/decode.c
 	@mkdir -p $(dir $@)
 	$(TCC) $(TCFLAGS) -c -o $@ $<
 
-$(LIBNUR): $(call obj,$(CORE_SRC))
+$(LIBNUR): $(call obj,$(CORE_SRC)) $(BR_OBJ)
 	@mkdir -p $(dir $@)
 	rm -f $@
 	$(TAR) rcs $@ $^
@@ -217,9 +234,9 @@ screenshot: all
 
 # --- Kompyuterda UI tekshiruvi (ekransiz, ASan bilan) ---
 host: out/host/shell
-out/host/shell: system/ui/main.c $(SHELL_SRC) $(CORE_SRC) $(APPS_SRC) $(HDRS) $(QJS_HA) | $(MBEDTLS_HA)
+out/host/shell: system/ui/main.c $(SHELL_SRC) $(CORE_SRC) $(APPS_SRC) $(HDRS) $(QJS_HA) | $(MBEDTLS_HA) $(BR_DIR)/c/dec/decode.c
 	@mkdir -p $(dir $@)
-	$(CC_HOST) $(CFLAGS) -I$(MBEDTLS_H)/include -I$(QJS_DIR) -fsanitize=address,undefined -o $@ system/ui/main.c $(SHELL_SRC) $(CORE_SRC) $(APPS_SRC) $(QJS_HA) $(MBEDTLS_HA) $(LIBS)
+	$(CC_HOST) $(CFLAGS) -I$(MBEDTLS_H)/include -I$(QJS_DIR) -I$(BR_DIR)/c/include -fsanitize=address,undefined -o $@ system/ui/main.c $(SHELL_SRC) $(CORE_SRC) $(APPS_SRC) $(BR_SRC) $(QJS_HA) $(MBEDTLS_HA) $(LIBS)
 
 snapshots: out/host/shell
 	tools/snapshots.sh

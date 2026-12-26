@@ -7,7 +7,7 @@ const g = globalThis, W = D.wa;
 const OP = { CTX_NEW: 1, CTX_STATE: 2, CTX_TIME: 3, NODE_NEW: 4, CONNECT: 5, DISCONNECT: 6, PSET: 7, PGET: 8, PEV: 9, PCANCEL: 10,
   START: 11, STOP: 12, SETI: 13, SETN: 14, FREE: 15, BUF_UP: 16, BUF_REL: 17, SETBUF: 18, DECODE: 19, BUF_GET: 20, ANALYSER: 21,
   WAVE: 22, RENDER: 23, EVENTS: 24, GETN: 25 };
-const T = { DEST: 0, OSC: 1, GAIN: 2, BUFSRC: 3, CONST: 4, PAN: 5, BIQUAD: 6, DELAY: 7, ANALYSER: 8, COMP: 9, SHAPER: 10, MEDIA: 11 };
+const T = { DEST: 0, OSC: 1, GAIN: 2, BUFSRC: 3, CONST: 4, PAN: 5, BIQUAD: 6, DELAY: 7, ANALYSER: 8, COMP: 9, SHAPER: 10, MEDIA: 11, PANNER: 12 };
 const captured = new WeakMap(); // <audio> → uning MediaElementAudioSourceNode'i (element yashaguncha tugun ham)
 function report(e) { D.log('Xato:', e && e.stack ? String(e) + '\n' + e.stack : String(e)); }
 function err(name, msg) { const e = new Error(msg); e.name = name; return e; }
@@ -15,6 +15,7 @@ function ev(type) { return typeof g.Event === 'function' ? new g.Event(type) : {
 const FR = typeof FinalizationRegistry === 'function';
 const nodeReg = FR ? new FinalizationRegistry(id => { try { W(OP.FREE, id); } catch (e) {} }) : null;
 const bufReg = FR ? new FinalizationRegistry(h => { try { if (h.id) W(OP.BUF_REL, h.id); } catch (e) {} }) : null;
+const ctxReg = FR ? new FinalizationRegistry(id => { try { W(OP.CTX_STATE, id, 3); } catch (e) {} }) : null;
 const live = new Map(); // ijro etilayotgan manbalar: tugaguncha JS obyekti ham yashaydi
 
 class ET {
@@ -257,6 +258,51 @@ class GainNode extends AudioNode {
 class StereoPannerNode extends AudioNode {
   constructor(ctx, o) { super(ctx, T.PAN, 1, 1); this.pan = new AudioParam(this, 0, 0, -1, 1); this.channelCountMode = 'clamped-max'; applyOpts(this, o); }
 }
+// 3D: tinglovchi (har kontekstda bitta) va PannerNode. panningModel 'HRTF' ham equalpower bilan hisoblanadi.
+class AudioListener {
+  constructor(ctx) {
+    const h = { _id: W(OP.CTX_TIME, ctx._id, 2), context: ctx };
+    const P = (i, d) => new AudioParam(h, i, d, -3.4e38, 3.4e38);
+    this.positionX = P(0, 0); this.positionY = P(1, 0); this.positionZ = P(2, 0);
+    this.forwardX = P(3, 0); this.forwardY = P(4, 0); this.forwardZ = P(5, -1);
+    this.upX = P(6, 0); this.upY = P(7, 1); this.upZ = P(8, 0);
+  }
+  setPosition(x, y, z) { this.positionX.value = x; this.positionY.value = y; this.positionZ.value = z; }
+  setOrientation(x, y, z, ux, uy, uz) {
+    this.forwardX.value = x; this.forwardY.value = y; this.forwardZ.value = z;
+    this.upX.value = ux; this.upY.value = uy; this.upZ.value = uz;
+  }
+}
+const DMODELS = ['linear', 'inverse', 'exponential'];
+class PannerNode extends AudioNode {
+  constructor(ctx, o) {
+    super(ctx, T.PANNER, 1, 1);
+    const P = (i, d) => new AudioParam(this, i, d, -3.4e38, 3.4e38);
+    this.positionX = P(0, 0); this.positionY = P(1, 0); this.positionZ = P(2, 0);
+    this.orientationX = P(3, 1); this.orientationY = P(4, 0); this.orientationZ = P(5, 0);
+    Object.defineProperty(this, '_v', { value: { pm: 'equalpower', dm: 'inverse', ref: 1, max: 10000, ro: 1, ci: 360, co: 360, cg: 0 } });
+    this.channelCountMode = 'clamped-max';
+    applyOpts(this, o);
+  }
+  get panningModel() { return this._v.pm; }
+  set panningModel(v) { v = String(v); if (v === 'equalpower' || v === 'HRTF') this._v.pm = v; }
+  get distanceModel() { return this._v.dm; }
+  set distanceModel(v) { const i = DMODELS.indexOf(String(v)); if (i < 0) return; this._v.dm = DMODELS[i]; W(OP.SETI, this._id, 20, i); }
+  get refDistance() { return this._v.ref; }
+  set refDistance(v) { v = finite(v, 'refDistance'); if (v < 0) throw new RangeError('refDistance manfiy bo‘lmaydi'); this._v.ref = v; W(OP.SETN, this._id, 21, v); }
+  get maxDistance() { return this._v.max; }
+  set maxDistance(v) { v = finite(v, 'maxDistance'); if (!(v > 0)) throw new RangeError('maxDistance musbat bo‘lsin'); this._v.max = v; W(OP.SETN, this._id, 22, v); }
+  get rolloffFactor() { return this._v.ro; }
+  set rolloffFactor(v) { v = finite(v, 'rolloffFactor'); if (v < 0) throw new RangeError('rolloffFactor manfiy bo‘lmaydi'); this._v.ro = v; W(OP.SETN, this._id, 23, v); }
+  get coneInnerAngle() { return this._v.ci; }
+  set coneInnerAngle(v) { this._v.ci = finite(v, 'coneInnerAngle'); W(OP.SETN, this._id, 24, this._v.ci); }
+  get coneOuterAngle() { return this._v.co; }
+  set coneOuterAngle(v) { this._v.co = finite(v, 'coneOuterAngle'); W(OP.SETN, this._id, 25, this._v.co); }
+  get coneOuterGain() { return this._v.cg; }
+  set coneOuterGain(v) { v = finite(v, 'coneOuterGain'); if (v < 0 || v > 1) throw err('InvalidStateError', 'coneOuterGain 0..1'); this._v.cg = v; W(OP.SETN, this._id, 26, v); }
+  setPosition(x, y, z) { this.positionX.value = x; this.positionY.value = y; this.positionZ.value = z; }
+  setOrientation(x, y, z) { this.orientationX.value = x; this.orientationY.value = y; this.orientationZ.value = z; }
+}
 class DelayNode extends AudioNode {
   constructor(ctx, o) {
     const mx = o && o.maxDelayTime !== undefined ? +o.maxDelayTime : 1;
@@ -391,7 +437,8 @@ class BaseAudioContext extends ET {
     this.sampleRate = off ? rate : 48000;
     this.onstatechange = null;
     this.destination = new AudioDestinationNode(this);
-    this.listener = { positionX: null, setPosition() {}, setOrientation() {} };
+    this.listener = new AudioListener(this);
+    if (ctxReg) ctxReg.register(this, id);
   }
   get currentTime() { return W(OP.CTX_TIME, this._id, 0); }
   get state() { return this._state; }
@@ -406,7 +453,7 @@ class BaseAudioContext extends ET {
   createBufferSource() { return new AudioBufferSourceNode(this); }
   createConstantSource() { return new ConstantSourceNode(this); }
   createStereoPanner() { return new StereoPannerNode(this); }
-  createPanner() { return new StereoPannerNode(this); } // 3D panorama yo'q: markazda
+  createPanner() { return new PannerNode(this); }
   createBiquadFilter() { return new BiquadFilterNode(this); }
   createDelay(m) { return new DelayNode(this, { maxDelayTime: m === undefined ? 1 : m }); }
   createAnalyser() { return new AnalyserNode(this); }
@@ -498,6 +545,6 @@ function tick() { // tugagan manbalar: 'ended'
 g.__waTick = tick;
 Object.assign(g, { BaseAudioContext, AudioContext, OfflineAudioContext, webkitAudioContext: AudioContext, webkitOfflineAudioContext: OfflineAudioContext,
   AudioNode, AudioParam, AudioBuffer, AudioDestinationNode, AudioScheduledSourceNode, OscillatorNode, AudioBufferSourceNode, ConstantSourceNode,
-  MediaElementAudioSourceNode, GainNode, StereoPannerNode, DelayNode, BiquadFilterNode, AnalyserNode, DynamicsCompressorNode, WaveShaperNode, ChannelMergerNode,
+  MediaElementAudioSourceNode, GainNode, StereoPannerNode, PannerNode, AudioListener, DelayNode, BiquadFilterNode, AnalyserNode, DynamicsCompressorNode, WaveShaperNode, ChannelMergerNode,
   ChannelSplitterNode, PeriodicWave });
 })(globalThis.__dom);

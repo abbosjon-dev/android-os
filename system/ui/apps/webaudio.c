@@ -17,7 +17,7 @@
 #define MAX_EV     64
 #define MAX_IN     MAX_NODES
 #define MAX_PIN    16
-#define MAX_PARAMS 5
+#define MAX_PARAMS 9
 #define MAX_DEPTH  96
 #define MAX_BUF_FRAMES (48000LL * 600)          /* bitta bufer: 10 daqiqa */
 #define OWNER_BYTES   (192u << 20)              /* bir sahifaning buferlari */
@@ -95,7 +95,9 @@ static void buf_unref(int id) {
 }
 
 /* ---------- Kontekst va tugunlar ---------- */
-enum { N_DEST, N_OSC, N_GAIN, N_BUFSRC, N_CONST, N_PAN, N_BIQUAD, N_DELAY, N_ANALYSER, N_COMP, N_SHAPER, N_MEDIA, N_COUNT };
+enum { N_DEST, N_OSC, N_GAIN, N_BUFSRC, N_CONST, N_PAN, N_BIQUAD, N_DELAY, N_ANALYSER, N_COMP, N_SHAPER, N_MEDIA, N_PANNER, N_COUNT,
+       N_LISTENER /* har kontekstda bitta, JS'dan yaratilmaydi */ };
+enum { D_LINEAR, D_INVERSE, D_EXPONENTIAL };
 enum { S_IDLE, S_SCHED, S_DONE };
 enum { EV_SET, EV_LIN, EV_EXP, EV_TARGET };
 enum { W_SINE, W_SQUARE, W_SAW, W_TRI, W_CUSTOM };
@@ -123,6 +125,7 @@ typedef struct {
     float blk[2][BLOCK];
     int bpos;
     int dest;
+    int listener;          /* N_LISTENER tuguni: joylashuv, oldinga, tepaga (9 parametr) */
     long long tail_until;
 } ctx_t;
 
@@ -131,7 +134,7 @@ typedef struct node {
     int orphan;
     int *in;               /* kirishlar (dinamik) */
     int nin, cap_in;
-    param_t p[MAX_PARAMS];
+    param_t *p;            /* np ta (turga qarab ajratiladi) */
     int np;
     unsigned stamp;
     int busy;
@@ -163,6 +166,9 @@ typedef struct node {
     /* kompressor */
     double env, reduction;
     int media;             /* N_MEDIA: brauzer <audio> elementi (baud id) */
+    /* 3D panorama */
+    int dmodel;
+    double ref_d, max_d, rolloff, cone_in, cone_out, cone_gain;
     /* waveshaper */
     float *curve;
     int ncurve;
@@ -202,6 +208,8 @@ static int node_new(ctx_t *c, int cid, int type) {
         if (nodes[i]) continue;
         node_t *n = calloc(1, sizeof(*n));
         if (!n) return 0;
+        n->p = calloc(type == N_LISTENER ? 9 : type == N_PANNER ? 6 : 5, sizeof(param_t));
+        if (!n->p) { free(n); return 0; }
         node_gens[i] = (node_gens[i] + 1) & 0x7ffff;
         n->gen = node_gens[i];
         n->type = type;
@@ -224,6 +232,16 @@ static int node_new(ctx_t *c, int cid, int type) {
             param_init(&n->p[3], 0, -153600, 153600);
             break;
         case N_DELAY: n->np = 1; param_init(&n->p[0], 0, 0, 1); break;
+        case N_PANNER:
+            n->np = 6;
+            for (int k = 0; k < 6; k++) param_init(&n->p[k], k == 3 ? 1 : 0, -3.4e38, 3.4e38);
+            n->dmodel = D_INVERSE; n->ref_d = 1; n->max_d = 10000; n->rolloff = 1;
+            n->cone_in = 360; n->cone_out = 360; n->cone_gain = 0;
+            break;
+        case N_LISTENER: /* positionXYZ, forwardXYZ (0,0,-1), upXYZ (0,1,0) */
+            n->np = 9;
+            for (int k = 0; k < 9; k++) param_init(&n->p[k], k == 5 ? -1 : k == 7 ? 1 : 0, -3.4e38, 3.4e38);
+            break;
         case N_ANALYSER: n->fft = 2048; n->smooth = 0.8; n->mindb = -100; n->maxdb = -30; break;
         case N_COMP:
             n->np = 5;
@@ -251,6 +269,7 @@ static void node_free_idx(int i) {
     free(n->ring);
     free(n->mag);
     free(n->curve);
+    free(n->p);
     free(n);
     nodes[i] = NULL;
 }
@@ -439,6 +458,72 @@ static void biquad_coef(node_t *n, double rate, double f, double q, double g, do
     b[0] = b0 / a0; b[1] = b1 / a0; b[2] = b2 / a0; a[1] = a1 / a0; a[2] = a2 / a0;
 }
 
+/* ---------- 3D panorama (Web Audio 6.24: azimut, masofa, konus) ---------- */
+typedef struct { double x, y, z; } v3;
+static v3 v3sub(v3 a, v3 b) { return (v3){ a.x - b.x, a.y - b.y, a.z - b.z }; }
+static double v3dot(v3 a, v3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static v3 v3cross(v3 a, v3 b) { return (v3){ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
+static double v3len(v3 a) { return sqrt(v3dot(a, a)); }
+static v3 v3norm(v3 a) { double l = v3len(a); return l > 0 ? (v3){ a.x / l, a.y / l, a.z / l } : (v3){ 0, 0, 0 }; }
+static double acos_deg(double x) { return acos(clampd(x, -1, 1)) * 180 / M_PI; }
+
+static void panner_gains(const node_t *n, const node_t *L, int i, double *az_out, double *dgain, double *cgain) {
+    v3 sp = { n->p[0].val[i], n->p[1].val[i], n->p[2].val[i] }, so = { n->p[3].val[i], n->p[4].val[i], n->p[5].val[i] };
+    v3 lp = { 0, 0, 0 }, lf = { 0, 0, -1 }, lu = { 0, 1, 0 };
+    if (L) {
+        lp = (v3){ L->p[0].val[i], L->p[1].val[i], L->p[2].val[i] };
+        lf = (v3){ L->p[3].val[i], L->p[4].val[i], L->p[5].val[i] };
+        lu = (v3){ L->p[6].val[i], L->p[7].val[i], L->p[8].val[i] };
+    }
+    /* azimut */
+    double az = 0;
+    v3 sl = v3sub(sp, lp);
+    double dist = v3len(sl);
+    if (dist > 0) {
+        sl = v3norm(sl);
+        v3 right = v3norm(v3cross(lf, lu)), fwd = v3norm(lf);
+        v3 up = v3cross(right, fwd);
+        double upp = v3dot(sl, up);
+        v3 proj = v3norm((v3){ sl.x - upp * up.x, sl.y - upp * up.y, sl.z - upp * up.z });
+        az = acos_deg(v3dot(proj, right));
+        if (v3dot(proj, fwd) < 0) az = 360 - az;
+        az = (az >= 0 && az <= 270) ? 90 - az : 450 - az;
+    }
+    *az_out = clampd(az, -180, 180);
+    /* masofa */
+    double ref = n->ref_d, mx = n->max_d, ro = n->rolloff, g = 1;
+    switch (n->dmodel) {
+    case D_LINEAR: {
+        double d = clampd(dist, ref < mx ? ref : mx, ref < mx ? mx : ref);
+        double r = clampd(ro, 0, 1);
+        g = mx == ref ? 1 - r : 1 - r * (d - ref) / (mx - ref);
+        break;
+    }
+    case D_INVERSE: {
+        double d = dist > ref ? dist : ref;
+        double den = ref + ro * (d - ref);
+        g = den > 0 ? ref / den : 1;
+        break;
+    }
+    case D_EXPONENTIAL: {
+        double d = dist > ref ? dist : ref;
+        g = ref > 0 ? pow(d / ref, -ro) : 0;
+        break;
+    }
+    }
+    *dgain = g;
+    /* konus */
+    double cg = 1;
+    if (v3len(so) > 0 && !(n->cone_in == 360 && n->cone_out == 360) && dist > 0) {
+        double ang = acos_deg(v3dot(v3norm(v3sub(lp, sp)), v3norm(so)));
+        double ai = fabs(n->cone_in) / 2, ao = fabs(n->cone_out) / 2;
+        if (ang <= ai) cg = 1;
+        else if (ang >= ao) cg = n->cone_gain;
+        else { double x = (ang - ai) / (ao - ai); cg = (1 - x) + n->cone_gain * x; }
+    }
+    *cgain = cg;
+}
+
 static float *render(int id, int depth) {
     node_t *n = node_get(id);
     if (!n) return NULL;
@@ -501,6 +586,36 @@ static float *render(int id, int depth) {
         }
         n->mono = 0;
         break;
+    case N_LISTENER:
+        memset(out, 0, sizeof(n->out));
+        break;
+    case N_PANNER: {
+        node_t *L = node_get(c->listener);
+        if (L) render(c->listener, depth + 1); /* parametrlari shu blok uchun hisoblanadi */
+        for (int i = 0; i < BLOCK; i++) {
+            double az, dgain, cgain;
+            panner_gains(n, L, i, &az, &dgain, &cgain);
+            double g = dgain * cgain;
+            if (az < -90) az = -180 - az; /* orqadagi manba oldinga akslanadi (equalpower) */
+            else if (az > 90) az = 180 - az;
+            double l = in[0][i] * g, r = in[1][i] * g;
+            if (in_mono) {
+                double x = (az + 90) / 180;
+                out[0][i] = (float)(l * cos(x * M_PI / 2));
+                out[1][i] = (float)(l * sin(x * M_PI / 2));
+            } else if (az <= 0) {
+                double x = (az + 90) / 90;
+                out[0][i] = (float)(l + r * cos(x * M_PI / 2));
+                out[1][i] = (float)(r * sin(x * M_PI / 2));
+            } else {
+                double x = az / 90;
+                out[0][i] = (float)(l * cos(x * M_PI / 2));
+                out[1][i] = (float)(r + l * sin(x * M_PI / 2));
+            }
+        }
+        n->mono = 0;
+        break;
+    }
     case N_BIQUAD: {
         double f = n->p[0].val[0] * pow(2, n->p[3].val[0] / 1200.0), b[3], a[3];
         biquad_coef(n, rate, f, n->p[1].val[0], n->p[2].val[0], b, a);
@@ -841,14 +956,16 @@ static int wa_pending_l(const void *owner) {
     return 0;
 }
 
+static void ctx_free_idx(int i) {
+    int cid = i | ctxs[i].gen << 6;
+    for (int k = 1; k < MAX_NODES; k++)
+        if (nodes[k] && nodes[k]->ctx == cid) node_free_idx(k);
+    ctxs[i].used = 0;
+}
+
 static void wa_drop_owner_l(const void *owner) {
-    for (int i = 1; i < MAX_CTX; i++) {
-        if (!ctxs[i].used || ctxs[i].owner != owner) continue;
-        int cid = i | ctxs[i].gen << 6;
-        for (int k = 1; k < MAX_NODES; k++)
-            if (nodes[k] && nodes[k]->ctx == cid) node_free_idx(k);
-        ctxs[i].used = 0;
-    }
+    for (int i = 1; i < MAX_CTX; i++)
+        if (ctxs[i].used && ctxs[i].owner == owner) ctx_free_idx(i);
     for (int i = 1; i < MAX_BUFS; i++)
         if (bufs[i].used && bufs[i].owner == owner) { bufs[i].refs = 1; buf_unref(i | bufs[i].gen << 11); }
     int k = 0;
@@ -1038,6 +1155,8 @@ static JSValue js_wa_op(JSContext *ctx, JSValueConst this_val, int argc, JSValue
         if (!(rate >= 3000 && rate <= 384000)) return JS_ThrowRangeError(ctx, "sampleRate noto'g'ri");
         int n = 0;
         for (int i = 1; i < MAX_CTX; i++) if (ctxs[i].used && ctxs[i].owner == owner) n++;
+        for (int i = 1; i < MAX_CTX && n >= 6; i++) /* joy yo'q: hisoblab bo'lingan offline kontekstlarni bo'shatamiz */
+            if (ctxs[i].used && ctxs[i].owner == owner && ctxs[i].offline && ctxs[i].state == 2) { ctx_free_idx(i); n--; }
         if (n >= 6) return JS_ThrowRangeError(ctx, "AudioContext'lar juda ko'p");
         for (int i = 1; i < MAX_CTX; i++) {
             if (ctxs[i].used) continue;
@@ -1053,7 +1172,12 @@ static JSValue js_wa_op(JSContext *ctx, JSValueConst this_val, int argc, JSValue
             c->bpos = BLOCK;
             int cid = i | gen << 6;
             c->dest = node_new(c, cid, N_DEST);
-            if (!c->dest) { c->used = 0; return JS_ThrowRangeError(ctx, "tugunlar uchun joy yo'q"); }
+            c->listener = c->dest ? node_new(c, cid, N_LISTENER) : 0;
+            if (!c->listener) {
+                if (c->dest) node_free_idx(ID_IDX(c->dest));
+                c->used = 0;
+                return JS_ThrowRangeError(ctx, "tugunlar uchun joy yo'q");
+            }
             return JS_NewInt32(ctx, cid);
         }
         return JS_ThrowRangeError(ctx, "AudioContext'lar juda ko'p");
@@ -1063,6 +1187,10 @@ static JSValue js_wa_op(JSContext *ctx, JSValueConst this_val, int argc, JSValue
         if (!c) return JS_UNDEFINED;
         int s = argi(ctx, argc, argv, 2);
         if (c->state != s && !c->offline) __atomic_store_n(&wa_need_resync, 1, __ATOMIC_RELEASE); /* navbatdagi ovoz darhol to'xtaydi/boshlanadi */
+        if (s == 3) { /* JS obyekti yig'ildi: ishlayotgan (eshitilayotgan) kontekst sahifa yopilguncha qoladi */
+            if (c->offline || c->state != 1) ctx_free_idx(argi(ctx, argc, argv, 1) & 63);
+            return JS_UNDEFINED;
+        }
         c->state = s;
         if (s == 2) {
             int cid = argi(ctx, argc, argv, 1);
@@ -1075,6 +1203,7 @@ static JSValue js_wa_op(JSContext *ctx, JSValueConst this_val, int argc, JSValue
         ctx_t *c = ctx_get(argi(ctx, argc, argv, 1));
         if (!c) return JS_NewFloat64(ctx, 0);
         if (argi(ctx, argc, argv, 2) == 1) return JS_NewInt32(ctx, c->dest);
+        if (argi(ctx, argc, argv, 2) == 2) return JS_NewInt32(ctx, c->listener);
         return JS_NewFloat64(ctx, heard_time(c));
     }
     case OP_NODE_NEW: { /* (ctx, type, extra) */
@@ -1223,6 +1352,14 @@ static JSValue js_wa_op(JSContext *ctx, JSValueConst this_val, int argc, JSValue
         case 7: if (!(v >= 0 && v <= 1)) return JS_ThrowRangeError(ctx, "smoothingTimeConstant 0..1"); n->smooth = v; break;
         case 8: n->mindb = v; break;
         case 9: n->maxdb = v; break;
+        /* PannerNode (qiymatlar JS'da tekshiriladi) */
+        case 20: n->dmodel = (int)v; break;
+        case 21: n->ref_d = v; break;
+        case 22: n->max_d = v; break;
+        case 23: n->rolloff = v; break;
+        case 24: n->cone_in = v; break;
+        case 25: n->cone_out = v; break;
+        case 26: n->cone_gain = v; break;
         }
         return JS_UNDEFINED;
     }
@@ -1232,7 +1369,7 @@ static JSValue js_wa_op(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     }
     case OP_FREE: { /* JS obyekti yig'ildi: tugun ishi tugagach o'chadi */
         node_t *n = node_get(argi(ctx, argc, argv, 1));
-        if (n && n->type != N_DEST) n->orphan = 1;
+        if (n && n->type != N_DEST && n->type != N_LISTENER) n->orphan = 1;
         return JS_UNDEFINED;
     }
     case OP_BUF_UP: { /* (rate, ch0, ch1?) → bufer id (nusxa) */

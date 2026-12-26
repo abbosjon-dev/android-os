@@ -1,6 +1,7 @@
 /* Nur OS — tarmoq mijozi: DNS (RFC 1035), HTTP/1.1 va HTTPS (mbedTLS). */
 #define _GNU_SOURCE
 #include "net.h"
+#include "compress.h"
 #include "cookies.h"
 #include "ui.h"
 
@@ -583,7 +584,7 @@ static int http_once(const char *url, const http_req_t *rq, unsigned char **out,
     const char *method = rq && rq->method ? rq->method : "GET";
     int rl = snprintf(req, sizeof(req),
                       "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0 (Linux; Mobile) NurOS/" NUR_NET_VERSION
-                      "\r\nAccept: %s\r\nAccept-Language: uz,ru;q=0.8,en;q=0.6\r\nConnection: close\r\n",
+                      "\r\nAccept: %s\r\nAccept-Encoding: br, gzip, deflate\r\nAccept-Language: uz,ru;q=0.8,en;q=0.6\r\nConnection: close\r\n",
                       method, path, hostport, rq && rq->accept ? rq->accept : "*/*");
     if (rq && rq->cookies && rl < (int)sizeof(req) - 128) {
         char ck[4096];
@@ -664,8 +665,25 @@ static int http_once(const char *url, const http_req_t *rq, unsigned char **out,
     }
     size_t hdr = (size_t)(b + 4 - resp), blen = total - hdr;
     int chunked = header_has((char *)resp, "transfer-encoding", "chunked");
+    char *resp_hdr = strndup((char *)resp, hdr); /* sarlavhalar tanadan keyin ham kerak */
+    if (!resp_hdr) { free(resp); snprintf(err, (size_t)err_len, "xotira yetmadi"); return -5; }
     memmove(resp, resp + hdr, blen);
     if (chunked) blen = dechunk(resp, blen);
+    /* Content-Encoding: siqilgan tana ochiladi (natija ham max_len bilan cheklanadi) */
+    char ce[64] = "";
+    header_value((char *)resp_hdr, "content-encoding", ce, sizeof(ce));
+    if (ce[0] && strcasecmp(ce, "identity") && blen > 0 && status != 204 && status != 304 && !(rq && rq->method && !strcmp(rq->method, "HEAD"))) {
+        size_t dl = 0;
+        unsigned char *dec = NULL;
+        if (!strcasecmp(ce, "gzip") || !strcasecmp(ce, "x-gzip")) dec = z_gunzip(resp, blen, max_len, &dl);
+        else if (!strcasecmp(ce, "br")) dec = z_brotli(resp, blen, max_len, &dl);
+        else if (!strcasecmp(ce, "deflate")) dec = z_inflate(resp, blen, max_len, &dl);
+        if (!dec) { free(resp_hdr); free(resp); snprintf(err, (size_t)err_len, "siqilgan javobni ochib bo'lmadi (%s)", ce); return -11; }
+        free(resp);
+        resp = dec;
+        blen = dl;
+    }
+    free(resp_hdr);
     if (blen > max_len) { free(resp); snprintf(err, (size_t)err_len, "javob juda katta"); return -10; }
     resp[blen] = 0;
     *out = resp;

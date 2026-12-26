@@ -190,6 +190,11 @@ yo'q) C tomonda o'chiriladi; ijro etilayotgan manbalar `ended` gacha JS'da ham u
 `createMediaElementSource()` `<audio>` elementini "egallaydi": u endi halqaga to'g'ridan-to'g'ri
 aralashtirilmaydi, uning dekoderidan 48 kHz dagi namunalarni grafdagi `MediaElementAudioSourceNode`
 har blokda tortib oladi (vaqt, pauza, o'tkazish va hodisalar elementning o'zida qoladi).
+`PannerNode` har namunada manbaning tinglovchiga nisbatan azimutini (tinglovchining joylashuvi,
+oldinga va tepaga vektorlari — kontekstdagi yashirin `N_LISTENER` tugunining 9 ta parametri),
+masofa kuchaytirishini (`linear`, `inverse`, `exponential`) va yo'nalish konusini hisoblab,
+equalpower panorama qiladi (`HRTF` so'ralsa ham). Hisoblab bo'lingan `OfflineAudioContext` va
+JS obyekti yig'ilgan, ovoz chiqarmayotgan kontekstlar bo'shatiladi (sahifada 6 tagacha).
 
 **`position: sticky`** (`html.c`, `apps/browser.c`). Maket elementni oddiy joyida qoldiradi, lekin
 uning qutilarini belgilab (`hbox_t.sticky`), joylashuv oxirida element va ota blok chegaralarini
@@ -205,7 +210,11 @@ bo'lsa, u oddiy joyida qoladi (soddalashtirish).
   REQUEST → ACK) bilan manzil oladi, `ioctl` orqali IP, niqob va standart marshrutni o'rnatadi,
   `/etc/resolv.conf` va `/run/net/state` ga yozadi. Ijara muddatining yarmida yangilaydi.
 - **net.c**: `net_get_state()` holatni o'qiydi; `dns_resolve()` o'zimizning UDP DNS klienti;
-  `http_get()` HTTP/1.1 klienti (chunked javoblar bilan). So'rovlar alohida oqimda (`fetch_start`)
+  `http_get()` HTTP/1.1 klienti (chunked javoblar bilan). `Accept-Encoding: br, gzip, deflate`
+  yuboriladi; `Content-Encoding` bo'yicha tana `compress.c` da ochiladi — gzip va deflate (zlib yoki
+  xom) stb inflate bilan, Brotli Google'ning dekoderi bilan (`scripts/fetch-brotli.sh` manbani
+  yuklab, xeshini tekshiradi; `libnur.a` ichiga kiradi). Ochilgan hajm ham `max_len` bilan
+  cheklanadi, "siqish bombasi" xotirani to'ldira olmaydi. So'rovlar alohida oqimda (`fetch_start`)
   bajariladi, UI qotib qolmaydi.
 - **DNS**: avval `/etc/hosts`, so'ng `resolv.conf` dagi server.
 - **HTTPS**: mbedTLS 3.6 (TLS 1.3 va 1.2). Sertifikat zanjiri har doim tekshiriladi
@@ -512,10 +521,15 @@ spread rang`), `border-radius` ni kuzatadi. Ikkalasi ham `hdoc_t.decos` da saqla
 chizishda `gfx_gradient_rrect` va `gfx_shadow` bilan.
 
 **Veb-shriftlar** (`@font-face`, `font-family`). CSS tahlilchisi `@font-face` qoidalarini (oila,
-og'irlik, kursiv, `src` ro'yxatidan o'qiy oladigan birinchi manba — TTF, OTF yoki WOFF; WOFF2 va
-EOT o'tkazib yuboriladi) jadval manzili bilan saqlaydi. Sahifa yuklanayotganda (ko'rsatishdan
+og'irlik, kursiv, `src` ro'yxatidan o'qiy oladigan birinchi manba — TTF, OTF, WOFF yoki WOFF2;
+EOT va SVG o'tkazib yuboriladi) jadval manzili bilan saqlaydi. Sahifa yuklanayotganda (ko'rsatishdan
 oldin, matn bir marta joylashishi uchun) shriftlar yuklanadi, WOFF jadvallari zlib bilan ochiladi
-(`woff_decode`), `font_add()` ularni dinamik shriftlar jadvaliga qo'shadi (44 tagacha, eng eskisi
+(`woff_decode`), WOFF2 esa `woff2.c` da: hamma jadvallar bitta Brotli oqimidan ochiladi, "transform"
+qilingan `glyf`/`loca` (konturlar, nuqtalar, bayroqlar, triplet-kodlangan koordinatalar, tarkibiy
+glif va ko'rsatmalar alohida oqimlarda) qaytadan TrueType glif ko'rinishiga yig'iladi, `hmtx`
+transformida yon chekinish glif `xMin` dan tiklanadi; natija oddiy sfnt (jadvallar teg bo'yicha,
+nazorat yig'indilari bilan). Dekoder fontTools natijasi bilan glifma-glif solishtirilgan va
+buzilgan oqimlar bilan ASan/UBSan ostida sinalgan, `font_add()` ularni dinamik shriftlar jadvaliga qo'shadi (44 tagacha, eng eskisi
 chiqariladi; bir manba qayta yuklanmaydi). Joylashtirishda element `font-family` ro'yxatidagi
 birinchi mos oila tanlanadi, og'irlik va kursiv bo'yicha eng yaqin yuz olinadi. Shriftda belgi
 bo'lmasa (masalan, kirill yoki `oʻ`) — u Inter'dan olinadi.
